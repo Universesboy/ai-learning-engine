@@ -26,7 +26,7 @@ con = db.ThreadLocalConnection(DATA / "engine.db")
 async def lifespan(_app):
     from . import relations
     if n := relations.apply_rules(con):  # free: stored relations that fail tightened rules are dropped
-        logging.getLogger(__name__).info("removed %d relations that no longer pass the evidence rules", n)
+        logging.getLogger("uvicorn.error").info("removed %d relations that no longer pass the evidence rules", n)
     runner.start()  # also resumes a job that a restart interrupted
     yield
 
