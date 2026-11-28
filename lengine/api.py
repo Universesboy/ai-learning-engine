@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import shutil
 from contextlib import asynccontextmanager
@@ -23,6 +24,9 @@ con = db.ThreadLocalConnection(DATA / "engine.db")
 
 @asynccontextmanager
 async def lifespan(_app):
+    from . import relations
+    if n := relations.apply_rules(con):  # free: stored relations that fail tightened rules are dropped
+        logging.getLogger(__name__).info("removed %d relations that no longer pass the evidence rules", n)
     runner.start()  # also resumes a job that a restart interrupted
     yield
 

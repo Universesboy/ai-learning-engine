@@ -29,6 +29,8 @@ SIM_MIN_CROSS = 0.55    # across books, where wording and language differ more
 PER_CONCEPT = 4         # candidates kept per concept (cross-book first)
 BATCH = 6               # pairs per model call
 CONF_MIN = 0.6
+CONF_MIN_CONTRADICTS = 0.75  # a claimed conflict between authors needs clearer evidence (spot checks found loose ones)
+QUOTE_MIN = 10          # characters after normalising; shorter quotes ("其中许多是错误的") rarely show the relation
 PASSAGE_CHARS = 700
 
 SYSTEM = """You compare pairs of concepts from books a learner is studying. For each pair you get, for A and B:
@@ -36,7 +38,9 @@ the book, author, chapter, a short summary, and one passage of the ORIGINAL text
 Decide whether the original texts support one of these relations from A to B:
 - similar_to: A and B name the same or a closely similar idea (possibly different words or languages)
 - supports: A's claim or evidence backs B's claim
-- contradicts: A and B make claims that conflict (different authors may disagree: say how)
+- contradicts: A and B make claims that cannot both be true as stated (say exactly which claims clash).
+  NOT contradicts: the same phenomenon seen from two angles, different emphasis, one side being more cautious,
+  or both sides doubting something. Use similar_to, supports, extends or none for those.
 - extends: A develops, generalises or refines B
 - prerequisite: A must be understood before B
 - applies_to: A (a principle/method) is applied in B (a domain, decision or situation)
@@ -44,8 +48,8 @@ Decide whether the original texts support one of these relations from A to B:
 - none: related topic only, or the passages do not show the relation
 Rules:
 - Judge ONLY from the passages and summaries given. Do not use outside knowledge about the books.
-- quote_a and quote_b must be copied EXACTLY from passage A and passage B (8-60 characters each),
-  choosing the words that show the relation. If you cannot quote both, answer none.
+- quote_a and quote_b must be copied EXACTLY from passage A and passage B (12-80 characters each),
+  choosing a full clause that shows the relation on its own, not a fragment. If you cannot quote both, answer none.
 - Keep each author's view separate: the rationale says what each side says, never a merged opinion. In the rationale
   call the two concepts by their names (never "A" or "B"), and name the books when they differ.
 - confidence: 0.9 = the passages state it plainly; 0.7 = clear but implicit; below 0.6 = guess (answer none instead).
@@ -57,9 +61,9 @@ def _norm(s: str) -> str:
     return re.sub(r"[\s­]+", "", s or "").lower()
 
 
-def quote_in(quote: str, passage: str) -> bool:
+def quote_in(quote: str, passage: str, min_len: int = 6) -> bool:
     q = _norm(quote).strip("…。.,，\"'“”")
-    return len(q) >= 6 and q in _norm(passage)
+    return len(q) >= min_len and q in _norm(passage)
 
 
 def _concepts(con, ids: set[int] | None = None) -> dict[int, dict]:
@@ -186,10 +190,12 @@ def _store(con, ctx, r: dict, model: str | None) -> str:
         conf = 0.0
     if rel not in TYPES:
         result = "none"
-    elif conf < CONF_MIN:
+    elif conf < (CONF_MIN_CONTRADICTS if rel == "contradicts" else CONF_MIN):
         result = "low_confidence"
     elif not (quote_in(r.get("quote_a", ""), pa["text"]) and quote_in(r.get("quote_b", ""), pb["text"])):
         result = "unverified"  # a quote not found in its passage: the claim has no checked evidence
+    elif not (quote_in(r.get("quote_a", ""), pa["text"], QUOTE_MIN) and quote_in(r.get("quote_b", ""), pb["text"], QUOTE_MIN)):
+        result = "weak_quote"  # found, but too short to show the relation
     else:
         result = rel
     con.execute("INSERT OR REPLACE INTO relation_checks(a, b, result) VALUES (?,?,?)", (a, b, result))
@@ -204,6 +210,24 @@ def _store(con, ctx, r: dict, model: str | None) -> str:
         (src, dst, rel, str(r.get("rationale", ""))[:500], qs.strip()[:200], ps, qd.strip()[:200], pd,
          round(conf, 2), round(sim, 3), "model", model))
     return rel
+
+
+def apply_rules(con) -> int:
+    """Re-check stored relations against the current rules (quote length, the higher bar for conflicts) without
+    calling the model. A relation that no longer passes is removed and its pair remembered as checked, so it is
+    not paid for again. Returns how many were removed."""
+    out = 0
+    for r in rows(con.execute("SELECT id, source_id, target_id, type, confidence, source_quote, target_quote FROM relations")):
+        short = min(len(_norm(r["source_quote"]).strip("…。.,，\"'“”")), len(_norm(r["target_quote"]).strip("…。.,，\"'“”"))) < QUOTE_MIN
+        loose = r["type"] == "contradicts" and (r["confidence"] or 0) < CONF_MIN_CONTRADICTS
+        if short or loose:
+            a, b = sorted((r["source_id"], r["target_id"]))
+            con.execute("INSERT OR REPLACE INTO relation_checks(a, b, result) VALUES (?,?,?)",
+                        (a, b, "weak_quote" if short else "low_confidence"))
+            con.execute("DELETE FROM relations WHERE id=?", (r["id"],))
+            out += 1
+    con.commit()
+    return out
 
 
 def estimate(con, book_ids: list[int], pairs: list | None = None) -> dict:

@@ -98,3 +98,36 @@ def test_crossbook_answer_checks_every_citation(tmp_path, monkeypatch):
     hist = c.get("/api/crossbook").json()
     assert hist[0]["question"].startswith("需求")
     assert c.get(f"/api/crossbook/{hist[0]['id']}").json()["stats"]["verified"] == 1
+
+
+def test_short_quotes_and_loose_conflicts_are_not_stored():
+    import sqlite3
+    from lengine import relations
+    con = sqlite3.connect(":memory:")
+    con.execute("CREATE TABLE relation_checks(a INTEGER, b INTEGER, result TEXT, PRIMARY KEY(a, b))")
+    pa = {"text": "主观自信不能作为直觉准确性的指标，这一点在许多研究中都得到了证实。", "page": 1}
+    pb = {"text": "其中许多是错误的，而且人们很少意识到自己的判断会出现系统性的偏差。", "page": 2}
+    ctx = (1, 2, 0.7, {}, {}, pa, pb)
+    short = {"relation": "supports", "confidence": 0.8, "quote_a": "主观自信不能作为直觉准确性的指标", "quote_b": "其中许多是错误的"}
+    assert relations._store(con, ctx, short, None) == "weak_quote"
+    loose = {"relation": "contradicts", "confidence": 0.65, "quote_a": "主观自信不能作为直觉准确性的指标",
+             "quote_b": "人们很少意识到自己的判断会出现系统性的偏差"}
+    assert relations._store(con, ctx, loose, None) == "low_confidence"
+
+
+def test_stored_relations_are_rechecked_for_free():
+    import sqlite3
+    from lengine import relations
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    con.execute("CREATE TABLE relation_checks(a INTEGER, b INTEGER, result TEXT, PRIMARY KEY(a, b))")
+    con.execute("CREATE TABLE relations(id INTEGER PRIMARY KEY, source_id INT, target_id INT, type TEXT, confidence REAL, "
+                "source_quote TEXT, target_quote TEXT)")
+    good = "这是一段足够长的引用原文内容"
+    con.executemany("INSERT INTO relations(source_id, target_id, type, confidence, source_quote, target_quote) VALUES (?,?,?,?,?,?)",
+                    [(1, 2, "supports", 0.7, good, good), (4, 3, "supports", 0.7, good, "其中许多是错误的"),
+                     (5, 6, "contradicts", 0.6, good, good), (7, 8, "contradicts", 0.8, good, good)])
+    assert relations.apply_rules(con) == 2
+    assert [r[0] for r in con.execute("SELECT source_id FROM relations ORDER BY id")] == [1, 7]
+    assert dict(((r[0], r[1]), r[2]) for r in con.execute("SELECT * FROM relation_checks")) == \
+        {(3, 4): "weak_quote", (5, 6): "low_confidence"}
