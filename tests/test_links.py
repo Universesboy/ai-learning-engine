@@ -93,6 +93,8 @@ def test_crossbook_answer_checks_every_citation(tmp_path, monkeypatch):
     assert r["passages"] and all(p["page"] and p["book"] for p in r["passages"])
     view = r["by_book"][0]["views"][0]
     assert view["verified"] and view["cites"]
+    by = {p["id"]: p for p in r["passages"]}
+    assert r["by_book"][0]["book"] == by[view["cites"][0]]["book"] != "Econ"  # heading from the database, not the model
     assert r["synthesis"][0]["verified"] is False and r["synthesis"][0]["cites"] == []  # quote not in passage: marked
     assert r["stats"] == {"views": 2, "verified": 1}
     hist = c.get("/api/crossbook").json()

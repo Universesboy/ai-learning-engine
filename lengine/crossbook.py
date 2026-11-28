@@ -124,7 +124,7 @@ def answer(con, llm: LLM, question: str, book_ids: list[int] | None = None, embe
     for b in data.get("by_book") or []:
         views = _check(b.get("views"), by_id)
         if views:
-            by_book.append({"book": str(b.get("book", "")), "views": views})
+            by_book.append({"book": _book_title(views, by_id, str(b.get("book", ""))), "views": views})
     synthesis = _check(data.get("synthesis"), by_id)
     items = [v for b in by_book for v in b["views"]] + synthesis
     result = {"question": question, "passages": passages, "by_book": by_book, "synthesis": synthesis,
@@ -133,6 +133,14 @@ def answer(con, llm: LLM, question: str, book_ids: list[int] | None = None, embe
                 (question, j(book_ids or []), json.dumps(result, ensure_ascii=False)))
     con.commit()
     return result
+
+
+def _book_title(views: list[dict], by_id: dict[str, dict], model_title: str) -> str:
+    """The section heading comes from the database: the book most of the verified citations point to.
+    The model's own title is used only when no view has a checked citation (it once wrote 穷查理年鉴 for 穷查理宝典)."""
+    from collections import Counter
+    books = Counter(by_id[c]["book"] for v in views for c in v["cites"])
+    return books.most_common(1)[0][0] if books else model_title
 
 
 def _relations_context(con, passages: list[dict]) -> list[str]:
