@@ -15,8 +15,8 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import (crossbook, daily, dashboard, db, ingest, knowledge, maintenance, mastery, pipeline, practice, relations,
-               teacher, visuals)
+from . import (crossbook, daily, dashboard, db, ingest, insights, knowledge, maintenance, mastery, pipeline, practice,
+               profile, relations, teacher, visuals)
 from .llm import cost_usd, make_llm
 
 DATA = Path(os.environ.get("ENGINE_DATA", "data"))
@@ -411,6 +411,35 @@ def review_today():
 @app.post("/api/review/next")
 def review_next(body: NextReview):
     return daily.next_item(con, llm, body.skip)
+
+
+@app.get("/api/insights")
+def get_insights():
+    """Learning insights from the learner's own answers; sections without enough data say how much is missing."""
+    return insights.build(con)
+
+
+class ProfilePatch(BaseModel):
+    preferred_style: str | None = None
+    hide_pair: list[int] | None = None
+    show_pair: list[int] | None = None
+    note: str | None = None
+
+
+@app.get("/api/profile")
+def get_profile():
+    return profile.build(con)
+
+
+@app.patch("/api/profile")
+def patch_profile(body: ProfilePatch):
+    if body.preferred_style not in (None, "", *profile.STYLES):
+        raise HTTPException(400, "unknown style")
+    for pair in (body.hide_pair, body.show_pair):
+        if pair is not None and len(pair) != 2:
+            raise HTTPException(400, "a pair is two concept ids")
+    profile.update(con, body.preferred_style, body.hide_pair, body.show_pair, body.note)
+    return profile.build(con)
 
 
 @app.get("/api/books/{book_id}/relations")

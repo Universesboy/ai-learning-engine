@@ -203,8 +203,20 @@ def _m4_mastery_dimensions(con) -> None:
                 "WHERE state LIKE '{\"%'")
 
 
+def _m5_tutor_and_profile(con) -> None:
+    """Phase 6: the tutor records the explanation style it used and whether the learner got it, and the
+    learner can correct the profile derived from their answers (style preference, hidden confusion pairs)."""
+    _add_column(con, "sessions", "style", "TEXT")
+    _add_column(con, "sessions", "understood_at_turn", "INTEGER")
+    _script(con, """
+    CREATE TABLE IF NOT EXISTS learner_profile (
+      key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT DEFAULT (datetime('now'))
+    )
+    """)
+
+
 MIGRATIONS = [_m1_book_metadata_and_chapter_scoped_keys, _m2_processing_pipeline, _m3_knowledge_links,
-              _m4_mastery_dimensions]
+              _m4_mastery_dimensions, _m5_tutor_and_profile]
 SCHEMA_VERSION = len(MIGRATIONS)
 
 
