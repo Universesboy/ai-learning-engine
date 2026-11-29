@@ -1,64 +1,27 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
-import { ERR_LABEL, LEVEL_LABEL, QTYPE_LABEL, Status, STATUS_LABEL, fmtDateTime, post, pct } from '../api'
+import { DimScore, LEVEL_LABEL, Status, fmtDateTime, post, pct } from '../api'
 import { useApi } from '../hooks'
 import { ErrorBox, Pill, Skeleton } from '../components/ui'
 import { Markdown } from '../components/Markdown'
 import { RelationCard, Relation } from '../components/Relations'
+import { Question, QuestionCard } from '../components/QuestionCard'
+import { DimBars } from '../components/DimBars'
 
 interface ConceptData {
   id: number; book_id: number; chapter_id: number; name: string; summary: string; kind: string; form: string
   pages: string; examples: string; confusions: string; formulas: string; book_title: string; chapter_title: string
-  progress: { mastery: number; can_apply: boolean; status: Status }
+  progress: { mastery: number; can_apply: boolean; status: Status; dims: Record<string, DimScore>; next: { dim: string; action: string; why: string } | null }
   artifacts: { id: number; kind: string }[]
   requires: { id: number; name: string }[]; required_by: { id: number; name: string }[]
   attempts: { created_at: string; score: number; error_type: string; level: string; prompt: string }[]
   relations: Relation[]
 }
 interface Turn { role: 'teacher' | 'me'; text: string; question?: string }
-interface Question { id: number; qtype: string; level: string; prompt: string; choices: string[] | null; pages: number[] }
-interface Graded { score: number; error_type: string; feedback: string; next_review: string; status: { status: Status; mastery: number } }
 
 const KIND: Record<string, string> = { memory: '需要记住的事实', concept: '需要理解的概念', procedure: '需要会做的步骤', design: '需要会分析运用' }
 const TOOL: Record<string, string> = { explain: '讲解', interactive_sim: '交互演示', walkthrough: '分步演示', manim: '动画', diagram: '关系图', timeline: '时间线', code_trace: '代码追踪', case_study: '案例分析', flashcards: '记忆卡片', story: '故事化' }
 const parse = (s: string) => { try { return JSON.parse(s) ?? [] } catch { return [] } }
-const bold = (s: string) => s.split(/\*\*(.+?)\*\*/g).map((p, i) => i % 2 ? <b key={i}>{p}</b> : p)
-
-function QuestionCard({ q, onGraded }: { q: Question; onGraded: () => void }) {
-  const [resp, setResp] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [res, setRes] = useState<Graded | null>(null)
-  const [err, setErr] = useState<string | null>(null)
-  const submit = async () => {
-    if (!resp.trim()) return
-    setBusy(true); setErr(null)
-    try { setRes(await post<Graded>(`/questions/${q.id}/answer`, { response: resp })); onGraded() } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
-  }
-  const choices = q.choices && q.choices.length ? q.choices : q.qtype === 'true_false' ? ['对', '错'] : null
-  return (
-    <div className="panel q-card">
-      <p className="faint">{LEVEL_LABEL[q.level] ?? q.level}，{QTYPE_LABEL[q.qtype] ?? q.qtype}</p>
-      <p style={{ marginTop: 6, fontWeight: 550 }}>{bold(q.prompt)}</p>
-      {choices ? choices.map(c => (
-        <label key={c} className="opt"><input type="radio" name={`q${q.id}`} disabled={!!res}
-          value={q.qtype === 'true_false' ? (c === '对' ? 'true' : 'false') : c} onChange={e => setResp(e.target.value)} />{c}</label>
-      )) : (
-        <textarea className="textarea" style={{ marginTop: 10, minHeight: q.qtype === 'fill_in' ? 44 : 110 }} disabled={!!res}
-          value={resp} onChange={e => setResp(e.target.value)} placeholder="用你自己的话回答" />
-      )}
-      {!res && <div className="row" style={{ marginTop: 10 }}><button className="btn primary small" disabled={busy || !resp.trim()} onClick={submit}>{busy ? '判分中……' : '提交回答'}</button></div>}
-      {err && <p className="error">{err}</p>}
-      {res && (
-        <div className="feedback fade-in">
-          <p><b className="num" style={{ color: res.score >= 0.7 ? 'var(--m-mastered)' : 'var(--m-relearn)' }}>{pct(res.score)}</b>
-            {res.error_type !== 'none' && <span className="muted">　错因：{ERR_LABEL[res.error_type] ?? res.error_type}</span>}</p>
-          <div style={{ marginTop: 6 }}><Markdown text={res.feedback} /></div>
-          <p className="faint" style={{ marginTop: 6 }}>现在的状态：{STATUS_LABEL[res.status.status]}，下次复习 {res.next_review.slice(0, 10)}</p>
-        </div>
-      )}
-    </div>
-  )
-}
 
 export default function ConceptPage() {
   const { id } = useParams()
@@ -119,7 +82,7 @@ export default function ConceptPage() {
         <div className="stack">
           <div className="row">
             <button className="btn primary" disabled={!!busy} onClick={startLesson}>{busy === 'lesson' ? '老师正在备课……' : session ? '重新讲解' : '开始讲解'}</button>
-            <button className="btn" disabled={!!busy} onClick={loadQuiz}>{busy === 'quiz' ? '正在出题……' : '练习测验'}</button>
+            <button className="btn" disabled={!!busy} onClick={loadQuiz}>{busy === 'quiz' ? '正在出题……' : '五维练习'}</button>
             <button className="btn" disabled={!!busy} onClick={() => makeVisual('interactive_sim')}>{busy === 'interactive_sim' ? '生成中，约 30 秒……' : '生成交互演示'}</button>
           </div>
           {err && <p className="error">{err}</p>}
@@ -154,7 +117,7 @@ export default function ConceptPage() {
             : <iframe key={v.id} className="visual" src={`/api/artifacts/${v.id}`} title={`${c.name} 交互演示`} />)}
 
           {!turns.length && !questions && !visuals.length && (
-            <div className="empty">建议顺序：先听讲解并回答老师的问题，再做练习。掌握需要通过应用题，只答对记忆题不算掌握。</div>
+            <div className="empty">建议顺序：先听讲解并回答老师的问题，再做练习。练习按理解、记忆、解释、推导、应用各出一题，五个维度都到 80 分才算掌握。</div>
           )}
         </div>
 
@@ -162,8 +125,9 @@ export default function ConceptPage() {
           <section className="panel">
             <h3>掌握情况</h3>
             <p style={{ marginTop: 8 }}><b className="num" style={{ fontSize: 22 }}>{c.progress.status === 'not_started' ? '—' : pct(c.progress.mastery)}</b>
-              <span className="faint">　{c.progress.can_apply ? '已通过应用题' : '还没有通过应用题'}</span></p>
-            <p className="faint" style={{ marginTop: 6 }}>理解、记忆、解释、推导、应用五个维度的独立评分在 Phase 5 加入。</p>
+              <span className="faint">　五维平均，没做过的维度算 0</span></p>
+            <DimBars dims={c.progress.dims} />
+            {c.progress.next && <p className="faint" style={{ marginTop: 8 }}>下一步：{c.progress.next.why}</p>}
             {c.attempts.length > 0 && (
               <div className="list" style={{ marginTop: 10 }}>
                 {c.attempts.slice(0, 8).map((a, i) => (

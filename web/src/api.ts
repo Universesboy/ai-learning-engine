@@ -20,9 +20,13 @@ export const STATUS_LABEL: Record<Status, string> = {
 export const STATUS_ORDER: Status[] = ['mastered', 'cannot_apply_yet', 'shaky', 'needs_relearning', 'not_started']
 export const ERR_LABEL: Record<string, string> = {
   none: '—', misconception: '概念误解', incomplete: '回答不完整', calculation: '计算错误', misread_question: '审题错误',
-  cannot_transfer: '不会迁移应用', forgot_fact: '记忆遗忘',
+  cannot_transfer: '不会迁移应用', forgot_fact: '记忆遗忘', copied_text: '照搬原文',
 }
-export const LEVEL_LABEL: Record<string, string> = { recall: '记忆', understand: '理解', apply: '应用' }
+export const LEVEL_LABEL: Record<string, string> = { understand: '理解', recall: '记忆', explain: '解释', reason: '推导', apply: '应用' }
+export const DIMS = ['understand', 'recall', 'explain', 'reason', 'apply'] as const
+export type Dim = typeof DIMS[number]
+export interface DimScore { score: number; recall: number | null; shown: number; n: number }
+export const CONFIDENCE: [number, string][] = [[1, '没把握'], [2, '有点把握'], [3, '很有把握']]
 export const QTYPE_LABEL: Record<string, string> = {
   single_choice: '单选', true_false: '判断', fill_in: '填空', short_answer: '简答', application: '应用题', case_analysis: '案例分析',
 }

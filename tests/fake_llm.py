@@ -26,12 +26,19 @@ class FakeLLM:
                 return json.dumps({"reply": "对，(p.24)", "understood": True, "next_question": "若收入上升？", "pages": [24]})
             return json.dumps({"explanation": "需求定律 (p.24)", "check_question": "为什么向下倾斜？", "expected_points": ["替代"], "pages": [24]})
         if purpose == "practice":
-            return json.dumps({"questions": [
-                {"qtype": "single_choice", "level": "recall", "prompt": "需求定律说？", "choices": ["A 价格升需求量降", "B 价格升需求量升"], "answer": "A", "pages": [24]},
-                {"qtype": "true_false", "level": "understand", "prompt": "需求变化等于需求量变化", "answer": "false", "pages": [25]},
-                {"qtype": "application", "level": "apply", "prompt": "汽油价格上涨后…", "answer": "需求量下降", "rubric": "沿曲线移动", "pages": [28]}]})
+            dims = re.search(r"Dimensions: ([^\n]+)", user).group(1).split(", ")
+            bank = {
+                "understand": {"qtype": "single_choice", "difficulty": 2, "prompt": "需求定律说？", "choices": ["A 价格升需求量降", "B 价格升需求量升"], "answer": "A", "pages": [24]},
+                "recall": {"qtype": "fill_in", "difficulty": 1, "prompt": "价格上升时，____下降", "answer": "需求量", "pages": [25]},
+                "explain": {"qtype": "short_answer", "difficulty": 2, "prompt": "给没学过的人讲讲均衡", "answer": "两边力量相等", "rubric": "用自己的话", "pages": [28]},
+                "reason": {"qtype": "short_answer", "difficulty": 3, "prompt": "如果供给突然减少，均衡会怎样？", "answer": "价格升", "rubric": "沿曲线", "pages": [28]},
+                "apply": {"qtype": "application", "difficulty": 3, "prompt": "汽油价格上涨后…", "answer": "需求量下降", "rubric": "沿曲线移动", "pages": [28]},
+            }
+            return json.dumps({"questions": [{"dim": d, **bank[d]} for d in dims if d in bank]})
         if purpose == "grading":
-            return json.dumps({"score": 0.5, "error_type": "cannot_transfer", "feedback": "提示：是沿曲线移动还是曲线移动？", "pages": [25]})
+            score = 0.9 if "很好的回答" in user else 0.5
+            return json.dumps({"score": score, "error_type": "none" if score > 0.7 else "cannot_transfer",
+                               "feedback": "提示：是沿曲线移动还是曲线移动？", "pages": [25]})
         if purpose == "visual":
             return json.dumps({"title": "供需", "html": SIM, "claims": ["需求向下倾斜 (p.24)"]})
         if purpose == "chapter":

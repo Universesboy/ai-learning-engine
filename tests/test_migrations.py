@@ -50,3 +50,20 @@ def test_rebuild_keeps_concepts_with_history(tmp_path):
     assert names["需求"] == 1  # same name: the concept with an attempt keeps its id and history
     assert {"供给", "均衡"} <= set(names)
     assert knowledge.chapters_needing_repair(con) == []  # the crossing prerequisite is gone
+
+
+def test_old_answers_and_cards_become_dimension_evidence(tmp_path):
+    from datetime import datetime, timezone
+    from fsrs import Card
+    from lengine import practice
+    p = tmp_path / "engine.db"
+    make_old(p)
+    con = sqlite3.connect(p)
+    con.execute("INSERT INTO cards(concept_id, state, due) VALUES (1, ?, '2030-01-01')", (Card().to_json(),))
+    con.commit()
+    con.close()
+    con = db.connect(p)
+    assert con.execute("SELECT dim FROM attempts").fetchone()[0] == "recall"   # old recall question
+    assert con.execute("SELECT dim FROM dim_cards WHERE concept_id=1").fetchone()[0] == "recall"
+    st = practice.concept_progress(con, 1, datetime.now(timezone.utc))
+    assert st["dims"]["recall"]["n"] == 1 and st["status"] != "not_started"

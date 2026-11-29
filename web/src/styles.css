@@ -340,3 +340,24 @@ dialog::backdrop { background: rgba(10, 14, 25, .45); backdrop-filter: blur(3px)
   .graph-canvas { height: 460px; }
 }
 .passage mark { background: color-mix(in srgb, var(--m-shaky) 30%, transparent); color: inherit; border-radius: 3px; padding: 0 2px; }
+
+/* Phase 5: five mastery dimensions */
+.d-understand { --d: var(--b1); } .d-recall { --d: var(--b5); } .d-explain { --d: var(--b3); }
+.d-reason { --d: var(--b6); } .d-apply { --d: var(--b2); }
+.dim-tag { display: inline-block; margin-right: 8px; padding: 1px 8px; border-radius: 99px; font-size: 12px; font-weight: 600;
+  color: var(--d); background: color-mix(in srgb, var(--d) 14%, transparent); }
+.dim-bars { display: grid; gap: 7px; margin-top: 12px; }
+.dim-row { display: grid; grid-template-columns: 2.6em 1fr 2.2em; align-items: center; gap: 8px; font-size: 13px; }
+.dim-name { color: var(--ink-2); }
+.dim-track { height: 8px; border-radius: 99px; background: var(--bg-sunken); overflow: hidden; display: flex; }
+.dim-track i { display: block; height: 100%; background: var(--d); }
+.dim-track i.faded { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--ink) 18%, transparent) 0 3px, transparent 3px 6px); }
+.dim-val { text-align: right; font-weight: 600; }
+.conf .chip[aria-pressed="false"] { opacity: .7; }
+.conf .chip[aria-pressed="true"] { background: color-mix(in srgb, var(--iris) 12%, transparent); border-color: var(--iris); }
+.today-n { font-size: 22px; margin-right: 2px; }
+.mini-dims { display: inline-flex; align-items: flex-end; gap: 3px; height: 28px; }
+.mini-dims i { display: block; width: 7px; border-radius: 2px; background: var(--d); }
+.review-table td { vertical-align: top; }
+.review-head h2 { margin-top: 2px; }
+.review-done { text-align: center; padding: 32px 16px; }

@@ -175,7 +175,36 @@ def _m3_knowledge_links(con) -> None:
     _add_column(con, "chapters", "cases", "TEXT")
 
 
-MIGRATIONS = [_m1_book_metadata_and_chapter_scoped_keys, _m2_processing_pipeline, _m3_knowledge_links]
+def _m4_mastery_dimensions(con) -> None:
+    """Phase 5: five mastery dimensions.
+
+    - questions get a dimension and a difficulty (1 easy .. 3 hard); attempts get the dimension and the
+      learner's confidence (1 unsure .. 3 sure). Old questions map recall/understand/apply onto the same
+      dimensions, so existing answers count as evidence.
+    - dim_cards: one FSRS card per concept x dimension. Existing per-concept cards become the recall card
+      (they were scheduled by mostly recall practice); the old cards table is kept untouched.
+    """
+    _add_column(con, "questions", "dim", "TEXT")
+    _add_column(con, "questions", "difficulty", "INTEGER DEFAULT 2")
+    _add_column(con, "attempts", "dim", "TEXT")
+    _add_column(con, "attempts", "confidence", "INTEGER")
+    con.execute("UPDATE questions SET dim = CASE level WHEN 'recall' THEN 'recall' WHEN 'apply' THEN 'apply' "
+                "ELSE 'understand' END WHERE dim IS NULL")
+    con.execute("UPDATE attempts SET dim = (SELECT q.dim FROM questions q WHERE q.id = attempts.question_id) WHERE dim IS NULL")
+    _script(con, """
+    CREATE TABLE IF NOT EXISTS dim_cards (
+      concept_id INTEGER NOT NULL, dim TEXT NOT NULL, state TEXT NOT NULL, due TEXT NOT NULL,
+      PRIMARY KEY (concept_id, dim)
+    );
+    CREATE INDEX IF NOT EXISTS idx_dim_cards_due ON dim_cards(due);
+    CREATE INDEX IF NOT EXISTS idx_attempts_created ON attempts(created_at)
+    """)
+    con.execute("INSERT OR IGNORE INTO dim_cards(concept_id, dim, state, due) SELECT concept_id, 'recall', state, due FROM cards "
+                "WHERE state LIKE '{\"%'")
+
+
+MIGRATIONS = [_m1_book_metadata_and_chapter_scoped_keys, _m2_processing_pipeline, _m3_knowledge_links,
+              _m4_mastery_dimensions]
 SCHEMA_VERSION = len(MIGRATIONS)
 
 

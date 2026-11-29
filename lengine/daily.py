@@ -1,0 +1,95 @@
+"""Today's review: which concepts, which dimension, in what order, within the daily limit.
+
+A concept enters today's queue when one of its dimension cards is due, or when a dimension's shown score
+has decayed below the weak line. For each concept the review rule (mastery.next_step) picks the dimension:
+the first weak link in understand > recall > explain > reason > apply, or a spot check when all are solid.
+The queue is ordered by the lowest recall probability first. Concepts never practised are for learning,
+not review, so they are not in the queue.
+"""
+from __future__ import annotations
+
+import os
+import sqlite3
+from datetime import datetime, time, timezone
+
+from . import mastery, practice, review
+from .db import rows
+
+DAILY_LIMIT = int(os.environ.get("REVIEW_DAILY_LIMIT", "20"))
+
+
+def _start_of_day_utc(now: datetime) -> str:
+    local = now.astimezone()
+    start = datetime.combine(local.date(), time(0, 0), tzinfo=local.tzinfo).astimezone(timezone.utc)
+    return start.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def answered_today(con: sqlite3.Connection, now: datetime | None = None) -> int:
+    now = now or datetime.now(timezone.utc)
+    return con.execute("SELECT count(*) FROM attempts WHERE created_at >= ?", (_start_of_day_utc(now),)).fetchone()[0]
+
+
+def queue(con: sqlite3.Connection, now: datetime | None = None, book_id: int | None = None) -> list[dict]:
+    now = now or datetime.now(timezone.utc)
+    recall = review.recall_map(con, None, now)
+    ev = practice.evidence(con)
+    ids = sorted(set(recall) | set(ev))
+    if not ids:
+        return []
+    meta = {r["id"]: r for r in rows(con.execute(
+        f"SELECT c.id, c.name, c.book_id, b.title book FROM concepts c JOIN books b ON b.id=c.book_id "
+        f"WHERE c.id IN ({','.join('?' * len(ids))})", ids))}
+    out = []
+    now_iso = now.isoformat()
+    for cid in ids:
+        m = meta.get(cid)
+        if not m or (book_id and m["book_id"] != book_id):
+            continue
+        cards = recall.get(cid, {})
+        rec = {d: v["recall"] for d, v in cards.items()}
+        st = mastery.concept_status(ev.get(cid, {}), rec)
+        if st["status"] == "not_started":
+            continue
+        dims = st["dims"]
+        due = [d for d, v in cards.items() if v["due"] <= now_iso]
+        decayed = [d for d in mastery.DIMS if dims[d]["n"] and dims[d]["shown"] < mastery.WEAK]
+        if not due and not decayed:
+            continue
+        step = mastery.next_step(dims)
+        lowest = min(rec.values()) if rec else 1.0
+        out.append({"concept_id": cid, "name": m["name"], "book_id": m["book_id"], "book": m["book"],
+                    "dim": step["dim"], "action": step["action"], "why": step["why"],
+                    "retrievability": round(lowest, 3), "due_dims": due, "mastery": st["mastery"],
+                    "status": st["status"], "dims": {d: dims[d]["shown"] for d in mastery.DIMS}})
+    out.sort(key=lambda x: (x["retrievability"], x["mastery"]))
+    return out
+
+
+def today(con: sqlite3.Connection, now: datetime | None = None, book_id: int | None = None) -> dict:
+    now = now or datetime.now(timezone.utc)
+    done = answered_today(con, now)
+    q = queue(con, now, book_id)
+    return {"limit": DAILY_LIMIT, "done": done, "remaining": max(0, DAILY_LIMIT - done), "queue": q}
+
+
+def next_item(con: sqlite3.Connection, llm_factory, skip: list[int] | None = None, now: datetime | None = None) -> dict:
+    """The next question of today's review, writing it only if no open one exists for that dimension."""
+    now = now or datetime.now(timezone.utc)
+    t = today(con, now)
+    if t["remaining"] <= 0:
+        return {"done": True, "reason": "limit", "limit": t["limit"], "answered": t["done"]}
+    items = [i for i in t["queue"] if i["concept_id"] not in set(skip or [])]
+    if not items:
+        return {"done": True, "reason": "empty", "limit": t["limit"], "answered": t["done"]}
+    item = items[0]
+    qs = practice.questions_for(con, llm_factory, item["concept_id"], [item["dim"]])
+    if not qs:
+        return {"done": False, "item": item, "question": None, "remaining": t["remaining"]}
+    out = {"done": False, "item": item, "question": practice.public(qs[0]), "remaining": t["remaining"],
+           "answered": t["done"], "limit": t["limit"], "left_in_queue": len(items)}
+    if item["action"] == "relearn":  # free: the concept's summary and an original passage before the question
+        c = dict(con.execute("SELECT * FROM concepts WHERE id=?", (item["concept_id"],)).fetchone())
+        hits = practice._excerpts(con, c)[:1]
+        out["relearn"] = {"summary": c.get("summary"), "passage": hits[0]["text"][:600] if hits else None,
+                          "page": hits[0]["page"] if hits else None}
+    return out

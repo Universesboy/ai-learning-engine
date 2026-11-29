@@ -1,9 +1,13 @@
-"""Memory & Review Engine: one FSRS card per concept (py-fsrs, MIT).
+"""Memory & Review Engine: one FSRS card per concept x dimension (py-fsrs 6, MIT).
 
 FSRS replaces OpenLingo's SM-2: the open benchmark shows FSRS-6 predicting recall better than SM-2
-for 99.6% of users. Like DeepTutor, retention targets differ by knowledge type: facts to memorise
-get a higher target (shorter intervals) than design/analysis skills, which are re-tested by
-application tasks instead.
+for 99.6% of users. Each of the five mastery dimensions has its own card, like the several cards of
+one Anki note, so remembering a definition does not hide that its application is fading. Retention
+targets differ by dimension: plain recall gets a higher target (shorter intervals) than reasoning and
+application, which are slower to fade and costlier to test.
+
+A dimension is scheduled at most once per local day: answering three recall questions about one concept
+in a row is one review, not three.
 """
 from __future__ import annotations
 
@@ -12,8 +16,14 @@ from datetime import datetime, timezone
 
 from fsrs import Card, Rating, Scheduler
 
-RETENTION_BY_KIND = {"memory": 0.92, "concept": 0.9, "procedure": 0.88, "design": 0.85}
-_schedulers = {k: Scheduler(desired_retention=v, enable_fuzzing=False) for k, v in RETENTION_BY_KIND.items()}
+from .mastery import DIMS
+
+RETENTION_BY_DIM = {"recall": 0.92, "understand": 0.9, "explain": 0.88, "reason": 0.86, "apply": 0.86}
+_schedulers = {k: Scheduler(desired_retention=v, enable_fuzzing=False) for k, v in RETENTION_BY_DIM.items()}
+
+
+def scheduler(dim: str) -> Scheduler:
+    return _schedulers.get(dim, _schedulers["understand"])
 
 
 def rating_from_score(score: float) -> Rating:
@@ -26,42 +36,70 @@ def rating_from_score(score: float) -> Rating:
     return Rating.Easy
 
 
-def review(con: sqlite3.Connection, concept_id: int, kind: str, score: float,
-           when: datetime | None = None) -> dict:
+def _local_day(dt: datetime) -> str:
+    return dt.astimezone().date().isoformat()
+
+
+def review(con: sqlite3.Connection, concept_id: int, dim: str, score: float, when: datetime | None = None) -> dict:
+    """Schedule one answer on the concept's card for this dimension (once per local day)."""
     when = when or datetime.now(timezone.utc)
-    row = con.execute("SELECT state FROM cards WHERE concept_id=?", (concept_id,)).fetchone()
+    row = con.execute("SELECT state FROM dim_cards WHERE concept_id=? AND dim=?", (concept_id, dim)).fetchone()
     card = Card.from_json(row["state"]) if row else Card()
-    sched = _schedulers.get(kind, _schedulers["concept"])
-    card, _ = sched.review_card(card, rating_from_score(score), review_datetime=when)
-    con.execute("INSERT INTO cards(concept_id, state, due) VALUES (?,?,?) "
-                "ON CONFLICT(concept_id) DO UPDATE SET state=excluded.state, due=excluded.due",
-                (concept_id, card.to_json(), card.due.isoformat()))
-    con.commit()
-    return {"due": card.due.isoformat(), "stability": card.stability,
+    sched = scheduler(dim)
+    counted = not (card.last_review and _local_day(card.last_review) == _local_day(when))
+    if counted:
+        card, _ = sched.review_card(card, rating_from_score(score), review_datetime=when)
+        con.execute("INSERT INTO dim_cards(concept_id, dim, state, due) VALUES (?,?,?,?) "
+                    "ON CONFLICT(concept_id, dim) DO UPDATE SET state=excluded.state, due=excluded.due",
+                    (concept_id, dim, card.to_json(), card.due.isoformat()))
+        con.commit()
+    return {"due": card.due.isoformat(), "stability": card.stability, "counted": counted,
             "retrievability": sched.get_card_retrievability(card, when)}
 
 
-def due_cards(con: sqlite3.Connection, book_id: int | None = None, now: datetime | None = None) -> list[dict]:
+def recall_map(con: sqlite3.Connection, concept_ids: list[int] | None = None,
+               now: datetime | None = None) -> dict[int, dict[str, dict]]:
+    """{concept_id: {dim: {"recall": p, "due": iso}}} for every dimension card (one query)."""
     now = now or datetime.now(timezone.utc)
-    sql = ("SELECT k.concept_id, k.due, c.name, c.kind, c.book_id, k.state FROM cards k "
+    sql = "SELECT concept_id, dim, state, due FROM dim_cards"
+    args: tuple = ()
+    if concept_ids is not None:
+        if not concept_ids:
+            return {}
+        sql += f" WHERE concept_id IN ({','.join('?' * len(concept_ids))})"
+        args = tuple(concept_ids)
+    out: dict[int, dict[str, dict]] = {}
+    for r in con.execute(sql, args):
+        card = Card.from_json(r["state"])
+        out.setdefault(r["concept_id"], {})[r["dim"]] = {
+            "recall": round(scheduler(r["dim"]).get_card_retrievability(card, now), 3), "due": r["due"]}
+    return out
+
+
+def due_cards(con: sqlite3.Connection, book_id: int | None = None, now: datetime | None = None) -> list[dict]:
+    """Concepts with at least one dimension due, the earliest due first, with the weakest recall."""
+    now = now or datetime.now(timezone.utc)
+    sql = ("SELECT k.concept_id, k.dim, k.due, k.state, c.name, c.kind, c.book_id FROM dim_cards k "
            "JOIN concepts c ON c.id = k.concept_id WHERE k.due <= ?")
     args: list = [now.isoformat()]
     if book_id:
         sql += " AND c.book_id = ?"
         args.append(book_id)
-    out = []
+    by: dict[int, dict] = {}
     for r in con.execute(sql + " ORDER BY k.due", args):
-        d = dict(r)
-        card = Card.from_json(d.pop("state"))
-        d["retrievability"] = round(_schedulers.get(d["kind"], _schedulers["concept"])
-                                    .get_card_retrievability(card, now), 3)
-        out.append(d)
-    return out
+        p = round(scheduler(r["dim"]).get_card_retrievability(Card.from_json(r["state"]), now), 3)
+        d = by.setdefault(r["concept_id"], {"concept_id": r["concept_id"], "name": r["name"], "kind": r["kind"],
+                                            "book_id": r["book_id"], "due": r["due"], "retrievability": p, "dims": []})
+        d["dims"].append(r["dim"])
+        d["retrievability"] = min(d["retrievability"], p)
+    return list(by.values())
 
 
-def forgetting_risk(con: sqlite3.Connection, concept_id: int, kind: str, now: datetime | None = None) -> float | None:
-    row = con.execute("SELECT state FROM cards WHERE concept_id=?", (concept_id,)).fetchone()
-    if not row:
+def forgetting_risk(con: sqlite3.Connection, concept_id: int, now: datetime | None = None) -> float | None:
+    dims = recall_map(con, [concept_id], now).get(concept_id)
+    if not dims:
         return None
-    now = now or datetime.now(timezone.utc)
-    return round(1 - _schedulers.get(kind, _schedulers["concept"]).get_card_retrievability(Card.from_json(row["state"]), now), 3)
+    return round(1 - min(v["recall"] for v in dims.values()), 3)
+
+
+__all__ = ["DIMS", "review", "recall_map", "due_cards", "forgetting_risk", "rating_from_score", "scheduler"]
