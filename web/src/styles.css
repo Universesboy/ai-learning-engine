@@ -361,3 +361,31 @@ dialog::backdrop { background: rgba(10, 14, 25, .45); backdrop-filter: blur(3px)
 .review-table td { vertical-align: top; }
 .review-head h2 { margin-top: 2px; }
 .review-done { text-align: center; padding: 32px 16px; }
+
+/* Phase 6: insights and tutor */
+.insights-2 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.big-n { font-size: 22px; margin-right: 2px; }
+.not-yet { display: grid; gap: 6px; padding: 18px; border-radius: var(--r-m); background: var(--bg-sunken); color: var(--ink-2); font-size: 14px; line-height: 1.7; }
+.not-yet b { color: var(--ink); font-size: 15px; }
+.actions { list-style: none; margin: 0; padding: 0; counter-reset: act; display: grid; }
+.actions li { counter-increment: act; display: flex; gap: 14px; align-items: center; padding: 14px 0; border-top: 1px solid var(--line); }
+.actions li:first-child { border-top: 0; padding-top: 4px; }
+.actions li::before { content: counter(act); flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center;
+  font-size: 13px; font-weight: 650; color: var(--d, var(--iris)); background: color-mix(in srgb, var(--d, var(--iris)) 14%, transparent); }
+.actions h3 { font-size: 15px; }
+.actions p { margin-top: 3px; font-size: 14px; }
+.actions .grow { flex: 1; min-width: 0; }
+.profile-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 28px; }
+.profile-grid h3 { margin-bottom: 4px; }
+.list-item.pair .name, .list-item.studied .name { white-space: normal; }
+.list-item.pair .faint, .list-item.studied .faint { margin-left: 6px; }
+.rel-word { margin: 0 8px; font-size: 12px; color: var(--ink-3); }
+.tutor-note { padding: 10px 14px; border-radius: var(--r-m); font-size: 13.5px; line-height: 1.65; background: var(--bg-sunken); color: var(--ink-2); }
+.tutor-note b { color: var(--ink); }
+.tutor-note.gap { background: color-mix(in srgb, var(--m-shaky) 12%, var(--bg-raised)); }
+.tutor-note.wrong { background: color-mix(in srgb, var(--m-relearn) 10%, var(--bg-raised)); margin-top: 10px; }
+.tutor-note a { color: var(--iris); }
+@media (max-width: 900px) {
+  .insights-2, .profile-grid { grid-template-columns: minmax(0, 1fr); }
+  .actions li { flex-wrap: wrap; }
+}

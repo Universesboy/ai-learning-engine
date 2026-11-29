@@ -17,7 +17,12 @@ interface ConceptData {
   attempts: { created_at: string; score: number; error_type: string; level: string; prompt: string }[]
   relations: Relation[]
 }
-interface Turn { role: 'teacher' | 'me'; text: string; question?: string }
+interface Turn {
+  role: 'teacher' | 'me'; text: string; question?: string
+  error?: { what: string; why: string } | null; related?: { name: string; id: number | null }[]
+}
+interface Prereq { id: number; name: string; source: 'chapter' | 'link'; status: Status; gap: boolean }
+interface LessonInfo { gaps: Prereq[]; style_label: string | null; related_weak: { id: number; name: string; weakest: string }[] }
 
 const KIND: Record<string, string> = { memory: '需要记住的事实', concept: '需要理解的概念', procedure: '需要会做的步骤', design: '需要会分析运用' }
 const TOOL: Record<string, string> = { explain: '讲解', interactive_sim: '交互演示', walkthrough: '分步演示', manim: '动画', diagram: '关系图', timeline: '时间线', code_trace: '代码追踪', case_study: '案例分析', flashcards: '记忆卡片', story: '故事化' }
@@ -30,13 +35,14 @@ export default function ConceptPage() {
   const [session, setSession] = useState<number | null>(null)
   const [turns, setTurns] = useState<Turn[]>([])
   const [tools, setTools] = useState<string[]>([])
+  const [info, setInfo] = useState<LessonInfo | null>(null)
   const [msg, setMsg] = useState('')
   const [questions, setQuestions] = useState<Question[] | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [visuals, setVisuals] = useState<{ id: number; kind: string }[]>([])
 
-  useEffect(() => { setSession(null); setTurns([]); setQuestions(null); setErr(null) }, [id])
+  useEffect(() => { setSession(null); setTurns([]); setInfo(null); setQuestions(null); setErr(null) }, [id])
   useEffect(() => { if (c) setVisuals(c.artifacts) }, [c])
 
   const run = async (label: string, fn: () => Promise<void>) => {
@@ -45,21 +51,24 @@ export default function ConceptPage() {
   }
   const startLesson = () => run('lesson', async () => {
     const r = await post<any>(`/concepts/${id}/lesson`)
-    setSession(r.session_id); setTools(r.tools)
+    setSession(r.session_id); setTools(r.tools); setInfo({ gaps: r.gaps ?? [], style_label: r.style_label, related_weak: r.related_weak ?? [] })
     setTurns([{ role: 'teacher', text: r.explanation, question: r.check_question }])
   })
   const reply = () => run('reply', async () => {
     const text = msg.trim(); if (!text || !session) return
     setMsg(''); setTurns(t => [...t, { role: 'me', text }])
     const r = await post<any>(`/sessions/${session}/reply`, { message: text })
-    setTurns(t => [...t, { role: 'teacher', text: r.reply, question: r.next_question }])
+    setTurns(t => [...t, { role: 'teacher', text: r.reply, question: r.next_question, error: r.understood ? null : r.error, related: r.related_weak }])
   })
-  const loadQuiz = () => run('quiz', async () => { setQuestions(await post<Question[]>(`/concepts/${id}/questions`)) })
+  const practiceDim = params.get('practice')
+  const loadQuiz = (dims?: string) => run('quiz', async () => {
+    setQuestions(await post<Question[]>(`/concepts/${id}/questions${dims ? `?dims=${dims}` : ''}`))
+  })
   const makeVisual = (kind: string) => run(kind, async () => {
     const r = await post<any>(`/concepts/${id}/visual?kind=${kind}`)
     setVisuals(v => [{ id: r.artifact_id, kind }, ...v])
   })
-  useEffect(() => { if (params.get('practice') && c && !questions) loadQuiz() }, [c]) // eslint-disable-line
+  useEffect(() => { if (practiceDim && c && !questions) loadQuiz(practiceDim in LEVEL_LABEL ? practiceDim : undefined) }, [c]) // eslint-disable-line
 
   if (error) return <ErrorBox message={error} retry={reload} />
   if (!c) return <Skeleton h={400} />
@@ -82,18 +91,31 @@ export default function ConceptPage() {
         <div className="stack">
           <div className="row">
             <button className="btn primary" disabled={!!busy} onClick={startLesson}>{busy === 'lesson' ? '老师正在备课……' : session ? '重新讲解' : '开始讲解'}</button>
-            <button className="btn" disabled={!!busy} onClick={loadQuiz}>{busy === 'quiz' ? '正在出题……' : '五维练习'}</button>
+            <button className="btn" disabled={!!busy} onClick={() => loadQuiz()}>{busy === 'quiz' ? '正在出题……' : '五维练习'}</button>
             <button className="btn" disabled={!!busy} onClick={() => makeVisual('interactive_sim')}>{busy === 'interactive_sim' ? '生成中，约 30 秒……' : '生成交互演示'}</button>
           </div>
           {err && <p className="error">{err}</p>}
 
           {turns.length > 0 && (
             <section className="panel">
-              {tools.length > 0 && <p className="faint" style={{ marginBottom: 10 }}>推荐的学习方式：{tools.map(t => TOOL[t] ?? t).join('，')}</p>}
+              {tools.length > 0 && <p className="faint" style={{ marginBottom: 10 }}>推荐的学习方式：{tools.map(t => TOOL[t] ?? t).join('，')}{info?.style_label && `。这次用${info.style_label}来讲`}</p>}
+              {info && info.gaps.length > 0 && (
+                <p className="tutor-note gap" style={{ marginBottom: 12 }}>
+                  <b>先补前置知识。</b>老师会先简单讲一下{info.gaps.map((g, k) => <span key={g.id}>{k > 0 && '、'}<Link to={`/concept/${g.id}`}>{g.name}</Link></span>)}，
+                  因为{info.gaps.length > 1 ? '它们' : '它'}是这个知识点的基础，而你{info.gaps.every(g => g.status === 'not_started') ? '还没学过' : '还没掌握牢'}。
+                </p>
+              )}
               <div className="chat">
                 {turns.map((t, i) => (
                   <div key={i} className={`msg${t.role === 'me' ? ' me' : ''}`}>
-                    <Markdown text={t.text} />{t.question && <span className="q"><Markdown text={t.question} /></span>}
+                    <Markdown text={t.text} />
+                    {t.error?.what && (
+                      <div className="tutor-note wrong">
+                        <b>哪里不对：</b>{t.error.what}{t.error.why && <><br /><b>可能的原因：</b>{t.error.why}</>}
+                        {t.related && t.related.length > 0 && <><br /><b>和你的薄弱点有关：</b>{t.related.map((r, k) => <span key={r.name}>{k > 0 && '、'}{r.id ? <Link to={`/concept/${r.id}`}>{r.name}</Link> : r.name}</span>)}</>}
+                      </div>
+                    )}
+                    {t.question && <span className="q"><Markdown text={t.question} /></span>}
                   </div>
                 ))}
               </div>
@@ -107,7 +129,7 @@ export default function ConceptPage() {
 
           {questions && (
             <section className="stack">
-              <h2>练习</h2>
+              <h2>{practiceDim && practiceDim in LEVEL_LABEL ? `${LEVEL_LABEL[practiceDim]}练习` : '练习'}</h2>
               {questions.length ? questions.map(q => <QuestionCard key={q.id} q={q} onGraded={reload} />) : <div className="empty">没有生成题目，请重试。</div>}
             </section>
           )}
