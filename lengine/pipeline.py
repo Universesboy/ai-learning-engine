@@ -207,9 +207,10 @@ class Runner:
 
         def validate():
             import pypdfium2 as pdfium
-            pdf = pdfium.PdfDocument(path)  # raises on a corrupt or password-protected file
-            n = len(pdf)
-            pdf.close()
+            with ingest.PDFIUM_LOCK:
+                pdf = pdfium.PdfDocument(path)  # raises on a corrupt or password-protected file
+                n = len(pdf)
+                pdf.close()
             if n == 0:
                 raise ValueError("PDF 没有页面")
             self.con.execute("UPDATE books SET page_count=?, status='processing' WHERE id=?", (n, book_id))

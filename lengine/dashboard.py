@@ -10,43 +10,33 @@ import sqlite3
 from collections import defaultdict
 from datetime import datetime, time, timedelta, timezone
 
-from fsrs import Card
-
-from . import mastery, review
+from . import mastery, practice, review
 from .db import rows
 from .llm import cost_usd, rates
 
 STATUS_WEAK = ("needs_relearning", "shaky", "cannot_apply_yet")
 
 
-def _progress(con: sqlite3.Connection, book_id: int | None = None, until: str | None = None) -> dict[int, dict]:
-    """Mastery status per concept from all attempts (one query)."""
-    sql = ("SELECT a.concept_id, a.score, q.level FROM attempts a JOIN questions q ON q.id=a.question_id "
-           "JOIN concepts c ON c.id=a.concept_id WHERE 1=1")
-    args: list = []
+def _progress(con: sqlite3.Connection, book_id: int | None = None, until: str | None = None,
+              now: datetime | None = None) -> dict[int, dict]:
+    """Five-dimension mastery per concept with any evidence (two queries). With `until` (history replay),
+    decay is left out: the cards only hold their current state, not their state on that day."""
+    ids = None
     if book_id:
-        sql += " AND c.book_id=?"
-        args.append(book_id)
-    if until:
-        sql += " AND a.created_at < ?"
-        args.append(until)
-    by: dict[int, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
-    for r in con.execute(sql + " ORDER BY a.id", args):
-        by[r["concept_id"]][r["level"]].append(r["score"])
-    return {cid: mastery.concept_status(levels) for cid, levels in by.items()}
+        ids = [r[0] for r in con.execute("SELECT id FROM concepts WHERE book_id=?", (book_id,))]
+    ev = practice.evidence(con, ids, until)
+    rec = {} if until else review.recall_map(con, list(ev), now)
+    return {cid: mastery.concept_status(e, {d: v["recall"] for d, v in rec.get(cid, {}).items()})
+            for cid, e in ev.items()}
 
 
 def _cards(con: sqlite3.Connection, book_id: int | None, now: datetime) -> dict[int, dict]:
-    sql = "SELECT k.concept_id, k.state, k.due, c.kind FROM cards k JOIN concepts c ON c.id=k.concept_id"
-    args: list = []
-    if book_id:
-        sql += " WHERE c.book_id=?"
-        args.append(book_id)
+    """Per concept: the earliest due dimension and the lowest recall probability."""
+    ids = [r[0] for r in con.execute("SELECT id FROM concepts WHERE book_id=?", (book_id,))] if book_id else None
     out = {}
-    for r in con.execute(sql, args):
-        card = Card.from_json(r["state"])
-        sched = review._schedulers.get(r["kind"], review._schedulers["concept"])
-        out[r["concept_id"]] = {"due": r["due"], "retrievability": round(sched.get_card_retrievability(card, now), 3)}
+    for cid, dims in review.recall_map(con, ids, now).items():
+        out[cid] = {"due": min(v["due"] for v in dims.values()),
+                    "retrievability": min(v["recall"] for v in dims.values())}
     return out
 
 
@@ -59,7 +49,7 @@ def _concepts(con, book_id: int | None, now: datetime) -> list[dict]:
     sql = ("SELECT c.id, c.book_id, c.chapter_id, c.name, c.kind, c.form, c.pages, c.summary FROM concepts c"
            + (" WHERE c.book_id=?" if book_id else ""))
     cs = rows(con.execute(sql, (book_id,) if book_id else ()))
-    prog, cards = _progress(con, book_id), _cards(con, book_id, now)
+    prog, cards = _progress(con, book_id, now=now), _cards(con, book_id, now)
     empty = mastery.concept_status({})
     for c in cs:
         c.update(prog.get(c["id"], empty))
@@ -170,7 +160,7 @@ def overview(con: sqlite3.Connection, now: datetime | None = None) -> dict:
     weak = sorted((c for c in concepts if c["status"] in STATUS_WEAK), key=lambda c: c["mastery"])[:8]
     due = sorted((c for c in concepts if c["due"] and c["due"] <= due_cut), key=lambda c: c["due"])
     recent = rows(con.execute(
-        "SELECT a.id, a.created_at, a.score, a.error_type, q.level, q.qtype, c.id concept_id, c.name concept, c.book_id "
+        "SELECT a.id, a.created_at, a.score, a.error_type, COALESCE(a.dim, q.dim, q.level) level, q.qtype, c.id concept_id, c.name concept, c.book_id "
         "FROM attempts a JOIN questions q ON q.id=a.question_id JOIN concepts c ON c.id=a.concept_id "
         "ORDER BY a.id DESC LIMIT 12"))
     for r in recent:

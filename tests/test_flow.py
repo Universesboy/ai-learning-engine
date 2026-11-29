@@ -17,6 +17,10 @@ def wait_job(c, job_id, until=("waiting", "done", "partial", "failed"), timeout=
     raise AssertionError(f"job stuck: {j}")
 
 
+def recall_is_not_multiple_choice(qs):
+    return all(q["qtype"] not in ("single_choice", "true_false") or q["dim"] != "recall" for q in qs)
+
+
 def test_full_flow(tmp_path, monkeypatch):
     monkeypatch.setenv("ENGINE_DATA", str(tmp_path))
     import lengine.api as api
@@ -39,21 +43,25 @@ def test_full_flow(tmp_path, monkeypatch):
     r = c.post(f"/api/sessions/{lesson['session_id']}/reply", json={"message": "因为替代效应"}).json()
     assert r["step"] == "apply"
     qs = c.post(f"/api/concepts/{eq['id']}/questions").json()
-    assert all("answer" not in q for q in qs)
-    res = {q["qtype"]: c.post(f"/api/questions/{q['id']}/answer", json={"response": {"single_choice": "A", "true_false": "true", "application": "价格下降"}[q["qtype"]]}).json() for q in qs}
-    assert res["single_choice"]["score"] == 1.0 and res["true_false"]["score"] == 0.0
-    assert res["application"]["error_type"] == "cannot_transfer"
-    assert res["application"]["status"]["status"] != "mastered"
+    assert all("answer" not in q for q in qs) and [q["dim"] for q in qs] == ["understand", "recall", "explain", "reason", "apply"]
+    assert recall_is_not_multiple_choice(qs)
+    resp = {"understand": "A", "recall": "供给", "explain": "两边力量相等", "reason": "价格升", "apply": "价格下降"}
+    res = {q["dim"]: c.post(f"/api/questions/{q['id']}/answer", json={"response": resp[q["dim"]], "confidence": 2}).json() for q in qs}
+    assert res["understand"]["score"] == 1.0 and res["recall"]["score"] == 0.0
+    assert res["apply"]["error_type"] == "cannot_transfer"
+    assert res["apply"]["status"]["status"] != "mastered"
+    assert set(res["apply"]["status"]["dims"]) == {"understand", "recall", "explain", "reason", "apply"}
+    assert c.post(f"/api/concepts/{eq['id']}/questions?dims=apply").json()[0]["dim"] == "apply"
     v = c.post(f"/api/concepts/{eq['id']}/visual").json()
     assert v["problems"] == [], v["problems"]
     assert c.get(f"/api/artifacts/{v['artifact_id']}").status_code == 200
     home = c.get("/api/home").json()
     assert home["books"][0]["weak"] >= 1
     bv = c.get(f"/api/books/{book}").json()
-    assert len(bv["mistakes"]) == 2 and bv["concepts"][0]["forgetting_risk"] is not None or True
+    assert len(bv["mistakes"]) == 4 and bv["concepts"][0]["forgetting_risk"] is not None or True
     assert c.get("/").status_code == 200
     o = c.get("/api/overview").json()
-    assert o["kpis"]["attempts"] == 3 and o["kpis"]["concepts"] == 3 and o["kpis"]["books"] == 1
+    assert o["kpis"]["attempts"] == 5 and o["kpis"]["concepts"] == 3 and o["kpis"]["books"] == 1
     assert len(c.get("/api/field").json()["concepts"]) == 3
     lib = c.get("/api/library").json()
     assert lib[0]["concepts"] == 3 and lib[0]["started"] == 1

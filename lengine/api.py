@@ -15,7 +15,8 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import crossbook, dashboard, db, ingest, knowledge, maintenance, pipeline, practice, relations, teacher, visuals
+from . import (crossbook, daily, dashboard, db, ingest, knowledge, maintenance, mastery, pipeline, practice, relations,
+               teacher, visuals)
 from .llm import cost_usd, make_llm
 
 DATA = Path(os.environ.get("ENGINE_DATA", "data"))
@@ -79,6 +80,11 @@ class Reply(BaseModel):
 
 class Answer(BaseModel):
     response: str
+    confidence: int | None = None  # 1 unsure, 2 somewhat, 3 sure
+
+
+class NextReview(BaseModel):
+    skip: list[int] = []
 
 
 class LinkRequest(BaseModel):
@@ -299,10 +305,13 @@ def cover(book_id: int):
         raise HTTPException(404, "PDF not available on this computer")
     import pypdfium2 as pdfium
     cached.parent.mkdir(parents=True, exist_ok=True)
-    pdf = pdfium.PdfDocument(str(src))
-    page = pdf[0]
-    page.render(scale=360 / page.get_width()).to_pil().convert("RGB").save(cached, quality=82)
-    pdf.close()
+    with ingest.PDFIUM_LOCK:  # pdfium must not run on two threads at once (the import job may be extracting)
+        pdf = pdfium.PdfDocument(str(src))
+        page = pdf[0]
+        img = page.render(scale=360 / page.get_width()).to_pil().convert("RGB")
+        page.close()
+        pdf.close()
+    img.save(cached, quality=82)
     con.execute("UPDATE books SET cover_path=? WHERE id=?", (str(cached), book_id))
     con.commit()
     return FileResponse(cached, headers={"Cache-Control": "max-age=86400"})
@@ -335,7 +344,7 @@ def concept(concept_id: int):
                                         "WHERE p.concept_id=?", (concept_id,)))
     c["required_by"] = db.rows(con.execute("SELECT c.id, c.name FROM prerequisites p JOIN concepts c ON c.id=p.concept_id "
                                            "WHERE p.requires_id=?", (concept_id,)))
-    c["attempts"] = db.rows(con.execute("SELECT a.created_at, a.score, a.error_type, a.feedback, q.level, q.prompt "
+    c["attempts"] = db.rows(con.execute("SELECT a.created_at, a.score, a.error_type, a.feedback, a.confidence, COALESCE(a.dim, q.dim, q.level) level, q.prompt "
                                         "FROM attempts a JOIN questions q ON q.id=a.question_id WHERE a.concept_id=? "
                                         "ORDER BY a.id DESC LIMIT 20", (concept_id,)))
     c["progress"] = practice.concept_progress(con, concept_id)
@@ -355,18 +364,17 @@ def reply(session_id: int, body: Reply):
 
 
 @app.post("/api/concepts/{concept_id}/questions")
-def questions(concept_id: int, n: int = 5):
-    existing = db.rows(con.execute("SELECT * FROM questions WHERE concept_id=? AND id NOT IN "
-                                   "(SELECT question_id FROM attempts)", (concept_id,)))
-    qs = existing or practice.generate_questions(con, llm(), concept_id, n)
-    return [practice.public(q) for q in qs]
+def questions(concept_id: int, dims: str | None = None):
+    """One question per dimension (all five by default, or e.g. ?dims=explain,apply); open ones are reused."""
+    want = [d for d in (dims or "").split(",") if d in mastery.DIMS] or None
+    return [practice.public(q) for q in practice.questions_for(con, llm, concept_id, want)]
 
 
 @app.post("/api/questions/{question_id}/answer")
 def answer(question_id: int, body: Answer):
     q = con.execute("SELECT qtype FROM questions WHERE id=?", (question_id,)).fetchone()
     needs_llm = q["qtype"] not in ("single_choice", "true_false", "fill_in")
-    return practice.grade(con, llm() if needs_llm else None, question_id, body.response)
+    return practice.grade(con, llm() if needs_llm else None, question_id, body.response, body.confidence)
 
 
 @app.post("/api/concepts/{concept_id}/visual")
@@ -393,6 +401,16 @@ def artifact(artifact_id: int):
 def due():
     from . import review
     return review.due_cards(con)
+
+
+@app.get("/api/review/today")
+def review_today():
+    return daily.today(con)
+
+
+@app.post("/api/review/next")
+def review_next(body: NextReview):
+    return daily.next_item(con, llm, body.skip)
 
 
 @app.get("/api/books/{book_id}/relations")

@@ -1,14 +1,21 @@
-"""Practice & Assessment.
+"""Practice & Assessment, by mastery dimension.
 
-Questions are generated at three levels (recall / understand / apply) so mastery is not judged by
-memory questions alone. Types: single choice, true/false, fill-in, short answer, application
-problem, case analysis. Choice/true-false/fill-in are graded deterministically; open answers are
-graded by the model against a rubric, with an error type so the review engine knows *why*.
+Each question tests one of the five dimensions (see mastery.py) and has a difficulty (1-3):
+  understand  why it holds / what problem it solves        single choice or short answer
+  recall      produce it from memory, no hints             fill-in or short answer (never multiple choice)
+  explain     explain it to a beginner in your own words   short answer, graded down for copying the book
+  reason      what if a condition changes; assumptions     short answer
+  apply       a new case not in the book                   application / case analysis
+Choice / true-false / fill-in are graded by the program; open answers by the model against a rubric,
+with an error type so review knows *why*. An explanation that copies long runs of the book's text is
+capped by the program, whatever the model said, because reciting is not explaining.
 """
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
+from datetime import datetime, timezone
 
 from . import ingest, mastery, review
 from .db import j, rows
@@ -16,41 +23,99 @@ from .llm import LLM, complete_json
 from .similarity import similarity
 
 ERROR_TYPES = ["none", "misconception", "incomplete", "calculation", "misread_question",
-               "cannot_transfer", "forgot_fact"]
+               "cannot_transfer", "forgot_fact", "copied_text"]
+QTYPES = ("single_choice", "true_false", "fill_in", "short_answer", "application", "case_analysis")
+_CJK = re.compile(r"[\u3400-\u9fff]")
+COPY_CAP = 0.5          # explain answers that mostly copy the book score at most this
+COPY_RATIO = 0.5        # share of the answer made of 10-character runs found in the book
 
-GEN_SYSTEM = """You write practice questions for ONE concept from a textbook, grounded ONLY in the excerpts given.
-Return JSON {"questions":[{"qtype":"single_choice|true_false|fill_in|short_answer|application|case_analysis",
-"level":"recall|understand|apply","prompt":"...","choices":["A ...","B ..."] (single_choice only),
-"answer":"correct choice letter, true/false, the exact fill-in word, or a model answer",
+GEN_SYSTEM = """You write practice questions for ONE concept from a book, grounded ONLY in the excerpts given.
+Write exactly one question for each requested dimension:
+- understand: why the idea holds or what problem it solves (single_choice with 3-4 options, or short_answer)
+- recall: produce the idea, definition or key fact from memory WITHOUT hints (fill_in or short_answer; never options)
+- explain: explain it to a beginner in your own words, e.g. with an everyday analogy (short_answer)
+- reason: what would change if a condition changed, or what assumptions and limits the idea has (short_answer)
+- apply: a NEW situation not in the book where the learner must use the idea (application or case_analysis)
+difficulty: 1 = straight from the text, 2 = needs connecting two points, 3 = transfer or a subtle trap.
+Use the concept's known misconceptions as distractors and traps.
+Return JSON {"questions":[{"dim":"understand|recall|explain|reason|apply","qtype":"single_choice|true_false|fill_in|short_answer|application|case_analysis",
+"difficulty":1-3,"prompt":"...","choices":["A ...","B ..."] (single_choice only),
+"answer":"correct letter, true/false, the exact fill-in word, or a model answer",
 "rubric":"for open answers: the 2-4 points a full answer must contain","pages":[N]}]}
-Write {n} questions: at least one recall, one understand and two apply (apply = a NEW situation or numbers
-not in the book, e.g. predict what happens to price and quantity). Use the concept's known misconceptions
-as distractors. Write in {lang}."""
+Write in {lang}."""
 
 GRADE_SYSTEM = """Grade a learner's answer against the rubric and model answer. Be fair but strict about reasoning.
+The question tests the "{dim}" dimension: {dim_desc}
 Return JSON {"score": 0..1, "error_type": one of %s, "feedback": "2-4 sentences: what is right, what is missing,
 and one question that makes the learner think rather than giving the full answer away", "pages": [N]}
 Write the feedback in the same language as the question.""" % ERROR_TYPES
 
+DIM_DESC = {
+    "understand": "does the learner know why it holds and what problem it solves?",
+    "recall": "can the learner produce the key content from memory? Wording may differ; content must be right.",
+    "explain": "could a beginner follow this explanation? Reward own words, examples and analogies; "
+               "reciting the book's sentences is not explaining.",
+    "reason": "does the learner trace what changes when a condition changes, and name assumptions and limits?",
+    "apply": "does the learner use the idea correctly on the new case, not just restate it?",
+}
 
-def generate_questions(con: sqlite3.Connection, llm: LLM, concept_id: int, n: int = 5, lang: str = "Chinese") -> list[dict]:
+
+def _excerpts(con, c: dict) -> list[dict]:
+    return ingest.search(con, c["book_id"], f"{c['name']} {c['summary']}", k=6, chapter_id=c["chapter_id"])
+
+
+def generate_questions(con: sqlite3.Connection, llm: LLM, concept_id: int, dims: list[str] | None = None,
+                       lang: str = "Chinese") -> list[dict]:
+    """One new question per requested dimension (default: all five), in one model call."""
+    dims = [d for d in (dims or mastery.DIMS) if d in mastery.DIMS]
     c = dict(con.execute("SELECT * FROM concepts WHERE id=?", (concept_id,)).fetchone())
-    hits = ingest.search(con, c["book_id"], f"{c['name']} {c['summary']}", k=6, chapter_id=c["chapter_id"])
-    excerpts = "\n".join(f"[p.{h['page']}] {h['text']}" for h in hits)
-    user = (f"Concept: {c['name']}\nSummary: {c['summary']}\nMisconceptions: {c['confusions']}\n"
-            f"Formulas: {c['formulas']}\n\nExcerpts:\n{excerpts}")
-    data = complete_json(llm, GEN_SYSTEM.replace("{n}", str(n)).replace("{lang}", lang), user, purpose="practice", book_id=c["book_id"])
+    excerpts = "\n".join(f"[p.{h['page']}] {h['text']}" for h in _excerpts(con, c))
+    user = (f"Dimensions: {', '.join(dims)}\nConcept: {c['name']}\nSummary: {c['summary']}\n"
+            f"Misconceptions: {c['confusions']}\nFormulas: {c['formulas']}\n\nExcerpts:\n{excerpts}")
+    data = complete_json(llm, GEN_SYSTEM.replace("{lang}", lang), user, purpose="practice", book_id=c["book_id"])
     out = []
     for q in data.get("questions", []):
-        if not q.get("prompt") or q.get("level") not in ("recall", "understand", "apply"):
+        dim = q.get("dim") or mastery.LEVEL_TO_DIM.get(q.get("level", ""))
+        if not q.get("prompt") or dim not in dims:
             continue
+        qtype = q.get("qtype") if q.get("qtype") in QTYPES else "short_answer"
+        if dim == "recall" and qtype in ("single_choice", "true_false"):
+            qtype = "short_answer"  # recognising is not recalling
+        if qtype == "single_choice" and not q.get("choices"):
+            qtype = "short_answer"
+        try:
+            diff = min(3, max(1, int(q.get("difficulty") or 2)))
+        except (TypeError, ValueError):
+            diff = 2
+        level = {"recall": "recall", "apply": "apply"}.get(dim, "understand")
         qid = con.execute(
-            "INSERT INTO questions(concept_id, qtype, level, prompt, choices, answer, rubric, pages) VALUES (?,?,?,?,?,?,?,?)",
-            (concept_id, q.get("qtype", "short_answer"), q["level"], q["prompt"], j(q.get("choices")),
+            "INSERT INTO questions(concept_id, qtype, level, dim, difficulty, prompt, choices, answer, rubric, pages) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (concept_id, qtype, level, dim, diff, q["prompt"], j(q.get("choices") if qtype == "single_choice" else None),
              str(q.get("answer", "")), q.get("rubric", ""), j(q.get("pages", [])))).lastrowid
-        out.append({**q, "id": qid})
+        out.append({**q, "id": qid, "dim": dim, "qtype": qtype, "difficulty": diff})
     con.commit()
     return out
+
+
+def open_questions(con: sqlite3.Connection, concept_id: int, dims: list[str] | None = None) -> list[dict]:
+    """Questions already written and not yet answered (reused before paying for new ones)."""
+    qs = rows(con.execute("SELECT * FROM questions WHERE concept_id=? AND id NOT IN (SELECT question_id FROM attempts) "
+                          "ORDER BY id", (concept_id,)))
+    return [q for q in qs if not dims or q.get("dim") in dims]
+
+
+def questions_for(con, llm_factory, concept_id: int, dims: list[str] | None = None) -> list[dict]:
+    """One open question per requested dimension, writing only the missing ones."""
+    want = list(dims or mastery.DIMS)
+    have: dict[str, dict] = {}
+    for q in open_questions(con, concept_id, want):
+        have.setdefault(q["dim"], q)
+    missing = [d for d in want if d not in have]
+    if missing:
+        for q in generate_questions(con, llm_factory(), concept_id, missing):
+            have.setdefault(q["dim"], q)
+    return [have[d] for d in want if d in have]
 
 
 def _deterministic(q: dict, response: str) -> dict | None:
@@ -72,25 +137,64 @@ def _deterministic(q: dict, response: str) -> dict | None:
     return None
 
 
-def grade(con: sqlite3.Connection, llm: LLM | None, question_id: int, response: str) -> dict:
+def copied_share(answer: str, source: str, run: int = 10) -> float:
+    """Share of the answer's characters covered by runs of `run` characters that also appear in the source."""
+    a = re.sub(r"\s+", "", answer)
+    s = re.sub(r"\s+", "", source)
+    if len(a) < run * 2:
+        return 0.0
+    grams = {s[i:i + run] for i in range(len(s) - run + 1)}
+    covered = [False] * len(a)
+    for i in range(len(a) - run + 1):
+        if a[i:i + run] in grams:
+            for k in range(i, i + run):
+                covered[k] = True
+    return sum(covered) / len(a)
+
+
+def grade(con: sqlite3.Connection, llm: LLM | None, question_id: int, response: str,
+          confidence: int | None = None, now: datetime | None = None) -> dict:
     q = dict(con.execute("SELECT * FROM questions WHERE id=?", (question_id,)).fetchone())
+    dim = q.get("dim") or mastery.LEVEL_TO_DIM.get(q["level"], "understand")
     result = _deterministic(q, response)
     if result is None:
         if llm is None:
             raise RuntimeError("open answers need a model to grade")
-        result = complete_json(llm, GRADE_SYSTEM,
-                               f"Question: {q['prompt']}\nModel answer: {q['answer']}\nRubric: {q['rubric']}\n"
-                               f"Learner answer: {response}", purpose="grading",
-                               book_id=_book_of(con, q["concept_id"]))
-        result["score"] = max(0.0, min(1.0, float(result.get("score", 0))))
+        system = GRADE_SYSTEM.replace("{dim}", dim).replace("{dim_desc}", DIM_DESC[dim])
+        zh = bool(_CJK.search(q["prompt"]))
+        if zh:
+            system += "\nThe question is in Chinese: write the feedback in Simplified Chinese (反馈必须用简体中文)."
+        user = (f"Question: {q['prompt']}\nModel answer: {q['answer']}\nRubric: {q['rubric']}\n"
+                f"Learner answer: {response}")
+        result = complete_json(llm, system, user, purpose="grading", book_id=_book_of(con, q["concept_id"]))
+        if zh and not _CJK.search(str(result.get("feedback", ""))):  # Haiku sometimes answers in English anyway
+            result = complete_json(llm, system + "\n上一次的反馈用了英文。这次请全部用简体中文写 feedback。", user,
+                                   purpose="grading", book_id=_book_of(con, q["concept_id"]))
+        try:
+            result["score"] = max(0.0, min(1.0, float(result.get("score", 0))))
+        except (TypeError, ValueError):
+            result["score"] = 0.0
         if result.get("error_type") not in ERROR_TYPES:
             result["error_type"] = "incomplete" if result["score"] < 1 else "none"
-    con.execute("INSERT INTO attempts(question_id, concept_id, response, score, error_type, feedback) VALUES (?,?,?,?,?,?)",
-                (question_id, q["concept_id"], response, result["score"], result["error_type"], result.get("feedback", "")))
-    kind = con.execute("SELECT kind FROM concepts WHERE id=?", (q["concept_id"],)).fetchone()["kind"]
-    sched = review.review(con, q["concept_id"], kind, result["score"])
+    if dim == "explain":
+        c = dict(con.execute("SELECT * FROM concepts WHERE id=?", (q["concept_id"],)).fetchone())
+        source = " ".join(h["text"] for h in _excerpts(con, c)) + " " + (c.get("summary") or "")
+        share = copied_share(response, source)
+        if share >= COPY_RATIO:
+            result["score"] = min(result["score"], COPY_CAP)
+            result["error_type"] = "copied_text"
+            result["feedback"] = (f"这段回答约 {round(share * 100)}% 是书里的原句。解释要用你自己的话，"
+                                  "试着举一个生活里的例子讲给没读过这本书的人听。 " + str(result.get("feedback", "")))
+    conf = confidence if confidence in (1, 2, 3) else None
+    now = now or datetime.now(timezone.utc)
+    con.execute("INSERT INTO attempts(question_id, concept_id, response, score, error_type, feedback, dim, confidence, created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                (question_id, q["concept_id"], response, result["score"], result["error_type"], result.get("feedback", ""),
+                 dim, conf, now.strftime("%Y-%m-%d %H:%M:%S")))
+    sched = review.review(con, q["concept_id"], dim, result["score"], now)
     con.commit()
-    return {**result, "next_review": sched["due"], "status": concept_progress(con, q["concept_id"])}
+    return {**result, "dim": dim, "next_review": sched["due"], "counted": sched["counted"],
+            "status": concept_progress(con, q["concept_id"], now)}
 
 
 def _book_of(con, concept_id: int) -> int | None:
@@ -98,22 +202,45 @@ def _book_of(con, concept_id: int) -> int | None:
     return r["book_id"] if r else None
 
 
-def concept_progress(con: sqlite3.Connection, concept_id: int) -> dict:
-    by_level: dict[str, list[float]] = {}
-    for r in con.execute("SELECT a.score, q.level FROM attempts a JOIN questions q ON q.id=a.question_id "
-                         "WHERE a.concept_id=? ORDER BY a.id", (concept_id,)):
-        by_level.setdefault(r["level"], []).append(r["score"])
-    return mastery.concept_status(by_level)
+def evidence(con: sqlite3.Connection, concept_ids: list[int] | None = None, until: str | None = None
+             ) -> dict[int, dict[str, list]]:
+    """{concept_id: {dim: [(score, difficulty, confidence), ...oldest first]}} in one query."""
+    sql = ("SELECT a.concept_id, a.score, a.confidence, COALESCE(a.dim, q.dim) dim, q.level, q.difficulty "
+           "FROM attempts a JOIN questions q ON q.id=a.question_id WHERE 1=1")
+    args: list = []
+    if concept_ids is not None:
+        if not concept_ids:
+            return {}
+        sql += f" AND a.concept_id IN ({','.join('?' * len(concept_ids))})"
+        args += concept_ids
+    if until:
+        sql += " AND a.created_at < ?"
+        args.append(until)
+    out: dict[int, dict[str, list]] = {}
+    for r in con.execute(sql + " ORDER BY a.id", args):
+        dim = r["dim"] or mastery.LEVEL_TO_DIM.get(r["level"], "understand")
+        out.setdefault(r["concept_id"], {}).setdefault(dim, []).append((r["score"], r["difficulty"], r["confidence"]))
+    return out
+
+
+def concept_progress(con: sqlite3.Connection, concept_id: int, now: datetime | None = None) -> dict:
+    ev = evidence(con, [concept_id]).get(concept_id, {})
+    rec = {d: v["recall"] for d, v in review.recall_map(con, [concept_id], now).get(concept_id, {}).items()}
+    st = mastery.concept_status(ev, rec)
+    st["next"] = mastery.next_step(st["dims"]) if st["status"] != "not_started" else None
+    return st
 
 
 def mistakes(con: sqlite3.Connection, book_id: int) -> list[dict]:
     return rows(con.execute(
-        "SELECT a.id, a.created_at, a.response, a.score, a.error_type, a.feedback, q.prompt, q.answer, q.level, "
-        "c.name AS concept, q.pages FROM attempts a JOIN questions q ON q.id=a.question_id "
+        "SELECT a.id, a.created_at, a.response, a.score, a.error_type, a.feedback, q.prompt, q.answer, "
+        "COALESCE(a.dim, q.dim, q.level) level, c.name AS concept, q.pages FROM attempts a JOIN questions q ON q.id=a.question_id "
         "JOIN concepts c ON c.id=a.concept_id WHERE c.book_id=? AND a.score < 0.7 ORDER BY a.id DESC", (book_id,)))
 
 
 def public(q: dict) -> dict:
     """A question as shown to the learner (no answer or rubric)."""
-    return {k: (json.loads(q[k]) if k in ("choices", "pages") and isinstance(q.get(k), str) else q.get(k))
-            for k in ("id", "qtype", "level", "prompt", "choices", "pages")}
+    out = {k: (json.loads(q[k]) if k in ("choices", "pages") and isinstance(q.get(k), str) else q.get(k))
+           for k in ("id", "qtype", "level", "dim", "difficulty", "prompt", "choices", "pages")}
+    out["dim"] = out["dim"] or mastery.LEVEL_TO_DIM.get(q.get("level", ""), "understand")
+    return out
