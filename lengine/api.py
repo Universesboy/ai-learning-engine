@@ -503,4 +503,7 @@ def spa(path: str):
     """Client-side routes (e.g. /library/3) all load the single-page app."""
     if path.startswith("api/"):
         raise HTTPException(404)
+    f = (DIST / path).resolve()
+    if path and f.is_file() and DIST.resolve() in f.parents:   # manifest, icons: files at the root of the build
+        return FileResponse(f, headers={"Cache-Control": "max-age=3600"})
     return _index()
