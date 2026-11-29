@@ -70,3 +70,18 @@ def test_full_flow(tmp_path, monkeypatch):
     assert again["book_id"] == book and again["duplicate"]
     assert c.patch(f"/api/books/{book}", json={"author": "OpenStax"}).json()[0]["author"] == "OpenStax"
     assert c.get("/library/1").status_code == 200  # client-side route serves the app
+
+
+def test_home_screen_files_are_served(tmp_path, monkeypatch):
+    """The iPhone home-screen icon and manifest come from the root of the build; other paths still load the app."""
+    monkeypatch.setenv("ENGINE_DATA", str(tmp_path))
+    import lengine.api as api
+    importlib.reload(api)
+    c = TestClient(api.app)
+    m = c.get("/manifest.webmanifest")
+    assert m.status_code == 200 and m.json()["display"] == "standalone"
+    icon = c.get("/icons/apple-touch-icon.png")
+    assert icon.status_code == 200 and icon.content[:4] == b"\x89PNG"
+    assert 'rel="apple-touch-icon"' in c.get("/").text
+    assert "<div id=\"root\">" in c.get("/library/3").text           # client routes still get the app
+    assert "<div id=\"root\">" in c.get("/../../lengine/db.py").text   # no way out of the build folder

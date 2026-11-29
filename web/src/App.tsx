@@ -18,7 +18,7 @@ const NAV = [
   { to: '/review', label: '复习', icon: Icon.review },
   { to: '/graph', label: '知识图谱', icon: Icon.graph },
   { to: '/cross-book', label: '跨书学习', icon: Icon.cross, optional: true },
-  { to: '/insights', label: '学习洞察', icon: Icon.insights, optional: true },
+  { to: '/insights', label: '学习洞察', icon: Icon.insights },
 ]
 
 function ThemeSwitch() {
