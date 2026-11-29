@@ -56,6 +56,8 @@ Next question: {move}
 Never repeat a question already asked (listed below), and never re-ask the same kind of task with other numbers or names.
 Related weak points: {weak}
 related_weak may only contain names from that list, exactly as written; otherwise [].
+error.why names the likely misunderstanding only; unless you are told to explain the answer, it must not contain
+the right answer either. Cite pages as (p.N).
 Every premise in your question must match the excerpts; never invent or reverse what the book says.
 Return JSON {"reply": "markdown", "understood": true|false,
  "error": {"what": "...", "why": "..."} or null, "related_weak": ["concept name", ...],
