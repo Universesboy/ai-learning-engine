@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import shutil
 from contextlib import asynccontextmanager
@@ -14,7 +15,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import dashboard, db, ingest, knowledge, maintenance, pipeline, practice, teacher, visuals
+from . import crossbook, dashboard, db, ingest, knowledge, maintenance, pipeline, practice, relations, teacher, visuals
 from .llm import cost_usd, make_llm
 
 DATA = Path(os.environ.get("ENGINE_DATA", "data"))
@@ -23,6 +24,9 @@ con = db.ThreadLocalConnection(DATA / "engine.db")
 
 @asynccontextmanager
 async def lifespan(_app):
+    from . import relations
+    if n := relations.apply_rules(con):  # free: stored relations that fail tightened rules are dropped
+        logging.getLogger("uvicorn.error").info("removed %d relations that no longer pass the evidence rules", n)
     runner.start()  # also resumes a job that a restart interrupted
     yield
 
@@ -75,6 +79,15 @@ class Reply(BaseModel):
 
 class Answer(BaseModel):
     response: str
+
+
+class LinkRequest(BaseModel):
+    book_ids: list[int]
+
+
+class Question(BaseModel):
+    question: str
+    book_ids: list[int] | None = None
 
 
 class Confirm(BaseModel):
@@ -188,6 +201,43 @@ def confirm(job_id: int, body: Confirm | None = None):
     return pipeline.job_view(con, job_id)
 
 
+@app.post("/api/books/{book_id}/reprocess")
+def reprocess(book_id: int, reocr: bool = False, force: bool = False):
+    """Re-import from the PDF with the current rules; the old structure and maps are replaced."""
+    _book_or_404(book_id)
+    src = _pdf_path(book_id)
+    if not src:
+        raise HTTPException(409, "这台电脑上找不到这本书的 PDF 文件，请把它放回 data/books 或重新上传")
+    con.execute("UPDATE books SET source_path=? WHERE id=?", (str(src), book_id))
+    con.commit()
+    runner.start()
+    try:
+        job_id = runner.reprocess(book_id, reocr=reocr, force=force)
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    return {"book_id": book_id, "job_id": job_id}
+
+
+@app.delete("/api/books/{book_id}")
+def delete_book(book_id: int, force: bool = False):
+    _book_or_404(book_id)
+    if con.execute("SELECT 1 FROM jobs WHERE book_id=? AND status IN ('queued','running')", (book_id,)).fetchone():
+        raise HTTPException(409, "这本书正在处理中，等处理停下后再删除")
+    n = pipeline.learning_history(con, book_id)
+    if n and not force:
+        raise HTTPException(409, f"这本书已有 {n} 条学习记录，删除后无法恢复")
+    src = _pdf_path(book_id)
+    pipeline.clear_book(con, book_id, keep_pages=False)
+    con.execute("DELETE FROM job_stages WHERE job_id IN (SELECT id FROM jobs WHERE book_id=?)", (book_id,))
+    con.execute("DELETE FROM jobs WHERE book_id=?", (book_id,))
+    con.execute("DELETE FROM books WHERE id=?", (book_id,))
+    con.commit()
+    if src and (DATA / "books").resolve() in src.resolve().parents:  # only the app's own copy
+        src.unlink(missing_ok=True)
+    (DATA / "covers" / f"{book_id}.jpg").unlink(missing_ok=True)
+    return dashboard.library(con)
+
+
 @app.post("/api/jobs/{job_id}/retry")
 def retry(job_id: int):
     _job_or_404(job_id)
@@ -225,6 +275,16 @@ def edit_book(book_id: int, body: BookEdit):
     return dashboard.library(con)
 
 
+def _pdf_path(book_id: int) -> Path | None:
+    """The book's PDF on this computer: its recorded path, or a file of the same name in data/books."""
+    r = con.execute("SELECT source_path FROM books WHERE id=?", (book_id,)).fetchone()
+    src = Path((r and r["source_path"]) or "")
+    for cand in (src, DATA / "books" / src.name):
+        if cand.name and cand.exists():
+            return cand
+    return None
+
+
 @app.get("/api/books/{book_id}/cover")
 def cover(book_id: int):
     """The book's real first page, rendered once and cached. 404 when the PDF is not on this machine."""
@@ -234,10 +294,8 @@ def cover(book_id: int):
     cached = DATA / "covers" / f"{book_id}.jpg"
     if cached.exists():
         return FileResponse(cached, headers={"Cache-Control": "max-age=86400"})
-    src = Path(r["source_path"] or "")
-    if not src.exists():
-        src = DATA / "books" / src.name
-    if not src.name or not src.exists():
+    src = _pdf_path(book_id)
+    if not src:
         raise HTTPException(404, "PDF not available on this computer")
     import pypdfium2 as pdfium
     cached.parent.mkdir(parents=True, exist_ok=True)
@@ -282,6 +340,7 @@ def concept(concept_id: int):
                                         "ORDER BY a.id DESC LIMIT 20", (concept_id,)))
     c["progress"] = practice.concept_progress(con, concept_id)
     c["artifacts"] = db.rows(con.execute("SELECT id, kind, meta FROM artifacts WHERE concept_id=?", (concept_id,)))
+    c["relations"] = relations.for_concept(con, concept_id)
     return c
 
 
@@ -334,6 +393,62 @@ def artifact(artifact_id: int):
 def due():
     from . import review
     return review.due_cards(con)
+
+
+@app.get("/api/books/{book_id}/relations")
+def book_relations(book_id: int):
+    _book_or_404(book_id)
+    return relations.for_book(con, book_id)
+
+
+@app.get("/api/graph")
+def graph():
+    return dashboard.graph(con)
+
+
+@app.get("/api/links")
+def links():
+    """Relation counts plus, per book, whether it is linked yet (for the graph page's call to action)."""
+    books = db.rows(con.execute(
+        "SELECT b.id, b.title, (SELECT count(*) FROM concepts c WHERE c.book_id=b.id) concepts, "
+        "(SELECT count(*) FROM vectors v JOIN concepts c ON c.id=v.owner_id AND v.kind='concept' WHERE c.book_id=b.id) embedded, "
+        "(SELECT count(*) FROM chapters ch WHERE ch.book_id=b.id AND ch.summary IS NOT NULL) summarized FROM books b ORDER BY b.id"))
+    job = con.execute("SELECT id FROM jobs WHERE kind='link' ORDER BY id DESC LIMIT 1").fetchone()
+    return {"stats": relations.stats(con), "books": books, "job": pipeline.job_view(con, job["id"]) if job else None}
+
+
+@app.post("/api/links")
+def link_books(body: LinkRequest):
+    """Starts linking: embeddings are computed at once (free); the model steps wait for the cost OK."""
+    ids = [b for b in body.book_ids if con.execute("SELECT 1 FROM concepts WHERE book_id=? LIMIT 1", (b,)).fetchone()]
+    if not ids:
+        raise HTTPException(400, "所选的书还没有知识点，先整理知识点再建立关联")
+    if con.execute("SELECT 1 FROM jobs WHERE status IN ('queued','running')").fetchone():
+        raise HTTPException(409, "有书正在处理中，处理完再建立关联")
+    runner.start()
+    jid = runner.create_link_job(ids)
+    return pipeline.job_view(con, jid)
+
+
+@app.post("/api/crossbook")
+def ask_crossbook(body: Question):
+    q = body.question.strip()
+    if len(q) < 2:
+        raise HTTPException(400, "问题太短")
+    return crossbook.answer(con, llm(), q, body.book_ids)
+
+
+@app.get("/api/crossbook")
+def crossbook_history():
+    return crossbook.history(con)
+
+
+@app.get("/api/crossbook/{qid}")
+def crossbook_get(qid: int):
+    r = crossbook.get(con, qid)
+    if r is None:
+        raise HTTPException(404)
+    return r
 
 
 @app.get("/{path:path}", response_class=HTMLResponse, include_in_schema=False)
