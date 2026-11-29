@@ -66,6 +66,7 @@ def test_tutor_uses_profile_and_records_style_and_understanding():
     assert [g["id"] for g in start["gaps"]] == [1] and start["style_label"] == "生活类比"
     wrong = teacher.respond(con, llm, start["session_id"], "不知道")
     assert not wrong["understood"] and wrong["error"]["what"] and wrong["step"] == "check"
+    assert wrong["related_weak"] == []          # the model named 供给, which is not a weak concept here: dropped
     assert wrong["next_question"] != start["check_question"]
     right = teacher.respond(con, llm, start["session_id"], "因为替代效应")
     assert right["understood"] and right["step"] == "apply"
@@ -110,7 +111,7 @@ def test_two_misses_reveal_the_answer_and_move_on():
     assert teacher.respond(con, llm, sid, "因为替代效应")["move"] == "transfer"
     first = teacher.respond(con, llm, sid, "不知道")
     assert first["move"] == "transfer" and not first["revealed"]
-    assert "same level, from a different angle" in llm.prompts[-1][0]
+    assert "try the SAME question again" in llm.prompts[-1][0]
     second = teacher.respond(con, llm, sid, "不知道")
     assert second["move"] == "limits" and second["revealed"]
     assert "explain the answer to the last question plainly" in llm.prompts[-1][0]

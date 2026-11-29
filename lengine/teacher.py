@@ -34,8 +34,11 @@ Rules:
   counterexample (反例对比), visual (图示和演示).
 - Name one common misconception and why it is wrong. Depth follows the mastery above (low -> basics first).
 - Socratic: do not lecture everything. Stop at the point where the learner can reason the next step, and ask ONE
-  question that makes them reason (not recall).
-- Under 350 words.
+  question that makes them reason (not recall). That question goes only in check_question; the explanation does
+  not end with a question.
+- Every premise, number and example in your question must match the excerpts; never invent or reverse what the
+  book says.
+- Under 350 words (Chinese: under 450 characters).
 Return JSON {"explanation": "markdown", "style": "analogy|book_example|step_by_step|counterexample|visual",
  "check_question": "...", "expected_points": ["..."], "pages": [N]}
 Write in {lang}."""
@@ -45,12 +48,15 @@ Using only the excerpts, judge the answer to the LAST question.
 - Right, reasoning sound: understood = true. Reply in at most 3 short sentences: name only what is NEW or notably
   good in this answer (a sharper point, a good extension). Do NOT restate the explanation, the book, or earlier
   replies; no "小结", no bullet lists. Do not nitpick: if the question asked for an estimate, an estimate is right.
+- A guess without reasoning ("不知道", "大概…吧") is not understanding: understood = false, and do not praise it.
 - Wrong or incomplete: understood = false. Do NOT give the full answer. Say exactly WHAT is wrong and WHY (the
   likely misunderstanding), and the related weak point if one applies (from the list given). One hint. Under 120 words.
 - If the learner asks a question, answer it from the excerpts, hint first, in under 120 words.
 Next question: {move}
 Never repeat a question already asked (listed below), and never re-ask the same kind of task with other numbers or names.
 Related weak points: {weak}
+related_weak may only contain names from that list, exactly as written; otherwise [].
+Every premise in your question must match the excerpts; never invent or reverse what the book says.
 Return JSON {"reply": "markdown", "understood": true|false,
  "error": {"what": "...", "why": "..."} or null, "related_weak": ["concept name", ...],
  "next_question": "..." or null, "pages": [N]}
@@ -60,6 +66,8 @@ Write in {lang}."""
 MOVES = ("check", "transfer", "limits")
 MOVE_TEXT = {
     "check": "ask ONE new question, from a different angle, that checks whether the misunderstanding is fixed.",
+    "retry": "do NOT move on to a new question: after the hint, ask the learner to try the SAME question again, and set "
+             "next_question to that question (lightly reworded at most).",
     "transfer": "ask ONE question where the learner must recognise this concept in a situation from a different part "
                 "of life or work (a decision at work, investing, a conversation, the news). Not the same task as before "
                 "with new numbers or objects: they should have to spot the concept, not repeat a procedure.",
@@ -195,9 +203,7 @@ def _move_text(move: str, cross: str, revealed_then: str | None = None) -> str:
 
 
 def _retry_text(move: str, cross: str) -> str:
-    if move == "check":
-        return MOVE_TEXT["check"]
-    return "ask ONE new question at the same level, from a different angle than the missed one: " + _move_text(move, cross)
+    return MOVE_TEXT["retry"]
 
 
 def respond(con: sqlite3.Connection, llm: LLM, session_id: int, message: str, lang: str = "Chinese") -> dict:
@@ -227,6 +233,9 @@ def respond(con: sqlite3.Connection, llm: LLM, session_id: int, message: str, la
                          f"Questions already asked:\n" + "\n".join(f"- {q}" for q in asked) +
                          f"\n\nConversation so far:\n{history}\n\nLearner: {message}", purpose="teach", book_id=c["book_id"])
     understood = bool(data.get("understood"))
+    names = {w["name"]: w["id"] for w in weak}
+    linked = [{"name": n, "id": names[n]} for n in (data.get("related_weak") or []) if isinstance(n, str) and n in names]
+    data["related_weak"] = [x["name"] for x in linked]  # only real concepts; invented names are dropped
     nxt = if_right if understood else if_wrong
     if s["step"] == "practice":
         nxt = "done"
@@ -241,8 +250,6 @@ def respond(con: sqlite3.Connection, llm: LLM, session_id: int, message: str, la
     con.execute("UPDATE sessions SET step=?, transcript=?, understood_at_turn=?, updated_at=datetime('now') WHERE id=?",
                 (step, j(transcript), understood_at, session_id))
     con.commit()
-    names = {w["name"]: w["id"] for w in weak}
-    linked = [{"name": n, "id": names.get(n)} for n in (data.get("related_weak") or []) if isinstance(n, str)]
     return {"step": step, "move": nxt, "revealed": not understood and reveal, **data, "related_weak": linked}
 
 
