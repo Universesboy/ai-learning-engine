@@ -73,6 +73,49 @@ def test_tutor_uses_profile_and_records_style_and_understanding():
     assert s["style"] == "analogy" and s["understood_at_turn"] == 2
 
 
+class _Recorder(FakeLLM):
+    def __init__(self):
+        super().__init__()
+        self.prompts = []
+
+    def complete(self, system, user, purpose="chat", json_mode=False):
+        self.prompts.append((system, user))
+        return super().complete(system, user, purpose, json_mode)
+
+
+def test_follow_up_questions_climb_once_each_and_the_lesson_ends():
+    """Colin's finding: after right answers the tutor kept asking the same estimation task with new numbers."""
+    con = _con()
+    con.execute("INSERT INTO chunks(book_id,page,ord,text) VALUES (1,24,0,'概念2 需求定律的文字')")
+    llm = _Recorder()
+    sid = teacher.start_lesson(con, llm, 2)["session_id"]
+    moves = []
+    for _ in range(3):
+        r = teacher.respond(con, llm, sid, "因为替代效应")
+        moves.append((r["move"], r["step"]))
+    assert moves == [("transfer", "apply"), ("limits", "apply"), ("done", "practice")]
+    assert r["next_question"] is None
+    system, user = llm.prompts[-1]
+    assert "do NOT ask another question" in system and "Questions already asked" in user
+    assert user.count("\n- ") == 3                       # all three earlier questions are listed for the model
+    assert "different part of life or work" in llm.prompts[1][0]   # first follow-up after the check is a transfer
+    assert "never re-ask the same kind of task" in system
+
+
+def test_two_misses_reveal_the_answer_and_move_on():
+    con = _con()
+    con.execute("INSERT INTO chunks(book_id,page,ord,text) VALUES (1,24,0,'概念2 需求定律的文字')")
+    llm = _Recorder()
+    sid = teacher.start_lesson(con, llm, 2)["session_id"]
+    assert teacher.respond(con, llm, sid, "因为替代效应")["move"] == "transfer"
+    first = teacher.respond(con, llm, sid, "不知道")
+    assert first["move"] == "transfer" and not first["revealed"]
+    assert "same level, from a different angle" in llm.prompts[-1][0]
+    second = teacher.respond(con, llm, sid, "不知道")
+    assert second["move"] == "limits" and second["revealed"]
+    assert "explain the answer to the last question plainly" in llm.prompts[-1][0]
+
+
 def test_profile_style_needs_three_sessions_and_learner_can_override():
     con = _con()
     for ok in (2, None):

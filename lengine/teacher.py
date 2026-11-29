@@ -41,19 +41,37 @@ Return JSON {"explanation": "markdown", "style": "analogy|book_example|step_by_s
 Write in {lang}."""
 
 FOLLOWUP_SYSTEM = """You are the same Socratic tutor. The learner answered your question (or asked something).
-Using only the excerpts:
-- If the answer is right and the reasoning is sound: confirm briefly what was right and why, then pose ONE
-  application problem in a new situation. understood = true.
-- If it is wrong or incomplete: do NOT give the full answer. Say exactly WHAT is wrong, WHY (the likely
-  misunderstanding), and which related weak point it connects to if one applies (from the list given). Give a
-  hint, then ask a NEW question (different from the last) that checks whether the misunderstanding is fixed.
-  understood = false.
-- If the learner asks a question, answer it from the excerpts with a hint-first style and end with a question.
+Using only the excerpts, judge the answer to the LAST question.
+- Right, reasoning sound: understood = true. Reply in at most 3 short sentences: name only what is NEW or notably
+  good in this answer (a sharper point, a good extension). Do NOT restate the explanation, the book, or earlier
+  replies; no "小结", no bullet lists. Do not nitpick: if the question asked for an estimate, an estimate is right.
+- Wrong or incomplete: understood = false. Do NOT give the full answer. Say exactly WHAT is wrong and WHY (the
+  likely misunderstanding), and the related weak point if one applies (from the list given). One hint. Under 120 words.
+- If the learner asks a question, answer it from the excerpts, hint first, in under 120 words.
+Next question: {move}
+Never repeat a question already asked (listed below), and never re-ask the same kind of task with other numbers or names.
 Related weak points: {weak}
 Return JSON {"reply": "markdown", "understood": true|false,
  "error": {"what": "...", "why": "..."} or null, "related_weak": ["concept name", ...],
- "next_question": "...", "pages": [N]}
+ "next_question": "..." or null, "pages": [N]}
 Write in {lang}."""
+
+# After the check question is understood, each later question tests a different skill, once; then the lesson ends.
+MOVES = ("check", "transfer", "limits")
+MOVE_TEXT = {
+    "check": "ask ONE new question, from a different angle, that checks whether the misunderstanding is fixed.",
+    "transfer": "ask ONE question where the learner must recognise this concept in a situation from a different part "
+                "of life or work (a decision at work, investing, a conversation, the news). Not the same task as before "
+                "with new numbers or objects: they should have to spot the concept, not repeat a procedure.",
+    "limits": "ask ONE question about its limits: when this idea stops holding or misleads, what changes if an "
+              "assumption changes, or how it differs from a confusable concept{cross}.",
+    "reveal": "the learner missed this twice. Now explain the answer to the last question plainly in 2-4 sentences "
+              "(cite pages), then {then}",
+    "done": "do NOT ask another question; set next_question to null. After your reply add one sentence saying the "
+            "lesson is complete and that the five-dimension practice will test it.",
+}
+MISSES_BEFORE_REVEAL = 2
+
 
 
 def prerequisites(con: sqlite3.Connection, concept_id: int, progress: dict[int, dict] | None = None) -> list[dict]:
@@ -148,26 +166,92 @@ def start_lesson(con: sqlite3.Connection, llm: LLM, concept_id: int, lang: str =
             "related_weak": weak, "style_label": profile.STYLES.get(style), **data}
 
 
+def _plan(transcript: list[dict], understood: bool) -> tuple[str, str]:
+    """(move of the question just answered, move of the next question) from the stored transcript."""
+    teacher_turns = [t for t in transcript if t["role"] == "teacher"]
+    current = teacher_turns[-1].get("move", "check") if teacher_turns else "check"
+    if current not in MOVES:
+        current = "check"
+    if understood:
+        i = MOVES.index(current)
+        return current, MOVES[i + 1] if i + 1 < len(MOVES) else "done"
+    # each trailing teacher turn at this move asked one question of it; all but the last were missed already
+    asked_here = 0
+    for t in reversed(teacher_turns):
+        if t.get("move", "check") != current:
+            break
+        asked_here += 1
+    if asked_here >= MISSES_BEFORE_REVEAL:
+        i = MOVES.index(current)
+        return current, MOVES[i + 1] if i + 1 < len(MOVES) else "done"
+    return current, current
+
+
+def _move_text(move: str, cross: str, revealed_then: str | None = None) -> str:
+    if revealed_then:
+        nxt = MOVE_TEXT[revealed_then].replace("{cross}", cross)
+        return MOVE_TEXT["reveal"].replace("{then}", nxt)
+    return MOVE_TEXT[move].replace("{cross}", cross)
+
+
+def _retry_text(move: str, cross: str) -> str:
+    if move == "check":
+        return MOVE_TEXT["check"]
+    return "ask ONE new question at the same level, from a different angle than the missed one: " + _move_text(move, cross)
+
+
 def respond(con: sqlite3.Connection, llm: LLM, session_id: int, message: str, lang: str = "Chinese") -> dict:
     s = dict(con.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone())
     c = dict(con.execute("SELECT * FROM concepts WHERE id=?", (s["concept_id"],)).fetchone())
     transcript = json.loads(s["transcript"])
+    if s["step"] == "practice":
+        transcript.append({"role": "learner", "text": message})
+    asked = [t.get("check_question") or t.get("next_question") for t in transcript if t["role"] == "teacher"]
+    asked = [q for q in asked if q]
     history = "\n".join(f"{t['role']}: {t.get('explanation') or t.get('reply') or t.get('text')}"
-                        f" {t.get('check_question') or t.get('next_question') or ''}" for t in transcript[-6:])
+                        f" {t.get('check_question') or t.get('next_question') or ''}" for t in transcript[-4:])
     weak = related_weak(con, c["id"])
-    data = complete_json(llm, FOLLOWUP_SYSTEM.replace("{lang}", lang)
+    cross = _cross_hint(con, c["id"])
+    # One call: the model judges the answer, and the prompt says which question to ask for either verdict.
+    cur = next((t.get("move", "check") for t in reversed(transcript) if t["role"] == "teacher"), "check")
+    _, if_right = _plan(transcript, True)
+    _, if_wrong = _plan(transcript, False)
+    reveal = if_wrong != cur
+    move_line = (f"if understood = true, {_move_text(if_right, cross)} "
+                 f"If understood = false, {_move_text(if_wrong, cross, if_wrong) if reveal else _retry_text(if_wrong, cross)}")
+    if s["step"] == "practice":
+        move_line = "the lesson is complete; answer the learner, and only ask a question if they ask for one."
+    data = complete_json(llm, FOLLOWUP_SYSTEM.replace("{lang}", lang).replace("{move}", move_line)
                          .replace("{weak}", ", ".join(w["name"] for w in weak) or "none"),
-                         f"Concept: {c['name']}\nExcerpts:\n{_context(con, c)}\n\nConversation so far:\n{history}\n\n"
-                         f"Learner: {message}", purpose="teach", book_id=c["book_id"])
-    transcript += [{"role": "learner", "text": message}, {"role": "teacher", **data}]
-    step = "apply" if data.get("understood") else "check"
-    if s["step"] == "apply" and data.get("understood"):
-        step = "practice"
+                         f"Concept: {c['name']}\nExcerpts:\n{_context(con, c)}\n\n"
+                         f"Questions already asked:\n" + "\n".join(f"- {q}" for q in asked) +
+                         f"\n\nConversation so far:\n{history}\n\nLearner: {message}", purpose="teach", book_id=c["book_id"])
+    understood = bool(data.get("understood"))
+    nxt = if_right if understood else if_wrong
+    if s["step"] == "practice":
+        nxt = "done"
+    if nxt == "done":
+        data["next_question"] = None
+    if s["step"] != "practice":
+        transcript.append({"role": "learner", "text": message})
+    transcript.append({"role": "teacher", **data, "move": nxt, "understood": understood})
+    step = "practice" if nxt == "done" else ("check" if nxt == "check" else "apply")
     turn = sum(t["role"] == "learner" for t in transcript)
-    understood_at = s.get("understood_at_turn") or (turn if data.get("understood") else None)
+    understood_at = s.get("understood_at_turn") or (turn if understood and cur == "check" else None)
     con.execute("UPDATE sessions SET step=?, transcript=?, understood_at_turn=?, updated_at=datetime('now') WHERE id=?",
                 (step, j(transcript), understood_at, session_id))
     con.commit()
     names = {w["name"]: w["id"] for w in weak}
     linked = [{"name": n, "id": names.get(n)} for n in (data.get("related_weak") or []) if isinstance(n, str)]
-    return {"step": step, **data, "related_weak": linked}
+    return {"step": step, "move": nxt, "revealed": not understood and reveal, **data, "related_weak": linked}
+
+
+def _cross_hint(con, concept_id: int) -> str:
+    """A confusable or contradicting concept from the verified links, to make the contrast question concrete."""
+    r = con.execute(
+        "SELECT CASE WHEN r.source_id=? THEN t.name ELSE s.name END n, CASE WHEN r.source_id=? THEN tb.title ELSE sb.title END b "
+        "FROM relations r JOIN concepts s ON s.id=r.source_id JOIN concepts t ON t.id=r.target_id "
+        "JOIN books sb ON sb.id=s.book_id JOIN books tb ON tb.id=t.book_id "
+        "WHERE (r.source_id=? OR r.target_id=?) AND r.type IN ('similar_to','contradicts') ORDER BY r.confidence DESC LIMIT 1",
+        (concept_id, concept_id, concept_id, concept_id)).fetchone()
+    return f" (for example 「{r['n']}」 from 《{r['b']}》, a verified link)" if r else ""

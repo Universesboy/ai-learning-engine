@@ -389,3 +389,4 @@ dialog::backdrop { background: rgba(10, 14, 25, .45); backdrop-filter: blur(3px)
   .insights-2, .profile-grid { grid-template-columns: minmax(0, 1fr); }
   .actions li { flex-wrap: wrap; }
 }
+.lesson-done { margin-top: 12px; padding: 12px 14px; border-radius: var(--r-m); background: color-mix(in srgb, var(--m-mastered) 10%, var(--bg-raised)); font-size: 14px; }

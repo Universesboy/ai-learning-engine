@@ -26,9 +26,9 @@ class FakeLLM:
                 if "不知道" in user.split("Learner:")[-1]:
                     return json.dumps({"reply": "还不对，提示：看替代效应 (p.24)", "understood": False,
                                        "error": {"what": "没说出原因", "why": "把相关当成因果"}, "related_weak": ["供给"],
-                                       "next_question": "价格下降时会怎样？", "pages": [24]})
+                                       "next_question": f"价格下降时会怎样？（{len(self.calls)}）", "pages": [24]})
                 return json.dumps({"reply": "对，(p.24)", "understood": True, "error": None, "related_weak": [],
-                                   "next_question": "若收入上升？", "pages": [24]})
+                                   "next_question": f"若收入上升？（{len(self.calls)}）", "pages": [24]})
             return json.dumps({"explanation": "需求定律 (p.24)", "style": "analogy", "check_question": "为什么向下倾斜？", "expected_points": ["替代"], "pages": [24]})
         if purpose == "practice":
             dims = re.search(r"Dimensions: ([^\n]+)", user).group(1).split(", ")

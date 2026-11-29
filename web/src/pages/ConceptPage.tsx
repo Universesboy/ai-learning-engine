@@ -36,13 +36,14 @@ export default function ConceptPage() {
   const [turns, setTurns] = useState<Turn[]>([])
   const [tools, setTools] = useState<string[]>([])
   const [info, setInfo] = useState<LessonInfo | null>(null)
+  const [lessonDone, setLessonDone] = useState(false)
   const [msg, setMsg] = useState('')
   const [questions, setQuestions] = useState<Question[] | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [visuals, setVisuals] = useState<{ id: number; kind: string }[]>([])
 
-  useEffect(() => { setSession(null); setTurns([]); setInfo(null); setQuestions(null); setErr(null) }, [id])
+  useEffect(() => { setSession(null); setTurns([]); setInfo(null); setLessonDone(false); setQuestions(null); setErr(null) }, [id])
   useEffect(() => { if (c) setVisuals(c.artifacts) }, [c])
 
   const run = async (label: string, fn: () => Promise<void>) => {
@@ -51,14 +52,15 @@ export default function ConceptPage() {
   }
   const startLesson = () => run('lesson', async () => {
     const r = await post<any>(`/concepts/${id}/lesson`)
-    setSession(r.session_id); setTools(r.tools); setInfo({ gaps: r.gaps ?? [], style_label: r.style_label, related_weak: r.related_weak ?? [] })
+    setSession(r.session_id); setTools(r.tools); setLessonDone(false); setInfo({ gaps: r.gaps ?? [], style_label: r.style_label, related_weak: r.related_weak ?? [] })
     setTurns([{ role: 'teacher', text: r.explanation, question: r.check_question }])
   })
   const reply = () => run('reply', async () => {
     const text = msg.trim(); if (!text || !session) return
     setMsg(''); setTurns(t => [...t, { role: 'me', text }])
     const r = await post<any>(`/sessions/${session}/reply`, { message: text })
-    setTurns(t => [...t, { role: 'teacher', text: r.reply, question: r.next_question, error: r.understood ? null : r.error, related: r.related_weak }])
+    setTurns(t => [...t, { role: 'teacher', text: r.reply, question: r.next_question ?? undefined, error: r.understood ? null : r.error, related: r.related_weak }])
+    if (r.step === 'practice') setLessonDone(true)
   })
   const practiceDim = params.get('practice')
   const loadQuiz = (dims?: string) => run('quiz', async () => {
@@ -119,8 +121,17 @@ export default function ConceptPage() {
                   </div>
                 ))}
               </div>
+              {lessonDone && (
+                <div className="lesson-done">
+                  <p><b>这一课讲完了。</b>接下来用五维练习检验一下，五个维度都到 80 分才算掌握。</p>
+                  <div className="row" style={{ marginTop: 8 }}>
+                    <button className="btn primary small" disabled={!!busy} onClick={() => loadQuiz()}>{busy === 'quiz' ? '正在出题……' : '做五维练习'}</button>
+                    {c.required_by.slice(0, 2).map(r => <Link key={r.id} className="btn small" to={`/concept/${r.id}`}>下一个：{r.name}</Link>)}
+                  </div>
+                </div>
+              )}
               <div style={{ marginTop: 12 }}>
-                <textarea className="textarea" value={msg} onChange={e => setMsg(e.target.value)} placeholder="写下你的回答或追问。试着用自己的话解释，而不是复述原文。"
+                <textarea className="textarea" value={msg} onChange={e => setMsg(e.target.value)} placeholder={lessonDone ? '还有疑问可以继续问老师。' : '写下你的回答或追问。试着用自己的话解释，而不是复述原文。'}
                   onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) reply() }} />
                 <div className="row" style={{ marginTop: 8 }}><button className="btn primary small" disabled={!!busy || !msg.trim()} onClick={reply}>{busy === 'reply' ? '老师在看你的回答……' : '发送'}</button><span className="faint">Ctrl + Enter 发送</span></div>
               </div>
