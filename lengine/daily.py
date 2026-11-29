@@ -9,6 +9,7 @@ not review, so they are not in the queue.
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 from datetime import datetime, time, timezone
 
@@ -52,7 +53,7 @@ def queue(con: sqlite3.Connection, now: datetime | None = None, book_id: int | N
             continue
         dims = st["dims"]
         due = [d for d, v in cards.items() if v["due"] <= now_iso]
-        decayed = [d for d in mastery.DIMS if dims[d]["n"] and dims[d]["shown"] < mastery.WEAK]
+        decayed = [d for d in mastery.DIMS if dims[d]["n"] and dims[d]["level"] < mastery.WEAK]
         if not due and not decayed:
             continue
         step = mastery.next_step(dims)
@@ -63,6 +64,17 @@ def queue(con: sqlite3.Connection, now: datetime | None = None, book_id: int | N
                     "status": st["status"], "dims": {d: dims[d]["shown"] for d in mastery.DIMS}})
     out.sort(key=lambda x: (x["retrievability"], x["mastery"]))
     return out
+
+
+_CJK = re.compile(r"[\u3400-\u9fff]")
+
+
+def _same_language(passage: str, summary: str) -> str:
+    """Bilingual books put English and Chinese in one chunk: start at the Chinese part when the summary is Chinese."""
+    if _CJK.search(summary) and len(_CJK.findall(passage)) > 40:
+        first = _CJK.search(passage).start()
+        return passage[first:]
+    return passage
 
 
 def today(con: sqlite3.Connection, now: datetime | None = None, book_id: int | None = None) -> dict:
@@ -90,6 +102,6 @@ def next_item(con: sqlite3.Connection, llm_factory, skip: list[int] | None = Non
     if item["action"] == "relearn":  # free: the concept's summary and an original passage before the question
         c = dict(con.execute("SELECT * FROM concepts WHERE id=?", (item["concept_id"],)).fetchone())
         hits = practice._excerpts(con, c)[:1]
-        out["relearn"] = {"summary": c.get("summary"), "passage": hits[0]["text"][:600] if hits else None,
+        out["relearn"] = {"summary": c.get("summary"), "passage": _same_language(hits[0]["text"], c.get("summary") or "")[:600] if hits else None,
                           "page": hits[0]["page"] if hits else None}
     return out

@@ -32,7 +32,7 @@ def test_mastered_needs_all_five_dimensions():
 
 def test_review_rule_follows_the_chain():
     def step(**shown):
-        dims = {d: {"shown": shown.get(d, 90), "recall": 0.95} for d in mastery.DIMS}
+        dims = {d: {"shown": shown.get(d, 90), "level": shown.get(d, 90), "recall": 0.95} for d in mastery.DIMS}
         return mastery.next_step(dims)
     assert step(understand=40)["action"] == "relearn"
     assert step(recall=30, explain=10)["dim"] == "recall"      # the first weak link, not the weakest
@@ -100,6 +100,18 @@ def test_scores_move_as_expected_after_answers():
     assert daily.answered_today(con, T0 + timedelta(days=2, hours=1)) == 1
 
 
+def test_one_perfect_round_is_unproven_not_misunderstood():
+    """Acceptance finding: a first round of perfect answers was capped at 50 and routed to relearning."""
+    con = _con()
+    for d in mastery.DIMS:
+        _answer(con, 3, d, 1, T0)
+    st = practice.concept_progress(con, 3, T0 + timedelta(hours=1))
+    assert all(v["shown"] == 50 for v in st["dims"].values())
+    assert st["status"] == "shaky" and st["next"]["action"] == "firm"
+    assert daily.queue(con, T0 + timedelta(hours=1)) == []   # comes back when its cards are due, not at once
+    assert daily.queue(con, T0 + timedelta(days=30))
+
+
 def test_copied_explanations_are_capped():
     src = "需求定律是指在其他条件不变的情况下，商品价格上升时需求量下降，价格下降时需求量上升。"
     assert practice.copied_share("需求定律是指在其他条件不变的情况下，商品价格上升时需求量下降", src) > 0.9
@@ -111,3 +123,27 @@ def test_mode_selection():
     assert modes.choose_tools("concept", "derivation", "math_physics")[0] == "manim"
     assert "flashcards" in modes.choose_tools("memory", "definition")
     assert modes.choose_tools("concept", "parametric", mastery=0.9)[0] == "case_study"
+
+
+class _Grader:
+    """Grades open answers like a model would; first reply in English, as Haiku sometimes does."""
+    def __init__(self, score):
+        self.score, self.calls = score, []
+
+    def complete(self, system, user, purpose="chat", json_mode=False):
+        import json
+        self.calls.append(system)
+        fb = "Good start, but think about trade-offs." if len(self.calls) == 1 else "方向对，但想想代价是什么？"
+        return json.dumps({"score": self.score, "error_type": "incomplete", "feedback": fb})
+
+
+def test_copied_low_scored_explanation_is_flagged_and_feedback_is_chinese():
+    con = _con()
+    con.execute("UPDATE concepts SET summary='需求定律是指在其他条件不变的情况下，商品价格上升时需求量下降，价格下降时需求量上升。' WHERE id=1")
+    qid = con.execute("INSERT INTO questions(concept_id, qtype, level, dim, difficulty, prompt, answer, rubric) "
+                      "VALUES (1,'short_answer','understand','explain',2,'用自己的话解释需求定律','x','y')").lastrowid
+    g = _Grader(0.45)
+    r = practice.grade(con, g, qid, "需求定律是指在其他条件不变的情况下，商品价格上升时需求量下降", 3, T0)
+    assert r["error_type"] == "copied_text" and r["score"] == 0.45 and "原句" in r["feedback"]
+    assert len(g.calls) == 2 and "简体中文" in g.calls[0]     # English feedback was asked again in Chinese
+    assert "代价" in r["feedback"]

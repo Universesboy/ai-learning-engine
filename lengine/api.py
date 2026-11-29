@@ -305,10 +305,13 @@ def cover(book_id: int):
         raise HTTPException(404, "PDF not available on this computer")
     import pypdfium2 as pdfium
     cached.parent.mkdir(parents=True, exist_ok=True)
-    pdf = pdfium.PdfDocument(str(src))
-    page = pdf[0]
-    page.render(scale=360 / page.get_width()).to_pil().convert("RGB").save(cached, quality=82)
-    pdf.close()
+    with ingest.PDFIUM_LOCK:  # pdfium must not run on two threads at once (the import job may be extracting)
+        pdf = pdfium.PdfDocument(str(src))
+        page = pdf[0]
+        img = page.render(scale=360 / page.get_width()).to_pil().convert("RGB")
+        page.close()
+        pdf.close()
+    img.save(cached, quality=82)
     con.execute("UPDATE books SET cover_path=? WHERE id=?", (str(cached), book_id))
     con.commit()
     return FileResponse(cached, headers={"Cache-Control": "max-age=86400"})

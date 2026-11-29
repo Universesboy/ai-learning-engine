@@ -25,6 +25,7 @@ from .similarity import similarity
 ERROR_TYPES = ["none", "misconception", "incomplete", "calculation", "misread_question",
                "cannot_transfer", "forgot_fact", "copied_text"]
 QTYPES = ("single_choice", "true_false", "fill_in", "short_answer", "application", "case_analysis")
+_CJK = re.compile(r"[\u3400-\u9fff]")
 COPY_CAP = 0.5          # explain answers that mostly copy the book score at most this
 COPY_RATIO = 0.5        # share of the answer made of 10-character runs found in the book
 
@@ -160,22 +161,27 @@ def grade(con: sqlite3.Connection, llm: LLM | None, question_id: int, response: 
         if llm is None:
             raise RuntimeError("open answers need a model to grade")
         system = GRADE_SYSTEM.replace("{dim}", dim).replace("{dim_desc}", DIM_DESC[dim])
-        result = complete_json(llm, system,
-                               f"Question: {q['prompt']}\nModel answer: {q['answer']}\nRubric: {q['rubric']}\n"
-                               f"Learner answer: {response}", purpose="grading",
-                               book_id=_book_of(con, q["concept_id"]))
+        zh = bool(_CJK.search(q["prompt"]))
+        if zh:
+            system += "\nThe question is in Chinese: write the feedback in Simplified Chinese (反馈必须用简体中文)."
+        user = (f"Question: {q['prompt']}\nModel answer: {q['answer']}\nRubric: {q['rubric']}\n"
+                f"Learner answer: {response}")
+        result = complete_json(llm, system, user, purpose="grading", book_id=_book_of(con, q["concept_id"]))
+        if zh and not _CJK.search(str(result.get("feedback", ""))):  # Haiku sometimes answers in English anyway
+            result = complete_json(llm, system + "\n上一次的反馈用了英文。这次请全部用简体中文写 feedback。", user,
+                                   purpose="grading", book_id=_book_of(con, q["concept_id"]))
         try:
             result["score"] = max(0.0, min(1.0, float(result.get("score", 0))))
         except (TypeError, ValueError):
             result["score"] = 0.0
         if result.get("error_type") not in ERROR_TYPES:
             result["error_type"] = "incomplete" if result["score"] < 1 else "none"
-    if dim == "explain" and result["score"] > COPY_CAP:
+    if dim == "explain":
         c = dict(con.execute("SELECT * FROM concepts WHERE id=?", (q["concept_id"],)).fetchone())
         source = " ".join(h["text"] for h in _excerpts(con, c)) + " " + (c.get("summary") or "")
         share = copied_share(response, source)
         if share >= COPY_RATIO:
-            result["score"] = COPY_CAP
+            result["score"] = min(result["score"], COPY_CAP)
             result["error_type"] = "copied_text"
             result["feedback"] = (f"这段回答约 {round(share * 100)}% 是书里的原句。解释要用你自己的话，"
                                   "试着举一个生活里的例子讲给没读过这本书的人听。 " + str(result.get("feedback", "")))

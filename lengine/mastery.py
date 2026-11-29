@@ -36,8 +36,9 @@ def compute_mastery(correctness: list[float]) -> float:
     return evidence_score([(c, 2, None) for c in correctness]) / 100
 
 
-def evidence_score(evidence: list[tuple[float, int | None, int | None]]) -> float:
-    """evidence: (score 0..1, difficulty 1..3, confidence 1..3 or None), oldest first. Returns 0..100."""
+def evidence_score(evidence: list[tuple[float, int | None, int | None]], capped: bool = True) -> float:
+    """evidence: (score 0..1, difficulty 1..3, confidence 1..3 or None), oldest first. Returns 0..100.
+    capped=False leaves out the thin-evidence caps: how well the answers went, not how sure we are."""
     if not evidence:
         return 0.0
     recent = evidence[-len(_RECENCY_WEIGHTS):]
@@ -51,6 +52,8 @@ def evidence_score(evidence: list[tuple[float, int | None, int | None]]) -> floa
         num += w * s
         den += w
     value = num / den
+    if not capped:
+        return round(value * 100, 1)
     value = min(value, _CONFIDENCE_CAP.get(len(evidence), 1.0))
     if all((d or 2) == 1 for _, d, _ in evidence):
         value = min(value, EASY_ONLY_CAP)
@@ -58,14 +61,17 @@ def evidence_score(evidence: list[tuple[float, int | None, int | None]]) -> floa
 
 
 def dimensions(evidence_by_dim: dict[str, list], recall_by_dim: dict[str, float] | None = None) -> dict[str, dict]:
-    """Per dimension: evidence score, recall probability, shown score, number of answers."""
+    """Per dimension: evidence score, recall probability, shown score, number of answers, and `level`:
+    the same without the thin-evidence caps. `shown` (capped) decides mastery; `level` decides what is weak,
+    so one perfect first answer reads as "not proven yet", never as "not understood"."""
     out = {}
     for d in DIMS:
         ev = evidence_by_dim.get(d, [])
         score = evidence_score(ev)
         r = (recall_by_dim or {}).get(d)
-        shown = round(score * r, 1) if r is not None and ev else score
-        out[d] = {"score": score, "recall": r, "shown": shown, "n": len(ev)}
+        decay = r if r is not None and ev else 1.0
+        out[d] = {"score": score, "recall": r, "shown": round(score * decay, 1), "n": len(ev),
+                  "level": round(evidence_score(ev, capped=False) * decay, 1)}
     return out
 
 
@@ -77,14 +83,14 @@ def concept_status(evidence_by_dim: dict[str, list], recall_by_dim: dict[str, fl
     practised mean below 50) / cannot_apply_yet (practised mean >= 80 but application below 70) / shaky.
     """
     dims = dimensions(evidence_by_dim, recall_by_dim)
-    practised = [v["shown"] for v in dims.values() if v["n"]]
+    practised = [v["level"] for v in dims.values() if v["n"]]
     overall = sum(v["shown"] for v in dims.values()) / len(DIMS)
-    can_apply = dims["apply"]["n"] > 0 and dims["apply"]["shown"] >= 70
+    can_apply = dims["apply"]["n"] > 0 and dims["apply"]["level"] >= 70
     if not practised:
         status = "not_started"
     elif all(v["shown"] >= MASTERED for v in dims.values()):
         status = "mastered"
-    elif (dims["understand"]["n"] and dims["understand"]["shown"] < 50) or sum(practised) / len(practised) < 50:
+    elif (dims["understand"]["n"] and dims["understand"]["level"] < 50) or sum(practised) / len(practised) < 50:
         status = "needs_relearning"
     elif sum(practised) / len(practised) >= MASTERED and not can_apply:
         status = "cannot_apply_yet"
@@ -95,8 +101,9 @@ def concept_status(evidence_by_dim: dict[str, list], recall_by_dim: dict[str, fl
 
 def next_step(dims: dict[str, dict]) -> dict:
     """The review rule: practise the first weak link in the chain understand > recall > explain > reason >
-    apply (below 60); then firming up the lowest dimension under 80; when all five are solid (80+), a spot
-    check on the dimension most likely forgotten."""
+    apply (level below 60, so a dimension never practised counts as weak); then firming up the lowest
+    dimension whose shown score is under 80 (thin or fading evidence); when all five are solid, a spot check
+    on the dimension most likely forgotten."""
     reasons = {
         "understand": ("relearn", "还没真正理解：先重学，再答一道理解题"),
         "recall": ("recall", "理解了但记不住：不看提示主动回忆"),
@@ -105,7 +112,7 @@ def next_step(dims: dict[str, dict]) -> dict:
         "apply": ("apply", "会推导但不会用：分析一个新案例"),
     }
     for d in DIMS:
-        if dims[d]["shown"] < WEAK:
+        if dims[d]["level"] < WEAK:
             action, why = reasons[d]
             return {"dim": d, "action": action, "why": why}
     below = [k for k in DIMS if dims[k]["shown"] < MASTERED]

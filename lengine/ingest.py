@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+import threading
 import sqlite3
 import hashlib
 from dataclasses import dataclass, field
@@ -248,21 +249,29 @@ def chunk_page(text: str, max_chars: int = 1200) -> list[str]:
     return chunks
 
 
+# pdfium is not thread-safe: no two threads may call into it at the same time, even on different documents
+# (pypdfium2 docs, "thread incompatibility"). The import job, the cover endpoint and validation all take this
+# lock; OCR inference runs outside it, so a long OCR pass does not block covers for minutes.
+PDFIUM_LOCK = threading.RLock()
+
+
 def extract_pages(path: str, ocr: bool = True, progress=None) -> list[tuple[str, str]]:
     """Text of every page as (text, method). Born-digital pages use pdfium's text layer (fast, no OCR).
     A page whose only text is a watermark or header repeated across the book, or that has no text at all
     but is not blank, is OCR'd with RapidOCR when it is installed."""
     import pypdfium2 as pdfium
     from collections import Counter
-    pdf = pdfium.PdfDocument(path)
+    with PDFIUM_LOCK:
+        pdf = pdfium.PdfDocument(path)
     try:
         texts = []
-        for i in range(len(pdf)):
-            page = pdf[i]
-            tp = page.get_textpage()
-            texts.append(tp.get_text_range().replace("\r\n", "\n"))
-            tp.close()
-            page.close()
+        with PDFIUM_LOCK:
+            for i in range(len(pdf)):
+                page = pdf[i]
+                tp = page.get_textpage()
+                texts.append(tp.get_text_range().replace("\r\n", "\n"))
+                tp.close()
+                page.close()
         lines = Counter(l.strip() for t in texts for l in set(t.splitlines()) if len(l.strip()) >= 4)
         common = {l for l, c in lines.items() if c >= max(5, len(texts) * 0.5)}  # watermarks, running headers
         out: list[tuple[str, str]] = []
@@ -271,21 +280,26 @@ def extract_pages(path: str, ocr: bool = True, progress=None) -> list[tuple[str,
             method = "text"
             own = "".join(l for l in text.splitlines() if l.strip() not in common)
             if ocr and len(re.sub(r"\s", "", own)) < 15:
-                page = pdf[i]
-                if _has_image(page, pdfium) or not _looks_blank(page):
-                    engine = engine or _ocr_engine()
-                    if engine is not None:
-                        import numpy as np
-                        res = engine(np.array(page.render(scale=2).to_pil().convert("RGB")))
-                        ocr_text = "\n".join(res.txts or []) if res is not None else ""
-                        if len(ocr_text.strip()) > len(own.strip()):
-                            text, method = ocr_text, "ocr"
-                page.close()
+                img = None
+                with PDFIUM_LOCK:
+                    page = pdf[i]
+                    if _has_image(page, pdfium) or not _looks_blank(page):
+                        engine = engine or _ocr_engine()
+                        if engine is not None:
+                            img = page.render(scale=2).to_pil().convert("RGB")
+                    page.close()
+                if img is not None:
+                    import numpy as np
+                    res = engine(np.array(img))
+                    ocr_text = "\n".join(res.txts or []) if res is not None else ""
+                    if len(ocr_text.strip()) > len(own.strip()):
+                        text, method = ocr_text, "ocr"
             out.append((text, method))
             if progress:
                 progress(i + 1, len(texts))
     finally:
-        pdf.close()
+        with PDFIUM_LOCK:
+            pdf.close()
     return out
 
 
