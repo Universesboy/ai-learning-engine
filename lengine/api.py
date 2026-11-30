@@ -301,7 +301,7 @@ def cover(book_id: int):
     if cached.exists():
         return FileResponse(cached, headers={"Cache-Control": "max-age=86400"})
     src = _pdf_path(book_id)
-    if not src:
+    if not src or ingest.is_text_source(src):  # Markdown/text notes have no first page to render
         raise HTTPException(404, "PDF not available on this computer")
     import pypdfium2 as pdfium
     cached.parent.mkdir(parents=True, exist_ok=True)

@@ -193,6 +193,8 @@ def book_detail(con: sqlite3.Connection, book_id: int, now: datetime | None = No
     now = now or datetime.now(timezone.utc)
     due_cut = _end_of_today(now).isoformat()
     book = dict(con.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone())
+    from .ingest import is_text_source
+    book["source_kind"] = "text" if is_text_source(book.get("source_path") or "") else "pdf"  # text: "pages" are paragraphs
     chapters = rows(con.execute("SELECT * FROM chapters WHERE book_id=? ORDER BY ord", (book_id,)))
     concepts = _concepts(con, book_id, now)
     prereq = rows(con.execute(
