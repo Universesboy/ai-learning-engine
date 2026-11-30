@@ -56,7 +56,21 @@ print("books:", con.execute("SELECT count(*) FROM books").fetchone()[0],
       "concepts:", con.execute("SELECT count(*) FROM concepts").fetchone()[0])
 PY
   push_files
-  litestream replicate -config /etc/litestream.yml -exec "sleep 15"
+  # Replicate until a full snapshot of this database sits in R2 (a big database takes minutes, not seconds).
+  litestream replicate -config /etc/litestream.yml -exec "sh -c 'until [ -n \"\$(litestream ltx -level 9 -config /etc/litestream.yml $DATA/engine.db 2>/dev/null | sed 1d)\" ]; do sleep 3; done; sleep 5'"
+  # Prove it: restore from R2 into a scratch file and compare the counts with the local copy.
+  rm -f /tmp/verify.db
+  litestream restore -config /etc/litestream.yml -o /tmp/verify.db "$DATA/engine.db"
+  python - "$DATA/engine.db" /tmp/verify.db <<'PY'
+import sqlite3, sys
+def counts(path):
+    con = sqlite3.connect(path)
+    return {t: con.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("books", "chapters", "concepts", "chunks")}
+local, cloud = counts(sys.argv[1]), counts(sys.argv[2])
+print("local:", local)
+print("in R2:", cloud)
+sys.exit(0 if local == cloud else "R2 copy does not match the local data")
+PY
   echo "seed done"
   exit 0
 fi
