@@ -14,7 +14,7 @@ interface Chapter {
   cases: { name: string; point: string; pages: number[] }[]
 }
 interface Detail {
-  book: { id: number; title: string; author: string | null; category: string | null; domain: string; created_at: string; license: string | null }
+  book: { id: number; title: string; author: string | null; category: string | null; domain: string; created_at: string; license: string | null; source_kind?: "pdf" | "text" }
   summary: BookSummary
   chapters: Chapter[]
   concepts: Concept[]
@@ -89,7 +89,7 @@ function ManageDialog({ d, onDone }: { d: Detail; onDone: () => void }) {
   )
 }
 
-function ChapterCard({ ch, concepts, onMapped }: { ch: Chapter; concepts: Concept[]; onMapped: () => void }) {
+function ChapterCard({ ch, concepts, onMapped, text }: { ch: Chapter; concepts: Concept[]; onMapped: () => void; text?: boolean }) {
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
@@ -104,7 +104,7 @@ function ChapterCard({ ch, concepts, onMapped }: { ch: Chapter; concepts: Concep
         onKeyDown={e => { if (e.key === 'Enter' && concepts.length) setOpen(!open) }}>
         <h3>{ch.title}{ch.kind && ch.kind !== 'body' && <span className="pill" style={{ marginLeft: 8, verticalAlign: 2 }}>{KIND_LABEL[ch.kind] ?? ch.kind}</span>}</h3>
         {concepts.length > 0 && <div className="chapter-dots" aria-hidden="true">{concepts.map(c => <Dot key={c.id} status={c.status} />)}</div>}
-        <span className="faint num" style={{ minWidth: 92, textAlign: 'right' }}>p.{ch.page_start}–{ch.page_end}</span>
+        <span className="faint num" style={{ minWidth: 92, textAlign: 'right' }}>{text ? `第 ${ch.page_start}–${ch.page_end} 段` : `p.${ch.page_start}–${ch.page_end}`}</span>
       </div>
       <div className="row faint" style={{ marginTop: 6 }}>
         {ch.concepts ? <span>{ch.mastered} / {ch.concepts} 已掌握{ch.weak ? `，${ch.weak} 个薄弱` : ''}{ch.due ? `，${ch.due} 个待复习` : ''}</span>
@@ -239,7 +239,7 @@ export default function BookDetail() {
           {d.chapters.map((ch, i) => (
             <Fragment key={ch.id}>
               {ch.part && ch.part !== d.chapters[i - 1]?.part && <h3 className="part-title">{ch.part}</h3>}
-              <ChapterCard ch={ch} concepts={byChapter(ch.id)} onMapped={reload} />
+              <ChapterCard ch={ch} concepts={byChapter(ch.id)} onMapped={reload} text={d.book.source_kind === 'text'} />
             </Fragment>
           ))}
         </div>
