@@ -1,0 +1,65 @@
+/**
+ * Front door for the learning engine on Cloudflare.
+ *
+ * - Cloudflare Access (Zero Trust) signs people in before a request reaches this Worker. The Worker checks the
+ *   Access token as well, so a mistake in the Access settings cannot open the app (or the Claude key) to the web.
+ * - Every request goes to one container running the FastAPI app (Dockerfile at the repo root).
+ * - After `sleepAfter` without requests the container sleeps, which costs nothing, unless the app reports that a
+ *   book is still being processed: sleeping wipes the container's disk and would interrupt that work.
+ */
+import { Container, getContainer } from "@cloudflare/containers";
+import { createRemoteJWKSet, jwtVerify } from "jose";
+
+export class Engine extends Container<Env> {
+  defaultPort = 8000;
+  sleepAfter = "10m";
+
+  constructor(ctx: DurableObjectState<{}>, env: Env) {
+    super(ctx, env);
+    this.envVars = {
+      CLAUDE_API_KEY: env.CLAUDE_API_KEY,
+      R2_BUCKET: env.R2_BUCKET,
+      R2_ACCOUNT_ID: env.R2_ACCOUNT_ID,
+      R2_ACCESS_KEY_ID: env.R2_ACCESS_KEY_ID,
+      R2_SECRET_ACCESS_KEY: env.R2_SECRET_ACCESS_KEY,
+    };
+  }
+
+  override async onActivityExpired(): Promise<void> {
+    try {
+      const res = await this.containerFetch("http://engine/api/busy");
+      const { busy } = (await res.json()) as { busy?: boolean };
+      if (busy) {
+        this.renewActivityTimeout(); // asked again after another sleepAfter
+        return;
+      }
+    } catch {
+      // the app does not answer: nothing worth keeping it awake for
+    }
+    await this.stop(); // SIGTERM: the entrypoint flushes the database and files to R2 before exiting
+  }
+}
+
+let jwks: ReturnType<typeof createRemoteJWKSet> | undefined;
+
+async function signedIn(request: Request, env: Env): Promise<boolean> {
+  const token = request.headers.get("cf-access-jwt-assertion");
+  if (!token || !env.ACCESS_AUD) return false;
+  const issuer = `https://${env.ACCESS_TEAM_DOMAIN}`;
+  jwks ??= createRemoteJWKSet(new URL(`${issuer}/cdn-cgi/access/certs`));
+  try {
+    await jwtVerify(token, jwks, { issuer, audience: env.ACCESS_AUD });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    if (!(await signedIn(request, env))) {
+      return new Response("Sign in through Cloudflare Access first.", { status: 403 });
+    }
+    return getContainer(env.ENGINE).fetch(request);
+  },
+} satisfies ExportedHandler<Env>;

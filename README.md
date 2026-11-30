@@ -20,6 +20,10 @@ Double-click `start_windows.bat` (needs Python 3.11+ from python.org). Put `CLAU
 next to it. Your data lives in `data\engine.db`; to move your learning history to another computer, copy the
 `data` folder.
 
+## Online (Cloudflare)
+To use it from the phone while the PC is off, it runs in a Cloudflare Container behind Cloudflare Access, with
+the database and books kept in R2. Setup, costs and rollback: [deploy/cloudflare/README.md](deploy/cloudflare/README.md).
+
 ## 2.0 status
 Dashboard rebuilt (React + Vite in `web/`, built files committed to `lengine/static/dist`, so running it needs
 Python only). Pages: Overview (mastery map of every concept, today's reviews, weak points, trend), Knowledge

@@ -1,0 +1,13 @@
+# engine.db is streamed to R2 continuously and restored from it on every start.
+dbs:
+  - path: ${ENGINE_DATA}/engine.db
+    replica:
+      type: s3
+      bucket: ${R2_BUCKET}
+      path: engine.db
+      endpoint: ${S3_ENDPOINT}
+      region: auto
+      access-key-id: ${R2_ACCESS_KEY_ID}
+      secret-access-key: ${R2_SECRET_ACCESS_KEY}
+      # 5 s keeps R2 writes inside the free tier; a normal stop (SIGTERM) flushes everything first.
+      sync-interval: 5s

@@ -1,0 +1,11 @@
+.git
+.venv
+data
+web
+tests
+fixtures
+deploy/cloudflare
+**/__pycache__
+*.db
+*.pdf
+.env

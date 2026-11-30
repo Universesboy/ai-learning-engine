@@ -1,0 +1,32 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "learning-engine",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-30",
+  // Only the custom domain serves the app, and Cloudflare Access guards that hostname.
+  // workers.dev and preview URLs would bypass Access, so both are off.
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "learn.colinbadminton.com", "custom_domain": true }],
+  "containers": [
+    {
+      "class_name": "Engine",
+      "image": "../../Dockerfile",
+      "image_build_context": "../..",
+      // One instance only: two processes writing one SQLite database would corrupt it.
+      "max_instances": 1,
+      // Measured peak 2.1 GB while the embedding model loads; basic (1 GiB) is too small.
+      "instance_type": "standard-1"
+    }
+  ],
+  "durable_objects": { "bindings": [{ "name": "ENGINE", "class_name": "Engine" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Engine"] }],
+  "vars": {
+    "R2_BUCKET": "learning-engine-data",
+    "R2_ACCOUNT_ID": "6c3cbe9598a5b60479cb08974f35a062",
+    "ACCESS_TEAM_DOMAIN": "snowy-sky-d477.cloudflareaccess.com"
+  },
+  // Set once each with `npx wrangler secret put NAME`; they are never written to the repository.
+  "secrets": { "required": ["CLAUDE_API_KEY", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "ACCESS_AUD"] },
+  "observability": { "enabled": true }
+}
