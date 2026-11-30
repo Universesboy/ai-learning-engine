@@ -23,7 +23,8 @@ COPY --from=rclone /usr/local/bin/rclone /usr/local/bin/rclone
 COPY deploy/container/litestream.yml /etc/litestream.yml
 COPY deploy/container/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY lengine lengine
-RUN chmod +x /usr/local/bin/entrypoint.sh
+# Strip Windows line endings in case the repository was checked out with CRLF.
+RUN sed -i 's/\r$//' /usr/local/bin/entrypoint.sh /etc/litestream.yml && chmod +x /usr/local/bin/entrypoint.sh
 EXPOSE 8000
 ENTRYPOINT ["tini", "--", "/usr/local/bin/entrypoint.sh"]
 CMD ["serve"]
