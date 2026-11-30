@@ -4,6 +4,10 @@ Text comes from pdfium (pypdfium2, BSD/Apache: ~9x faster than pypdf on a 345-pa
 pages fall back to RapidOCR (Apache-2.0); PyMuPDF (AGPL) is avoided so the engine stays free to use.
 Structure comes from the PDF outline when it has one (chapters, parts, preface/appendix/back matter,
 sections), else from "Chapter N / 第N章" headings.
+
+Markdown and plain-text notes (.md/.txt, e.g. course pages exported from Notion) take a lighter path:
+each top-level "# " heading is a chapter, "## " headings are its sections, and the text is cut into
+paragraph-aligned "pages" of about TEXT_PAGE_CHARS characters so citations still point somewhere.
 """
 from __future__ import annotations
 
@@ -349,9 +353,13 @@ def strip_repeated(texts: list[str]) -> list[str]:
     return ["\n".join(l for l in t.splitlines() if l.strip() not in common) for t in texts]
 
 
-def write_chapters(con: sqlite3.Connection, book_id: int, chapters: list[Chapter], texts: list[str]) -> None:
-    """Chapter rows plus page-tagged chunks (with section titles) for the full-text index."""
-    texts = strip_repeated(texts)
+def write_chapters(con: sqlite3.Connection, book_id: int, chapters: list[Chapter], texts: list[str],
+                   clean: bool = True) -> None:
+    """Chapter rows plus page-tagged chunks (with section titles) for the full-text index.
+    clean=False keeps text as written (Markdown sources): no PDF line rejoining, no repeated-line stripping,
+    which would flatten tables and lists and drop headings such as "## 学习目标" that every lesson repeats."""
+    if clean:
+        texts = strip_repeated(texts)
     for ord_, ch in enumerate(chapters):
         ch_id = con.execute(
             "INSERT INTO chapters(book_id, ord, title, page_start, page_end, kind, part, map_status) VALUES (?,?,?,?,?,?,?,?)",
@@ -360,7 +368,7 @@ def write_chapters(con: sqlite3.Connection, book_id: int, chapters: list[Chapter
         n = 0
         for page_no in range(ch.page_start, ch.page_end + 1):
             section = next((t for t, p in reversed(ch.sections) if p <= page_no), None)
-            for piece in chunk_page(normalize_text(texts[page_no - 1])):
+            for piece in chunk_page(normalize_text(texts[page_no - 1]) if clean else texts[page_no - 1].strip()):
                 h = hashlib.sha1(piece.encode("utf-8")).hexdigest()
                 cid = con.execute(
                     "INSERT INTO chunks(book_id, chapter_id, page, ord, text, section, content_hash) VALUES (?,?,?,?,?,?,?)",
@@ -379,6 +387,96 @@ def write_book(con: sqlite3.Connection, book_id: int, reader: PdfReader | None, 
     chapters = detect_structure(reader, texts)
     write_chapters(con, book_id, chapters, texts)
     return chapters
+
+
+# ---- Markdown / plain text --------------------------------------------------------------------------
+TEXT_SUFFIXES = {".md", ".markdown", ".txt"}
+TEXT_PAGE_CHARS = 1500
+_FENCE = re.compile(r"^\s*(```|~~~)")
+
+
+def is_text_source(path: str | Path) -> bool:
+    return Path(path).suffix.lower() in TEXT_SUFFIXES
+
+
+def read_text_source(path: str | Path) -> str:
+    raw = Path(path).read_bytes()
+    for enc in ("utf-8-sig", "gb18030"):  # Notion/most editors write UTF-8; older Chinese notes may be GBK
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    else:
+        raise ValueError("文本不是 UTF-8 或 GBK 编码")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if not text.strip():
+        raise ValueError("文件是空的")
+    return text
+
+
+def _headings(lines: list[str], level: int) -> list[int]:
+    """Line numbers of ATX headings of exactly this level, ignoring fenced code blocks."""
+    out, fenced, mark = [], False, "#" * level + " "
+    for i, line in enumerate(lines):
+        if _FENCE.match(line):
+            fenced = not fenced
+        elif not fenced and line.startswith(mark):
+            out.append(i)
+    return out
+
+
+def _paginate(body: str, target: int = TEXT_PAGE_CHARS) -> list[str]:
+    """Paragraph-aligned pieces of about target characters (a paragraph longer than that stays whole)."""
+    paras = [p for p in re.split(r"\n\s*\n", body) if p.strip()]
+    pages, cur = [], ""
+    for p in paras:
+        if cur and len(cur) + len(p) > target:
+            pages.append(cur)
+            cur = p
+        else:
+            cur = f"{cur}\n\n{p}" if cur else p
+    if cur:
+        pages.append(cur)
+    return pages or [body]
+
+
+def markdown_structure(text: str, fallback_title: str = "正文") -> tuple[list[str], list[Chapter]]:
+    """Pages and chapters of a Markdown/plain-text book. Chapters are "# " headings (or "## " when the file
+    has no "# "); text before the first heading becomes a 前言 chapter; a file with no headings is one chapter."""
+    lines = text.split("\n")
+    level = 1 if _headings(lines, 1) else 2 if _headings(lines, 2) else 0
+    starts = _headings(lines, level) if level else []
+    blocks: list[tuple[str, list[str]]] = []
+    if not starts or "\n".join(lines[:starts[0]]).strip():
+        blocks.append(("前言" if starts else fallback_title, lines[:starts[0]] if starts else lines))
+    for a, b in zip(starts, starts[1:] + [len(lines)]):
+        blocks.append((lines[a][level + 1:].strip() or fallback_title, lines[a + 1:b]))
+    pages: list[str] = []
+    chapters: list[Chapter] = []
+    for title, body_lines in blocks:
+        first = len(pages) + 1
+        sub = "#" * (level + 1) + " "
+        sections: list[tuple[str, int]] = []
+        for piece in _paginate("\n".join(body_lines).strip()):
+            pages.append(piece)
+            for line in piece.split("\n"):
+                if line.startswith(sub):
+                    sections.append((line[len(sub):].strip(), len(pages)))
+        chapters.append(Chapter(title=title, page_start=first, page_end=len(pages), sections=sections))
+    return pages, chapters
+
+
+def ingest_text(con: sqlite3.Connection, path: str, title: str | None = None, domain: str = "general",
+                license: str | None = None) -> int:
+    """Synchronous Markdown/plain-text import (scripts and tests); the web app runs the same steps as a job."""
+    pages, chapters = markdown_structure(read_text_source(path), Path(path).stem)
+    book_id = con.execute("INSERT INTO books(title, source_path, domain, license, page_count) VALUES (?,?,?,?,?)",
+                          (title or Path(path).stem, path, domain, license, len(pages))).lastrowid
+    con.executemany("INSERT OR REPLACE INTO pages(book_id, page, text, method) VALUES (?,?,?,?)",
+                    [(book_id, i + 1, t, "text") for i, t in enumerate(pages)])
+    write_chapters(con, book_id, chapters, pages, clean=False)
+    return book_id
 
 
 def ingest_pdf(con: sqlite3.Connection, path: str, title: str | None = None, domain: str = "general",

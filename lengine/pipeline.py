@@ -29,7 +29,7 @@ from .db import j, rows
 log = logging.getLogger("lengine.pipeline")
 
 STAGES = [
-    ("upload", "文件上传"), ("validate", "PDF 校验"), ("extract", "文本提取"), ("structure", "结构识别"),
+    ("upload", "文件上传"), ("validate", "文件校验"), ("extract", "文本提取"), ("structure", "结构识别"),
     ("segment", "章节切分"), ("chunk", "内容分块"), ("knowledge", "知识提取"), ("classify", "知识分类与去重"),
     ("embed", "向量化"), ("graph", "知识图谱整合"), ("materials", "学习材料"), ("complete", "处理完成"),
 ]
@@ -205,7 +205,13 @@ class Runner:
 
         state: dict = {}
 
+        text_src = ingest.is_text_source(path)
+
         def validate():
+            if text_src:
+                n = len(ingest.markdown_structure(ingest.read_text_source(path))[0])
+                self.con.execute("UPDATE books SET page_count=?, status='processing' WHERE id=?", (n, book_id))
+                return f"文本文件，切成 {n} 段"
             import pypdfium2 as pdfium
             with ingest.PDFIUM_LOCK:
                 pdf = pdfium.PdfDocument(path)  # raises on a corrupt or password-protected file
@@ -219,6 +225,12 @@ class Runner:
         def extract():
             if self.con.execute("SELECT count(*) FROM pages WHERE book_id=?", (book_id,)).fetchone()[0]:
                 return "已提取（复用）"
+            if text_src:
+                pages = [(t, "text") for t in ingest.markdown_structure(ingest.read_text_source(path))[0]]
+                self.con.executemany("INSERT OR REPLACE INTO pages(book_id, page, text, method) VALUES (?,?,?,?)",
+                                     [(book_id, i + 1, t, m) for i, (t, m) in enumerate(pages)])
+                self.con.commit()
+                return f"{len(pages)} 段文字，无需 OCR"
             def progress(done, total):
                 if done % 10 == 0 or done == total:
                     self._stage(jid, "extract", done=done, total=total)
@@ -236,7 +248,10 @@ class Runner:
             return state["pages"]
 
         def structure():
-            state["chapters"] = ingest.detect_structure(PdfReader(path), [t for t, _ in page_texts()])
+            if text_src:  # chapters follow the file's headings; pages were cut the same way in extract
+                state["chapters"] = ingest.markdown_structure(ingest.read_text_source(path))[1]
+            else:
+                state["chapters"] = ingest.detect_structure(PdfReader(path), [t for t, _ in page_texts()])
             body = sum(c.kind == "body" for c in state["chapters"])
             return f"{len(state['chapters'])} 个部分，其中正文 {body} 章"
 
@@ -245,7 +260,7 @@ class Runner:
                 return "已切分（复用）"
             if "chapters" not in state:
                 structure()
-            ingest.write_chapters(self.con, book_id, state["chapters"], [t for t, _ in page_texts()])
+            ingest.write_chapters(self.con, book_id, state["chapters"], [t for t, _ in page_texts()], clean=not text_src)
             return f"{len(state['chapters'])} 章"
 
         for stage, fn in (("validate", validate), ("extract", extract), ("structure", structure)):
