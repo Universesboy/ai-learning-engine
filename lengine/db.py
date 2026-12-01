@@ -224,7 +224,7 @@ def _m6_shelf(con) -> None:
     # files merged into a collection: their book rows are gone, the duplicate check still needs their hash
     _script(con, """
     CREATE TABLE IF NOT EXISTS merged_files (
-      file_sha256 TEXT PRIMARY KEY, book_id INTEGER NOT NULL, title TEXT, merged_at TEXT DEFAULT (datetime('now'))
+      file_sha256 TEXT PRIMARY KEY, book_id INTEGER NOT NULL, title TEXT, source_path TEXT, merged_at TEXT DEFAULT (datetime('now'))
     )
     """)
 

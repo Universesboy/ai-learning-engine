@@ -151,7 +151,8 @@ def merge_books(con: sqlite3.Connection, target_id: int, source_ids: list[int], 
                     "part=coalesce(part, ?) WHERE book_id=?", (target_id, ord_off, page_off, page_off, title, sid))
         con.execute("UPDATE llm_usage SET book_id=? WHERE book_id=?", (target_id, sid))
         # the file stays known, so uploading it again is still recognised as a duplicate
-        con.execute("INSERT OR REPLACE INTO merged_files(file_sha256, book_id, title) SELECT file_sha256, ?, title FROM books "
+        con.execute("INSERT OR REPLACE INTO merged_files(file_sha256, book_id, title, source_path) "
+                    "SELECT file_sha256, ?, title, source_path FROM books "
                     "WHERE id=? AND file_sha256 IS NOT NULL", (target_id, sid))
         con.execute("UPDATE merged_files SET book_id=? WHERE book_id=?", (target_id, sid))
         # the source's import jobs have nothing left to do: its chapters now wait in the collection

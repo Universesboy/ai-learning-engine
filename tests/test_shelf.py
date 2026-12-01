@@ -138,5 +138,6 @@ def test_merge_into_nothing_and_deleted_collections(tmp_path, monkeypatch):
     assert chs[0]["kind"] == "body"  # a book's own 前言 is never demoted, even with a prefix
     assert c.post("/api/books", files={"file": ("again.md", batch(1, 2), "text/markdown")}).json()["job_id"] is None
     c.delete(f"/api/books/{a['book_id']}")
-    up = c.post("/api/books", files={"file": ("again.md", batch(1, 2), "text/markdown")}).json()
+    assert not list((tmp_path / "books").glob("b*.md"))  # the merged file went with the collection
+    up, _ = upload(c, "again.md", batch(1, 2))
     assert not up["duplicate"]  # the collection is gone, so the file can be imported again

@@ -257,14 +257,17 @@ def delete_book(book_id: int, force: bool = False):
     if n and not force:
         raise HTTPException(409, f"这本书已有 {n} 条学习记录，删除后无法恢复")
     src = _pdf_path(book_id)
+    merged_srcs = [Path(r["source_path"]) for r in con.execute(
+        "SELECT source_path FROM merged_files WHERE book_id=? AND source_path IS NOT NULL", (book_id,))]
     pipeline.clear_book(con, book_id, keep_pages=False)
     con.execute("DELETE FROM job_stages WHERE job_id IN (SELECT id FROM jobs WHERE book_id=?)", (book_id,))
     con.execute("DELETE FROM jobs WHERE book_id=?", (book_id,))
     con.execute("DELETE FROM books WHERE id=?", (book_id,))
     con.execute("DELETE FROM merged_files WHERE book_id=?", (book_id,))
     con.commit()
-    if src and (DATA / "books").resolve() in src.resolve().parents:  # only the app's own copy
-        src.unlink(missing_ok=True)
+    for f in ([src] if src else []) + merged_srcs:  # a collection also owns the files merged into it
+        if (DATA / "books").resolve() in f.resolve().parents:  # only the app's own copy
+            f.unlink(missing_ok=True)
     (DATA / "covers" / f"{book_id}.jpg").unlink(missing_ok=True)
     return dashboard.library(con)
 
@@ -366,7 +369,7 @@ def merge_books(body: Merge):
         if report["merged"] or body.prefix:
             shelf.make_collection(con, body.target_id, body.prefix, body.title)
         elif body.title and body.title.strip():
-            con.execute("UPDATE books SET title=? WHERE id=?", (body.title.strip(), body.target_id))
+            con.execute("UPDATE books SET title=?, updated_at=datetime('now') WHERE id=?", (body.title.strip(), body.target_id))
         con.commit()
         done = True
     except ValueError as e:
