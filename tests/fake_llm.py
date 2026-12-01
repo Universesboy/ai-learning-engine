@@ -64,6 +64,8 @@ class FakeLLM:
             first = next(iter(ps))
             return json.dumps({"by_book": [{"book": "Econ", "views": [{"text": "作者认为需求向下倾斜", "cites": [first], "quote": ps[first].strip()[:20]}]}],
                                "synthesis": [{"text": "两本书一致", "cites": [first], "quote": "这句不在原文里面"}], "gaps": ""})
+        if purpose == "category":
+            return json.dumps({"category": "经济", "reason": "讲需求与供给的经济学教材"})
         raise AssertionError(purpose)
 
 

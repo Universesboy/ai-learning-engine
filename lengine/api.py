@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import (crossbook, daily, dashboard, db, ingest, insights, knowledge, maintenance, mastery, pipeline, practice,
-               profile, relations, teacher, visuals)
+               profile, relations, shelf, teacher, visuals)
 from .llm import cost_usd, make_llm
 
 DATA = Path(os.environ.get("ENGINE_DATA", "data"))
@@ -138,8 +138,17 @@ def library():
 
 @app.post("/api/books")
 async def upload(file: UploadFile, title: str | None = None, domain: str = "general", license: str | None = None,
-                 author: str | None = None, category: str | None = None, auto_map: bool = False):
-    """Saves the file and returns at once; validation, extraction and structure run as a background job."""
+                 author: str | None = None, category: str | None = None, auto_map: bool = False,
+                 append_to: int | None = None):
+    """Saves the file and returns at once; validation, extraction and structure run as a background job.
+    append_to: the collection to add the chapters to. Left out, a file whose name (or title) starts with a
+    collection's prefix goes to that collection; 0 keeps it as a book of its own."""
+    if append_to is None:
+        append_to = shelf.collection_for(con, title or file.filename or "")
+    elif append_to and not con.execute("SELECT 1 FROM books WHERE id=? AND kind='collection'", (append_to,)).fetchone():
+        raise HTTPException(404, "合集不存在")
+    if category and category not in shelf.CATEGORIES:
+        raise HTTPException(422, f"分类只能是：{'、'.join(shelf.CATEGORIES)}")
     dest = DATA / "books" / Path(file.filename).name
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
@@ -162,8 +171,8 @@ async def upload(file: UploadFile, title: str | None = None, domain: str = "gene
         (title or dest.stem, str(dest), domain, license, sha, author, category, "processing")).lastrowid
     con.commit()
     runner.start()
-    job_id = runner.create_job(book_id, {"auto_map": auto_map})
-    return {"book_id": book_id, "job_id": job_id, "duplicate": False}
+    job_id = runner.create_job(book_id, {"auto_map": auto_map, **({"append_to": append_to} if append_to else {})})
+    return {"book_id": book_id, "job_id": job_id, "duplicate": False, "append_to": append_to or None}
 
 
 def _job_or_404(job_id: int) -> dict:
@@ -219,6 +228,8 @@ def confirm(job_id: int, body: Confirm | None = None):
 def reprocess(book_id: int, reocr: bool = False, force: bool = False):
     """Re-import from the PDF with the current rules; the old structure and maps are replaced."""
     _book_or_404(book_id)
+    if con.execute("SELECT 1 FROM books WHERE id=? AND kind='collection'", (book_id,)).fetchone():
+        raise HTTPException(409, "合集由多次导入拼成，不能从单个文件重新处理")
     src = _pdf_path(book_id)
     if not src:
         raise HTTPException(409, "这台电脑上找不到这本书的 PDF 文件，请把它放回 data/books 或重新上传")
@@ -281,12 +292,77 @@ def book(book_id: int):
 @app.patch("/api/books/{book_id}")
 def edit_book(book_id: int, body: BookEdit):
     _book_or_404(book_id)
-    for field in ("title", "author", "category"):
+    if body.category is not None:
+        try:
+            shelf.set_category(con, book_id, body.category)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+    for field in ("title", "author"):
         value = getattr(body, field)
         if value is not None:
             con.execute(f"UPDATE books SET {field}=?, updated_at=datetime('now') WHERE id=?", (value.strip() or None, book_id))
     con.commit()
     return dashboard.library(con)
+
+
+class Merge(BaseModel):
+    target_id: int
+    source_ids: list[int]
+    title: str | None = None
+    prefix: str | None = None   # later uploads starting with this go into the target
+    dry_run: bool = True
+
+
+@app.get("/api/categories")
+def categories():
+    return {"categories": shelf.CATEGORIES, "hints": shelf.CATEGORY_HINTS}
+
+
+@app.post("/api/books/{book_id}/category/suggest")
+def suggest_category(book_id: int):
+    _book_or_404(book_id)
+    return shelf.suggest_category(con, llm(), book_id)
+
+
+@app.post("/api/library/category-suggestions")
+def suggest_categories(redo: bool = False):
+    """Suggestions for every book without a category (one Haiku call each, ~$0.001); nothing is applied."""
+    sql = "SELECT id FROM books WHERE category IS NULL" + ("" if redo else " AND category_suggestion IS NULL")
+    out = []
+    for r in con.execute(sql).fetchall():
+        try:
+            out.append({"book_id": r["id"], **shelf.suggest_category(con, llm(), r["id"])})
+        except HTTPException:
+            raise
+        except Exception as e:
+            out.append({"book_id": r["id"], "error": str(e)[:200]})
+    return {"suggestions": out, "library": dashboard.library(con)}
+
+
+@app.post("/api/books/merge")
+def merge_books(body: Merge):
+    """Merges books into one collection. dry_run (default) reports what would move and changes nothing;
+    a real run first copies the whole database to artifacts/backups."""
+    _book_or_404(body.target_id)
+    before = shelf.counts(con)
+    try:
+        if body.dry_run:
+            report = shelf.merge_books(con, body.target_id, body.source_ids, commit=False)
+            after = shelf.counts(con)
+            con.rollback()
+            return {"dry_run": True, **report, "before": before, "after": after}
+        dest = shelf.backup(con, DATA, "before-merge")
+        report = shelf.merge_books(con, body.target_id, body.source_ids, commit=False)
+        if body.prefix:
+            shelf.make_collection(con, body.target_id, body.prefix, body.title)
+        elif body.title:
+            con.execute("UPDATE books SET title=? WHERE id=?", (body.title.strip(), body.target_id))
+        con.commit()
+    except ValueError as e:
+        con.rollback()
+        raise HTTPException(409, str(e))
+    return {"dry_run": False, **report, "backup": dest.name, "before": before, "after": shelf.counts(con),
+            "library": dashboard.library(con)}
 
 
 def _pdf_path(book_id: int) -> Path | None:

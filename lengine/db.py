@@ -215,8 +215,16 @@ def _m5_tutor_and_profile(con) -> None:
     """)
 
 
+def _m6_shelf(con) -> None:
+    """Bookshelf: a book can be a collection that later uploads are appended to (matched by title prefix),
+    and the model's category suggestion is kept apart from books.category until the learner accepts it."""
+    _add_column(con, "books", "kind", "TEXT DEFAULT 'book'")
+    _add_column(con, "books", "collection_prefix", "TEXT")
+    _add_column(con, "books", "category_suggestion", "TEXT")
+
+
 MIGRATIONS = [_m1_book_metadata_and_chapter_scoped_keys, _m2_processing_pipeline, _m3_knowledge_links,
-              _m4_mastery_dimensions, _m5_tutor_and_profile]
+              _m4_mastery_dimensions, _m5_tutor_and_profile, _m6_shelf]
 SCHEMA_VERSION = len(MIGRATIONS)
 
 

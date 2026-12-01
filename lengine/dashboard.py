@@ -93,13 +93,20 @@ def _book_summary(b: dict, concepts: list[dict], chapters: list[dict], due_cut: 
     mapped = sum(1 for ch in planned if ch.get("map_built_at"))
     chapters = planned
     return {
-        **{k: b.get(k) for k in ("id", "title", "author", "category", "domain", "created_at", "page_count", "status")},
+        **{k: b.get(k) for k in ("id", "title", "author", "category", "domain", "created_at", "page_count", "status",
+                                 "kind", "collection_prefix")},
+        "category_suggestion": _suggestion(b),
         "chapters": len(chapters), "chapters_mapped": mapped, "concepts": total, "mastered": mastered,
         "started": started, "weak": sum(c["status"] in STATUS_WEAK for c in concepts),
         "due": sum(1 for c in concepts if c["due"] and c["due"] <= due_cut),
         "progress": round(mastered / total, 3) if total else 0.0,
         "ai_status": "done" if chapters and mapped == len(chapters) else "partial" if mapped else "not_started",
     }
+
+
+def _suggestion(b: dict) -> dict | None:
+    from .shelf import suggestion
+    return suggestion(b)
 
 
 def _job_brief(con, job: dict) -> dict:
@@ -195,6 +202,7 @@ def book_detail(con: sqlite3.Connection, book_id: int, now: datetime | None = No
     book = dict(con.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone())
     from .ingest import is_text_source
     book["source_kind"] = "text" if is_text_source(book.get("source_path") or "") else "pdf"  # text: "pages" are paragraphs
+    book["category_suggestion"] = _suggestion(book)
     chapters = rows(con.execute("SELECT * FROM chapters WHERE book_id=? ORDER BY ord", (book_id,)))
     concepts = _concepts(con, book_id, now)
     prereq = rows(con.execute(
