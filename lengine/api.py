@@ -158,8 +158,12 @@ async def upload(file: UploadFile, title: str | None = None, domain: str = "gene
             h.update(chunk)
             f.write(chunk)
     sha = h.hexdigest()
-    dup = con.execute("SELECT id FROM books WHERE file_sha256=?", (sha,)).fetchone() or \
-        con.execute("SELECT book_id id FROM merged_files WHERE file_sha256=?", (sha,)).fetchone()
+    dup = con.execute("SELECT id FROM books WHERE file_sha256=?", (sha,)).fetchone()
+    merged = None if dup else con.execute("SELECT m.book_id id FROM merged_files m JOIN books b ON b.id=m.book_id "
+                                          "WHERE m.file_sha256=?", (sha,)).fetchone()
+    if merged:  # already part of a collection; its import job is long gone
+        tmp.unlink(missing_ok=True)
+        return {"book_id": merged["id"], "job_id": None, "duplicate": True}
     if dup:  # same file already imported: don't process (or pay for) it twice
         tmp.unlink(missing_ok=True)
         job = con.execute("SELECT id FROM jobs WHERE book_id=? ORDER BY id DESC LIMIT 1", (dup["id"],)).fetchone()
@@ -257,6 +261,7 @@ def delete_book(book_id: int, force: bool = False):
     con.execute("DELETE FROM job_stages WHERE job_id IN (SELECT id FROM jobs WHERE book_id=?)", (book_id,))
     con.execute("DELETE FROM jobs WHERE book_id=?", (book_id,))
     con.execute("DELETE FROM books WHERE id=?", (book_id,))
+    con.execute("DELETE FROM merged_files WHERE book_id=?", (book_id,))
     con.commit()
     if src and (DATA / "books").resolve() in src.resolve().parents:  # only the app's own copy
         src.unlink(missing_ok=True)
@@ -328,9 +333,10 @@ def suggest_category(book_id: int):
 @app.post("/api/library/category-suggestions")
 def suggest_categories(redo: bool = False):
     """Suggestions for every book without a category (one Haiku call each, ~$0.001); nothing is applied."""
-    sql = f"SELECT id FROM books WHERE {shelf.unsorted_sql()}" + ("" if redo else " AND category_suggestion IS NULL")
+    cond, params = shelf.unsorted_sql()
+    sql = f"SELECT id FROM books WHERE {cond}" + ("" if redo else " AND category_suggestion IS NULL")
     out = []
-    for r in con.execute(sql).fetchall():
+    for r in con.execute(sql, params).fetchall():
         try:
             out.append({"book_id": r["id"], **shelf.suggest_category(con, llm(), r["id"])})
         except HTTPException:
@@ -357,7 +363,10 @@ def merge_books(body: Merge):
             return {"dry_run": True, **report, "before": before, "after": after}
         dest = shelf.backup(con, DATA, "before-merge")
         report = shelf.merge_books(con, body.target_id, body.source_ids, commit=False, own_overview=bool(body.prefix))
-        shelf.make_collection(con, body.target_id, body.prefix, body.title)
+        if report["merged"] or body.prefix:
+            shelf.make_collection(con, body.target_id, body.prefix, body.title)
+        elif body.title and body.title.strip():
+            con.execute("UPDATE books SET title=? WHERE id=?", (body.title.strip(), body.target_id))
         con.commit()
         done = True
     except ValueError as e:

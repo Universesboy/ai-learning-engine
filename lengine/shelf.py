@@ -34,6 +34,7 @@ CATEGORY_HINTS = {
 }
 # The first chapter of each X batch is an overview of that batch, not an article: kept, not mapped by default.
 FRONT_TITLE = re.compile(r"^\s*(导读|总览|前言)")
+OVERVIEW_TITLE = re.compile(r"^\s*(导读|总览)")  # the target's own first batch: batch overviews only, never a book's 前言
 
 
 # ---- categories -------------------------------------------------------------------------------------
@@ -67,9 +68,9 @@ def suggest_category(con: sqlite3.Connection, llm, book_id: int) -> dict:
     return out
 
 
-def unsorted_sql() -> str:
-    """Books without a category from the list (older free-text values count as unsorted)."""
-    return f"(category IS NULL OR category NOT IN ({','.join(repr(c) for c in CATEGORIES)}))"
+def unsorted_sql() -> tuple[str, list[str]]:
+    """Books without a category from the list (older free-text values count as unsorted): SQL and its parameters."""
+    return f"(category IS NULL OR category NOT IN ({','.join('?' * len(CATEGORIES))}))", list(CATEGORIES)
 
 
 def set_category(con: sqlite3.Connection, book_id: int, category: str | None) -> None:
@@ -130,6 +131,8 @@ def merge_books(con: sqlite3.Connection, target_id: int, source_ids: list[int], 
         if con.execute("SELECT 1 FROM jobs WHERE book_id=? AND status IN ('queued','running')", (sid,)).fetchone():
             raise ValueError(f"书 {sid} 正在处理中，等处理停下后再合并")
     moved = []
+    # the target's own overview chapters count only when it becomes a collection now (its first batch)
+    own_overview = own_overview and con.execute("SELECT kind FROM books WHERE id=?", (target_id,)).fetchone()["kind"] != "collection"
     first_new_ord = con.execute("SELECT coalesce(max(ord), -1) + 1 FROM chapters WHERE book_id=?", (target_id,)).fetchone()[0]
     if source_ids:  # the target's own chapters become the first part, named after its original title
         con.execute("UPDATE chapters SET part=(SELECT title FROM books WHERE id=?) WHERE book_id=? AND part IS NULL",
@@ -157,9 +160,9 @@ def merge_books(con: sqlite3.Connection, target_id: int, source_ids: list[int], 
         con.execute("DELETE FROM books WHERE id=?", (sid,))
         moved.append({"book_id": sid, "title": title, "chapters": n_ch, "page_offset": page_off})
     # mapped chapters keep their map
-    for ch in rows(con.execute("SELECT id, title FROM chapters WHERE book_id=? AND kind='body' AND ord>=?",
+    for ch in rows(con.execute("SELECT id, title, ord FROM chapters WHERE book_id=? AND kind='body' AND ord>=?",
                                (target_id, 0 if own_overview else first_new_ord))):
-        if FRONT_TITLE.match(ch["title"]):
+        if (FRONT_TITLE if ch["ord"] >= first_new_ord else OVERVIEW_TITLE).match(ch["title"]):
             con.execute("UPDATE chapters SET kind='front', map_status=CASE WHEN map_status='pending' "
                         "THEN 'not_planned' ELSE map_status END WHERE id=?", (ch["id"],))
     if moved:

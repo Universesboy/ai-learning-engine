@@ -123,3 +123,20 @@ def test_old_free_text_category_counts_as_unsorted_and_does_not_block_edits(tmp_
     api.con.commit()
     assert c.patch(f"/api/books/{a['book_id']}", json={"title": "新书名"}).status_code == 200
     assert [s["book_id"] for s in c.post("/api/library/category-suggestions").json()["suggestions"]] == [a["book_id"]]
+
+
+def test_merge_into_nothing_and_deleted_collections(tmp_path, monkeypatch):
+    api, c = _app(tmp_path, monkeypatch, FakeLLM())
+    a, _ = upload(c, "a.md", "# 前言\n\n序。\n\n# 第一章\n\n正文。".encode())
+    c.post("/api/books/merge", json={"target_id": a["book_id"], "source_ids": [], "title": "改名", "dry_run": False})
+    book = c.get(f"/api/books/{a['book_id']}").json()["book"]
+    assert book["title"] == "改名" and book["kind"] == "book"  # nothing merged: still an ordinary book
+    b, _ = upload(c, "b.md", batch(1, 2))
+    c.post("/api/books/merge", json={"target_id": a["book_id"], "source_ids": [b["book_id"]], "prefix": "合集",
+                                     "dry_run": False})
+    chs = c.get(f"/api/books/{a['book_id']}").json()["chapters"]
+    assert chs[0]["kind"] == "body"  # a book's own 前言 is never demoted, even with a prefix
+    assert c.post("/api/books", files={"file": ("again.md", batch(1, 2), "text/markdown")}).json()["job_id"] is None
+    c.delete(f"/api/books/{a['book_id']}")
+    up = c.post("/api/books", files={"file": ("again.md", batch(1, 2), "text/markdown")}).json()
+    assert not up["duplicate"]  # the collection is gone, so the file can be imported again
