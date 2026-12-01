@@ -1,0 +1,15 @@
+# 敏感路径：PR 改到这些路径时，sensitive-paths 检查会加 needs-colin 标签并失败，等 Colin 加 colin-ok。
+# 写法：以 / 结尾 = 整个目录；其余按 fnmatch（* 可跨目录）。从基准分支读取，改本文件本身也算敏感改动。
+
+# 学习数据：本地数据库是唯一的学习记录，迁移出错就丢历史
+lengine/db.py                  # 编号迁移与迁移前自动备份
+lengine/maintenance.py         # 数据维护与修复
+
+# AI 调用：密钥读取、模型选择和费用
+lengine/llm.py                 # API key、提供方、模型路由
+
+# 启动与 CI
+start_windows.bat              # Windows 一键启动（读取 .env 里的密钥）
+requirements.txt               # 依赖版本
+.github/workflows/             # CI
+.github/sensitive-paths.txt    # 本清单
