@@ -182,6 +182,14 @@ def jobs(active: bool = True):
     return out
 
 
+@app.get("/api/busy")
+def busy():
+    """Whether background work is still running. The Cloudflare host asks before letting the container sleep,
+    because sleeping wipes the disk and would cut a book's processing short."""
+    job = con.execute("SELECT 1 FROM jobs WHERE status IN ('queued','running') LIMIT 1").fetchone()
+    return {"busy": bool(job) or maintenance._state["running"]}
+
+
 @app.get("/api/jobs/{job_id}")
 def job(job_id: int):
     return _job_or_404(job_id)
