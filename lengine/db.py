@@ -221,6 +221,12 @@ def _m6_shelf(con) -> None:
     _add_column(con, "books", "kind", "TEXT DEFAULT 'book'")
     _add_column(con, "books", "collection_prefix", "TEXT")
     _add_column(con, "books", "category_suggestion", "TEXT")
+    # files merged into a collection: their book rows are gone, the duplicate check still needs their hash
+    _script(con, """
+    CREATE TABLE IF NOT EXISTS merged_files (
+      file_sha256 TEXT PRIMARY KEY, book_id INTEGER NOT NULL, title TEXT, merged_at TEXT DEFAULT (datetime('now'))
+    )
+    """)
 
 
 MIGRATIONS = [_m1_book_metadata_and_chapter_scoped_keys, _m2_processing_pipeline, _m3_knowledge_links,

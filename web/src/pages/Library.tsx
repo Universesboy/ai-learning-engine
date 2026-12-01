@@ -17,9 +17,10 @@ function AiState({ b }: { b: BookSummary }) {
 }
 
 const UNSORTED = '未分类'
+const sorted = (b: BookSummary) => !!b.category && (CATEGORIES as readonly string[]).includes(b.category)
 
 function BookCard({ b, onAccept }: { b: BookSummary; onAccept: (b: BookSummary, cat: string) => void }) {
-  const sug = !b.category ? b.category_suggestion : null
+  const sug = !sorted(b) ? b.category_suggestion : null
   return (
     <Link to={`/library/${b.id}`} className="panel book">
       <div className="book-top">
@@ -103,11 +104,11 @@ export default function Library() {
   const groups = useMemo(() => {
     const by = new Map<string, BookSummary[]>()
     for (const c of [...CATEGORIES, UNSORTED]) by.set(c, [])
-    for (const b of data ?? []) by.get(b.category && by.has(b.category) ? b.category : UNSORTED)!.push(b)
+    for (const b of data ?? []) by.get(sorted(b) ? b.category! : UNSORTED)!.push(b)
     return [...by.entries()].filter(([, bs]) => bs.length)
   }, [data])
-  const pending = (data ?? []).filter(b => !b.category && b.category_suggestion)
-  const unsuggested = (data ?? []).filter(b => !b.category && !b.category_suggestion).length
+  const pending = (data ?? []).filter(b => !sorted(b) && b.category_suggestion)
+  const unsuggested = (data ?? []).filter(b => !sorted(b) && !b.category_suggestion).length
   const accept = async (b: BookSummary, category: string) => {
     try { await patch(`/books/${b.id}`, { category }); reload() } catch (e: any) { setToast(e.message) }
   }
@@ -121,7 +122,8 @@ export default function Library() {
     try { await post('/library/category-suggestions'); reload() } catch (e: any) { setToast(e.message) } finally { setBusy(false) }
   }
   if (error) return <ErrorBox message={error} retry={reload} />
-  const shown = filter === '全部' ? groups : groups.filter(([c]) => c === filter)
+  const current = groups.some(([c]) => c === filter) ? filter : '全部'  // a saved filter whose shelf is now empty
+  const shown = current === '全部' ? groups : groups.filter(([c]) => c === current)
   return (
     <div className="fade-in">
       <div className="page-head">
@@ -132,7 +134,7 @@ export default function Library() {
         <>
           <div className="shelf-filter" role="toolbar" aria-label="按分类筛选">
             {[['全部', data.length] as const, ...groups.map(([c, bs]) => [c, bs.length] as const)].map(([c, n]) => (
-              <button key={c} className="chip" aria-pressed={filter === c} onClick={() => pick(c)}>{c}<span className="faint">{n}</span></button>
+              <button key={c} className="chip" aria-pressed={current === c} onClick={() => pick(c)}>{c}<span className="faint">{n}</span></button>
             ))}
           </div>
           {(pending.length > 0 || unsuggested > 0) && (

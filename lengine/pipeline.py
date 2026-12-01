@@ -182,7 +182,7 @@ class Runner:
             return book_id
         # an older import of the collection that still waits for confirmation is covered by this one
         try:
-            self.con.execute("UPDATE jobs SET status='superseded' WHERE book_id=? AND id<>? AND status IN ('waiting','failed','partial')",
+            self.con.execute("UPDATE jobs SET status='superseded' WHERE book_id=? AND id<>? AND status='waiting'",
                              (target, jid))
             self.con.execute("UPDATE jobs SET book_id=? WHERE id=?", (target, jid))
             report = shelf.merge_books(self.con, target, [book_id], commit=False)

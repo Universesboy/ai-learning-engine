@@ -67,6 +67,11 @@ def suggest_category(con: sqlite3.Connection, llm, book_id: int) -> dict:
     return out
 
 
+def unsorted_sql() -> str:
+    """Books without a category from the list (older free-text values count as unsorted)."""
+    return f"(category IS NULL OR category NOT IN ({','.join(repr(c) for c in CATEGORIES)}))"
+
+
 def set_category(con: sqlite3.Connection, book_id: int, category: str | None) -> None:
     value = (category or "").strip() or None
     if value is not None and value not in CATEGORIES:
@@ -79,16 +84,21 @@ def set_category(con: sqlite3.Connection, book_id: int, category: str | None) ->
 def collection_for(con: sqlite3.Connection, name: str) -> int | None:
     """The collection an upload belongs to: its file name or title starts with the collection's prefix."""
     stem = Path(name).stem.strip().lower()
+    if not stem:
+        return None
     for r in con.execute("SELECT id, collection_prefix FROM books WHERE kind='collection' AND collection_prefix IS NOT NULL "
                          "ORDER BY length(collection_prefix) DESC"):
-        if stem.startswith(r["collection_prefix"].strip().lower()):
+        prefix = r["collection_prefix"].strip().lower()
+        if prefix and stem.startswith(prefix):
             return r["id"]
     return None
 
 
-def make_collection(con: sqlite3.Connection, book_id: int, prefix: str, title: str | None = None) -> None:
-    con.execute("UPDATE books SET kind='collection', collection_prefix=?, title=coalesce(?, title), updated_at=datetime('now') "
-                "WHERE id=?", (prefix.strip(), (title or "").strip() or None, book_id))
+def make_collection(con: sqlite3.Connection, book_id: int, prefix: str | None = None, title: str | None = None) -> None:
+    """Marks a book as a collection (it can no longer be rebuilt from one file); prefix routes later uploads to it."""
+    prefix = (prefix or "").strip() or None
+    con.execute("UPDATE books SET kind='collection', collection_prefix=coalesce(?, collection_prefix), "
+                "title=coalesce(?, title), updated_at=datetime('now') WHERE id=?", (prefix, (title or "").strip() or None, book_id))
 
 
 def counts(con: sqlite3.Connection) -> dict:
@@ -102,10 +112,12 @@ def counts(con: sqlite3.Connection) -> dict:
     return out
 
 
-def merge_books(con: sqlite3.Connection, target_id: int, source_ids: list[int], commit: bool = True) -> dict:
+def merge_books(con: sqlite3.Connection, target_id: int, source_ids: list[int], commit: bool = True,
+                own_overview: bool = False) -> dict:
     """Appends each source book to the target as new chapters (in the given order) and removes the source
     books. Pages and chunks keep their text and get page numbers after the target's last page, so every
-    citation still points at the same paragraph. Sources must not have a knowledge map yet: concepts carry
+    citation still points at the same paragraph. Overview chapters (导读/总览) of the moved batches are kept but
+    not mapped by default; own_overview applies that to the target's own chapters too (its first batch). Sources must not have a knowledge map yet: concepts carry
     page lists and learning history, which this does not renumber."""
     source_ids = [s for s in dict.fromkeys(source_ids) if s != target_id]
     if not con.execute("SELECT 1 FROM books WHERE id=?", (target_id,)).fetchone():
@@ -118,6 +130,7 @@ def merge_books(con: sqlite3.Connection, target_id: int, source_ids: list[int], 
         if con.execute("SELECT 1 FROM jobs WHERE book_id=? AND status IN ('queued','running')", (sid,)).fetchone():
             raise ValueError(f"书 {sid} 正在处理中，等处理停下后再合并")
     moved = []
+    first_new_ord = con.execute("SELECT coalesce(max(ord), -1) + 1 FROM chapters WHERE book_id=?", (target_id,)).fetchone()[0]
     if source_ids:  # the target's own chapters become the first part, named after its original title
         con.execute("UPDATE chapters SET part=(SELECT title FROM books WHERE id=?) WHERE book_id=? AND part IS NULL",
                     (target_id, target_id))
@@ -134,15 +147,23 @@ def merge_books(con: sqlite3.Connection, target_id: int, source_ids: list[int], 
         con.execute("UPDATE chapters SET book_id=?, ord=ord+?, page_start=page_start+?, page_end=page_end+?, "
                     "part=coalesce(part, ?) WHERE book_id=?", (target_id, ord_off, page_off, page_off, title, sid))
         con.execute("UPDATE llm_usage SET book_id=? WHERE book_id=?", (target_id, sid))
+        # the file stays known, so uploading it again is still recognised as a duplicate
+        con.execute("INSERT OR REPLACE INTO merged_files(file_sha256, book_id, title) SELECT file_sha256, ?, title FROM books "
+                    "WHERE id=? AND file_sha256 IS NOT NULL", (target_id, sid))
+        con.execute("UPDATE merged_files SET book_id=? WHERE book_id=?", (target_id, sid))
         # the source's import jobs have nothing left to do: its chapters now wait in the collection
         con.execute("DELETE FROM job_stages WHERE job_id IN (SELECT id FROM jobs WHERE book_id=?)", (sid,))
         con.execute("DELETE FROM jobs WHERE book_id=?", (sid,))
         con.execute("DELETE FROM books WHERE id=?", (sid,))
         moved.append({"book_id": sid, "title": title, "chapters": n_ch, "page_offset": page_off})
-    for ch in rows(con.execute("SELECT id, title FROM chapters WHERE book_id=? AND kind='body'", (target_id,))):
-        if FRONT_TITLE.match(ch["title"]):  # also the target's own overview chapter; mapped ones keep their map
+    # mapped chapters keep their map
+    for ch in rows(con.execute("SELECT id, title FROM chapters WHERE book_id=? AND kind='body' AND ord>=?",
+                               (target_id, 0 if own_overview else first_new_ord))):
+        if FRONT_TITLE.match(ch["title"]):
             con.execute("UPDATE chapters SET kind='front', map_status=CASE WHEN map_status='pending' "
                         "THEN 'not_planned' ELSE map_status END WHERE id=?", (ch["id"],))
+    if moved:
+        make_collection(con, target_id)
     pages = con.execute("SELECT count(*) FROM pages WHERE book_id=?", (target_id,)).fetchone()[0]
     con.execute("UPDATE books SET page_count=?, updated_at=datetime('now') WHERE id=?", (pages, target_id))
     if commit:

@@ -94,6 +94,32 @@ def test_category_is_suggested_on_import_and_only_applied_when_accepted(tmp_path
 def test_migration_6_adds_shelf_columns():
     con = db.connect(":memory:")
     cols = {r[1] for r in con.execute("PRAGMA table_info(books)")}
-    assert {"kind", "collection_prefix", "category_suggestion"} <= cols
+    assert {"kind", "collection_prefix", "category_suggestion"} <= cols and db.SCHEMA_VERSION == 6
     con.execute("INSERT INTO books(title) VALUES ('b')")
     assert con.execute("SELECT kind FROM books").fetchone()[0] == "book"
+
+
+def test_merge_guards(tmp_path, monkeypatch):
+    api, c = _app(tmp_path, monkeypatch, FakeLLM())
+    a, _ = upload(c, "a.md", "# 前言：为什么写\n\n序。\n\n# 第一章\n\n正文。".encode())
+    b, _ = upload(c, "b.md", batch(1, 2))
+    assert c.post("/api/books/merge", json={"target_id": a["book_id"], "source_ids": [b["book_id"]], "prefix": "  ",
+                                            "dry_run": False}).status_code == 422
+    c.post("/api/books/merge", json={"target_id": a["book_id"], "source_ids": [b["book_id"]], "dry_run": False})
+    chs = c.get(f"/api/books/{a['book_id']}").json()["chapters"]
+    assert chs[0]["kind"] == "body" and chs[0]["map_status"] == "pending"  # the target's own preface is left alone
+    assert [ch["map_status"] for ch in chs if ch["title"].startswith("导读")] == ["not_planned"]
+    # merged without a prefix it is still a collection: it can't be rebuilt from its first file
+    assert c.post(f"/api/books/{a['book_id']}/reprocess").status_code == 409
+    # uploading a merged file again is recognised as a duplicate of the collection
+    again = c.post("/api/books", files={"file": ("b-again.md", batch(1, 2), "text/markdown")}).json()
+    assert again["duplicate"] and again["book_id"] == a["book_id"]
+
+
+def test_old_free_text_category_counts_as_unsorted_and_does_not_block_edits(tmp_path, monkeypatch):
+    api, c = _app(tmp_path, monkeypatch, FakeLLM())
+    a, _ = upload(c, "a.md", "# 第一章\n\n正文。".encode())
+    api.con.execute("UPDATE books SET category='行为经济学', category_suggestion=NULL WHERE id=?", (a["book_id"],))
+    api.con.commit()
+    assert c.patch(f"/api/books/{a['book_id']}", json={"title": "新书名"}).status_code == 200
+    assert [s["book_id"] for s in c.post("/api/library/category-suggestions").json()["suggestions"]] == [a["book_id"]]

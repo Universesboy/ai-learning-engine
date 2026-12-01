@@ -158,7 +158,8 @@ async def upload(file: UploadFile, title: str | None = None, domain: str = "gene
             h.update(chunk)
             f.write(chunk)
     sha = h.hexdigest()
-    dup = con.execute("SELECT id FROM books WHERE file_sha256=?", (sha,)).fetchone()
+    dup = con.execute("SELECT id FROM books WHERE file_sha256=?", (sha,)).fetchone() or \
+        con.execute("SELECT book_id id FROM merged_files WHERE file_sha256=?", (sha,)).fetchone()
     if dup:  # same file already imported: don't process (or pay for) it twice
         tmp.unlink(missing_ok=True)
         job = con.execute("SELECT id FROM jobs WHERE book_id=? ORDER BY id DESC LIMIT 1", (dup["id"],)).fetchone()
@@ -327,7 +328,7 @@ def suggest_category(book_id: int):
 @app.post("/api/library/category-suggestions")
 def suggest_categories(redo: bool = False):
     """Suggestions for every book without a category (one Haiku call each, ~$0.001); nothing is applied."""
-    sql = "SELECT id FROM books WHERE category IS NULL" + ("" if redo else " AND category_suggestion IS NULL")
+    sql = f"SELECT id FROM books WHERE {shelf.unsorted_sql()}" + ("" if redo else " AND category_suggestion IS NULL")
     out = []
     for r in con.execute(sql).fetchall():
         try:
@@ -344,23 +345,26 @@ def merge_books(body: Merge):
     """Merges books into one collection. dry_run (default) reports what would move and changes nothing;
     a real run first copies the whole database to artifacts/backups."""
     _book_or_404(body.target_id)
+    if body.prefix is not None and not body.prefix.strip():
+        raise HTTPException(422, "合集前缀不能为空")
     before = shelf.counts(con)
+    done = False
     try:
         if body.dry_run:
-            report = shelf.merge_books(con, body.target_id, body.source_ids, commit=False)
+            report = shelf.merge_books(con, body.target_id, body.source_ids, commit=False, own_overview=bool(body.prefix))
             after = shelf.counts(con)
             con.rollback()
             return {"dry_run": True, **report, "before": before, "after": after}
         dest = shelf.backup(con, DATA, "before-merge")
-        report = shelf.merge_books(con, body.target_id, body.source_ids, commit=False)
-        if body.prefix:
-            shelf.make_collection(con, body.target_id, body.prefix, body.title)
-        elif body.title:
-            con.execute("UPDATE books SET title=? WHERE id=?", (body.title.strip(), body.target_id))
+        report = shelf.merge_books(con, body.target_id, body.source_ids, commit=False, own_overview=bool(body.prefix))
+        shelf.make_collection(con, body.target_id, body.prefix, body.title)
         con.commit()
+        done = True
     except ValueError as e:
-        con.rollback()
         raise HTTPException(409, str(e))
+    finally:
+        if not done:  # a dry run, a refusal or any error: nothing stays pending on this thread's connection
+            con.rollback()
     return {"dry_run": False, **report, "backup": dest.name, "before": before, "after": shelf.counts(con),
             "library": dashboard.library(con)}
 

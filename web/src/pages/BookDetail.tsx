@@ -38,7 +38,11 @@ function EditDialog({ d, onSaved }: { d: Detail; onSaved: () => void }) {
       <dialog ref={ref}>
         <form method="dialog" onSubmit={async e => {
           e.preventDefault(); setBusy(true)
-          try { await patch(`/books/${d.book.id}`, f); ref.current?.close(); onSaved() } finally { setBusy(false) }
+          try {
+            // the category is sent only when changed, so an older free-text value doesn't block editing the title
+            const { category, ...rest } = f
+            await patch(`/books/${d.book.id}`, category === (d.book.category ?? '') ? rest : f); ref.current?.close(); onSaved()
+          } finally { setBusy(false) }
         }}>
           <h2>编辑书籍信息</h2>
           <label className="field">书名<input className="input" value={f.title} onChange={e => setF({ ...f, title: e.target.value })} required /></label>
