@@ -44,8 +44,9 @@ function Importer({ onDone, primary }: { onDone: (msg: string) => void; primary?
     for (const f of picked) fd.append('files', f, f.webkitRelativePath || f.name)
     setBusy(true); setErr(null)
     try {
-      const r = await api<{ saved: string[]; skipped: string[] }>('/growth/import', { method: 'POST', body: fd })
-      onDone(`已导入 ${r.saved.length} 个文件` + (r.skipped.length ? `，跳过 ${r.skipped.length} 个非 .md 文件` : ''))
+      const r = await api<{ saved: string[]; skipped: number }>('/growth/import', { method: 'POST', body: fd })
+      const left = r.skipped + (list?.length ?? 0) - picked.length
+      onDone(`已导入 ${r.saved.length} 个文件` + (left ? `，跳过 ${left} 个（非 .md 或隐藏文件）` : ''))
     } catch (e: any) { setErr(e.message) } finally {
       setBusy(false)
       if (files.current) files.current.value = ''
@@ -77,7 +78,7 @@ function Doc({ path, onOpen, onMissing }: { path: string; onOpen: (p: string) =>
     const target = resolveLink(data.path, href)
     if (/^https?:/i.test(href)) { e.preventDefault(); window.open(href, '_blank', 'noopener') }
     else if (target && /\.md$/i.test(target)) { e.preventDefault(); onOpen(target) }
-    else if (target !== null && !href.startsWith('/')) { e.preventDefault(); onMissing(href) }  // a relative link to a folder or a non-note file
+    else if (target !== null && !href.startsWith('/')) { e.preventDefault(); onMissing(href) }  // a relative link to a folder or a non-note file; /app routes navigate as usual
   }
   return (
     <article className="panel growth-doc" onClick={click}>
@@ -91,7 +92,8 @@ export default function Growth() {
   const { data, error, reload } = useApi<GrowthTree>('/growth')
   const [params, setParams] = useSearchParams()
   const [toast, setToast] = useState<string | null>(null)
-  const imported = (msg: string) => { setToast(msg); reload() }
+  const [imports, setImports] = useState(0)  // remounts the open note, even when re-imported within the same second
+  const imported = (msg: string) => { setToast(msg); setImports(n => n + 1); reload() }
 
   if (error) return <ErrorBox message={error} retry={reload} />
   if (!data) return <Skeleton h={320} />
@@ -148,7 +150,7 @@ export default function Growth() {
           ))}
         </div>
       )}
-      {file ? <Doc key={`${file.path}:${file.mtime}`} path={file.path} onOpen={open} onMissing={h => setToast(`这里只能打开 .md 笔记：${h}`)} /> : (
+      {file ? <Doc key={`${file.path}:${imports}`} path={file.path} onOpen={open} onMissing={h => setToast(`这里只能打开 .md 笔记：${h}`)} /> : (
         <div className="empty">「{tab.label}」还没有文件。下次导入 growth 文件夹时会一起出现。</div>
       )}
       {data.updated && <p className="faint growth-foot">共 {data.count} 个文件，最近更新 {fmtTime(data.updated)}</p>}

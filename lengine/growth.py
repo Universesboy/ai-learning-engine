@@ -29,6 +29,9 @@ MAX_FILES = 500
 JUNK = re.compile(r"(^|/)(__MACOSX/|\.DS_Store$|Thumbs\.db$|desktop\.ini$)", re.I)
 
 
+_UMASK = os.umask(0); os.umask(_UMASK)
+
+
 class GrowthError(ValueError):
     """A rejected import; the message is shown to the user as is."""
 
@@ -107,7 +110,7 @@ def _strip_common_top(items: list[tuple[str, bytes]]) -> list[tuple[str, bytes]]
     """A zipped or picked 'growth/' folder: drop the shared top folder so growth/projects/a.md lands at projects/a.md."""
     tops = {rel.split("/", 1)[0] for rel, _ in items}
     known = {m.rstrip("/") for _k, _l, m in SECTIONS}
-    if len(tops) == 1 and all("/" in rel for rel, _ in items) and tops.pop() not in known:
+    if len(tops) == 1 and all("/" in rel for rel, _ in items) and tops.pop().lower() not in known:
         return [(rel.split("/", 1)[1], data) for rel, data in items]
     return items
 
@@ -176,6 +179,7 @@ def save(root: Path, uploads: list[tuple[str, bytes]], skipped: list[str] | None
         try:
             with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
                 f.write(texts[rel])
+            os.chmod(tmp, 0o666 & ~_UMASK)  # mkstemp makes 0600; keep notes as readable as other data files
             os.replace(tmp, p)
         except BaseException:
             Path(tmp).unlink(missing_ok=True)

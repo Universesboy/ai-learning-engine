@@ -629,7 +629,7 @@ async def growth_import(files: list[UploadFile]):
         saved = growth.save(DATA / "growth", uploads, skipped)
     except growth.GrowthError as e:
         raise HTTPException(400, str(e))
-    return {"saved": saved, "skipped": skipped, **growth.tree(DATA / "growth")}
+    return {"saved": saved, "skipped": len(skipped), "skipped_names": skipped[:20], **growth.tree(DATA / "growth")}
 
 
 @app.get("/{path:path}", response_class=HTMLResponse, include_in_schema=False)

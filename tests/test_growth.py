@@ -94,7 +94,7 @@ def test_zip_skips_non_md_and_hidden_entries(client):
     c, root = client
     r = c.post("/api/growth/import", files=[zipped({"g/a.md": "# a\n", "g/pic.png": "x", "g/.obsidian/x.md": "x", "g/run.sh": "x"})])
     assert r.status_code == 200, r.text
-    assert r.json()["saved"] == ["a.md"] and sorted(r.json()["skipped"]) == ["g/.obsidian/x.md", "g/pic.png", "g/run.sh"]
+    assert r.json()["saved"] == ["a.md"] and r.json()["skipped"] == 3 and sorted(r.json()["skipped_names"]) == ["g/.obsidian/x.md", "g/pic.png", "g/run.sh"]
     assert sorted(p.name for p in (root / "growth").rglob("*")) == ["a.md"]
 
 
@@ -104,6 +104,8 @@ def test_upper_case_extension_and_folder_names_are_listed(client):
     t = c.get("/api/growth").json()
     sec = {s["key"]: [f["path"] for f in s["files"]] for s in t["sections"]}
     assert sec["other"] == ["Notes.MD"] and sec["projects"] == ["Projects/b.md"]
+    c.post("/api/growth/import", files=[md("Projects/c.md"), md("Projects/d.md")])  # just the section folder: kept
+    assert "Projects/c.md" in {f["path"] for s in c.get("/api/growth").json()["sections"] for f in s["files"]}
 
 
 def test_read_rejects_traversal_and_missing(client):
