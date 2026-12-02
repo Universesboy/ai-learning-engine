@@ -7,7 +7,7 @@ set -eu
 DATA="${ENGINE_DATA:-/data}"
 mkdir -p "$DATA"
 PORT="${PORT:-8000}"
-FILES="--include /books/** --include /covers/** --include /artifacts/**"
+FILES="--include /books/** --include /covers/** --include /artifacts/** --include /growth/**"
 
 if [ -n "${R2_BUCKET:-}" ]; then
   : "${R2_ACCESS_KEY_ID:?missing}" "${R2_SECRET_ACCESS_KEY:?missing}"
@@ -40,7 +40,7 @@ if [ "${1:-serve}" = "seed" ]; then
   # SQLite's backup API gives a consistent copy even if the app on the PC is still running.
   python -c "import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close()" \
     /seed/engine.db "$DATA/engine.db"
-  for d in books covers artifacts; do [ -d "/seed/$d" ] && cp -r "/seed/$d" "$DATA/"; done
+  for d in books covers artifacts growth; do [ -d "/seed/$d" ] && cp -r "/seed/$d" "$DATA/"; done
   # The app stores absolute source paths; point the PC's paths at the cloud copy.
   python - "$DATA" <<'PY'
 import sqlite3, sys
@@ -87,7 +87,7 @@ APP=$!
 
 ( stamp="$DATA/.pushed"; touch "$stamp"
   while sleep 60; do
-    if [ -n "$(find "$DATA/books" "$DATA/covers" "$DATA/artifacts" -newer "$stamp" -type f 2>/dev/null | head -1)" ]; then
+    if [ -n "$(find "$DATA/books" "$DATA/covers" "$DATA/artifacts" "$DATA/growth" -newer "$stamp" -type f 2>/dev/null | head -1)" ]; then
       touch "$stamp.new"; push_files && mv "$stamp.new" "$stamp"
     fi
   done ) &

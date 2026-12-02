@@ -402,3 +402,27 @@ dialog::backdrop { background: rgba(10, 14, 25, .45); backdrop-filter: blur(3px)
 .shelf-title { display: flex; align-items: baseline; gap: 8px; font-size: 17px; margin-bottom: 12px; }
 .shelf-title .faint { font-size: 12.5px; font-weight: 400; }
 .suggest { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* ---------- personal growth ---------- */
+.growth-import { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.growth-err { font-size: 13px; flex-basis: 100%; }
+.growth-empty { display: grid; gap: 14px; max-width: 640px; line-height: 1.7; }
+.growth-tabs { margin-top: 0; }
+.growth-count { margin-left: 6px; font-size: 11px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.growth-files { display: flex; gap: 6px; flex-wrap: wrap; margin: -6px 0 16px; }
+.growth-files .chip[aria-pressed="false"] { opacity: .7; }
+.growth-files .chip[aria-pressed="true"] { border-color: var(--iris); background: var(--iris-soft); }
+.growth-doc { min-width: 0; line-height: 1.75; overflow-wrap: anywhere; }
+.growth-meta { margin-bottom: 14px; }
+.growth-foot { margin-top: 14px; }
+.growth-doc .md h1 { font-size: 22px; } .growth-doc .md h2 { font-size: 18px; margin-top: 1.4em; } .growth-doc .md h3 { font-size: 16px; }
+.growth-doc .md a { color: var(--iris); text-decoration: underline; text-underline-offset: 2px; }
+.growth-doc .md table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 0 0 1em; font-size: 14px; overflow-wrap: normal; }
+.growth-doc .md th, .growth-doc .md td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; min-width: 80px; }
+.growth-doc .md th { background: var(--bg-sunken); font-weight: 600; white-space: nowrap; }
+.growth-doc .md pre { overflow-x: auto; background: var(--bg-sunken); padding: 12px 14px; border-radius: 10px; margin: 0 0 1em; font-size: 13px; line-height: 1.6; }
+.growth-doc .md pre code { background: none; padding: 0; overflow-wrap: normal; }
+.growth-doc .md blockquote { margin: 0 0 1em; padding: 4px 14px; border-left: 3px solid var(--line-strong); color: var(--ink-2); }
+.growth-doc .md hr { border: 0; border-top: 1px solid var(--line); margin: 1.4em 0; }
+.growth-doc .md input[type="checkbox"] { margin-right: 6px; }
+@media (max-width: 760px) { .growth-doc .md h1 { font-size: 19px; } .growth-folder { display: none; } }
+.growth-doc .md li:has(> input[type="checkbox"]) { list-style: none; margin-left: -1.2em; }

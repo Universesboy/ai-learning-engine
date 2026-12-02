@@ -6,7 +6,7 @@ The app runs in a Cloudflare Container behind https://learn.colinbadminton.com, 
 phone ──► Cloudflare Access (email code, 1-month session) ──► Worker (checks the Access token)
                                                               └─► one container: FastAPI app (Dockerfile)
                                                                     ├─ engine.db ⇄ R2 via Litestream (every 5 s)
-                                                                    └─ books/, covers/, artifacts/ ⇄ R2 via rclone
+                                                                    └─ books/, covers/, artifacts/, growth/ ⇄ R2 via rclone
 ```
 
 - The container's disk is wiped whenever it sleeps. On start it restores `engine.db` and the book files from R2,
