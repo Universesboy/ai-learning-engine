@@ -15,7 +15,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import (crossbook, daily, dashboard, db, ingest, insights, knowledge, maintenance, mastery, pipeline, practice,
+from . import (crossbook, daily, dashboard, db, growth, ingest, insights, knowledge, maintenance, mastery, pipeline, practice,
                profile, relations, shelf, teacher, visuals)
 from .llm import cost_usd, make_llm
 
@@ -596,6 +596,40 @@ def crossbook_get(qid: int):
     if r is None:
         raise HTTPException(404)
     return r
+
+
+@app.get("/api/growth")
+def growth_tree():
+    """Personal growth notes (Markdown kept by another Claude project), grouped for the page's tabs."""
+    return growth.tree(DATA / "growth")
+
+
+@app.get("/api/growth/file")
+def growth_file(path: str):
+    try:
+        return growth.read(DATA / "growth", path)
+    except growth.GrowthError as e:
+        raise HTTPException(400, str(e))
+    except FileNotFoundError:
+        raise HTTPException(404, "没有这个文件")
+
+
+@app.post("/api/growth/import")
+async def growth_import(files: list[UploadFile]):
+    """.md files (the name may carry a relative folder path) or .zip archives, written under DATA/growth,
+    replacing files of the same path. All or nothing: one unsafe or non-.md entry rejects the whole import."""
+    uploads, total, skipped = [], 0, []
+    for f in files:
+        blob = await f.read(growth.MAX_TOTAL + 1 - total)
+        total += len(blob)
+        if total > growth.MAX_TOTAL:
+            raise HTTPException(413, "上传太大（上限 20 MB）")
+        uploads.append((f.filename or "", blob))
+    try:
+        saved = growth.save(DATA / "growth", uploads, skipped)
+    except growth.GrowthError as e:
+        raise HTTPException(400, str(e))
+    return {"saved": saved, "skipped": len(skipped), "skipped_names": skipped[:20], **growth.tree(DATA / "growth")}
 
 
 @app.get("/{path:path}", response_class=HTMLResponse, include_in_schema=False)

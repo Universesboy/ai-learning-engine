@@ -11,6 +11,7 @@ const Review = lazy(() => import('./pages/Review'))
 const GraphPage = lazy(() => import('./pages/Graph'))
 const CrossBook = lazy(() => import('./pages/CrossBook'))
 const Insights = lazy(() => import('./pages/Insights'))
+const Growth = lazy(() => import('./pages/Growth'))
 
 const NAV = [
   { to: '/', label: '总览', icon: Icon.overview, end: true },
@@ -19,6 +20,7 @@ const NAV = [
   { to: '/graph', label: '知识图谱', icon: Icon.graph },
   { to: '/cross-book', label: '跨书学习', icon: Icon.cross, optional: true },
   { to: '/insights', label: '学习洞察', icon: Icon.insights },
+  { to: '/growth', label: '个人成长', icon: Icon.growth },
 ]
 
 function ThemeSwitch() {
@@ -54,6 +56,7 @@ export default function App() {
             <Route path="/graph" element={<GraphPage />} />
             <Route path="/cross-book" element={<CrossBook />} />
             <Route path="/insights" element={<Insights />} />
+            <Route path="/growth" element={<Growth />} />
             <Route path="*" element={<div className="empty">没有这个页面。<NavLink to="/" style={{ color: 'var(--iris)' }}>回到总览</NavLink></div>} />
           </Routes>
         </Suspense>
