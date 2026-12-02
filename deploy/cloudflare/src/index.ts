@@ -4,11 +4,18 @@
  * - Cloudflare Access (Zero Trust) signs people in before a request reaches this Worker. The Worker checks the
  *   Access token as well, so a mistake in the Access settings cannot open the app (or the Claude key) to the web.
  * - Every request goes to one container running the FastAPI app (Dockerfile at the repo root).
+ * - Waking from sleep restores engine.db and the book files from R2 before the app listens on 8000, which takes
+ *   longer than the library's 20 s default wait; the first request after a sleep waits for it instead of failing
+ *   with "The container is not listening".
  * - After `sleepAfter` without requests the container sleeps, which costs nothing, unless the app reports that a
  *   book is still being processed: sleeping wipes the container's disk and would interrupt that work.
  */
 import { Container, getContainer } from "@cloudflare/containers";
 import { createRemoteJWKSet, jwtVerify } from "jose";
+
+// The package does not export these option types; take them from the method's widest overload.
+type StartArgs = Parameters<Container["startAndWaitForPorts"]>;
+type CancellationOptions = NonNullable<StartArgs[1]>;
 
 export class Engine extends Container<Env> {
   defaultPort = 8000;
@@ -23,6 +30,23 @@ export class Engine extends Container<Env> {
       R2_ACCESS_KEY_ID: env.R2_ACCESS_KEY_ID,
       R2_SECRET_ACCESS_KEY: env.R2_SECRET_ACCESS_KEY,
     };
+  }
+
+  // Cold start = image pull (first start after a deploy) + R2 restore (~190 MB database, ~70 MB books) on 0.5 vCPU.
+  static readonly COLD_START: CancellationOptions = { instanceGetTimeoutMS: 60_000, portReadyTimeoutMS: 180_000 };
+
+  override async startAndWaitForPorts(
+    portsOrArgs?: StartArgs[0],
+    cancellationOptions?: CancellationOptions,
+    startOptions?: StartArgs[2],
+  ): Promise<void> {
+    if (typeof portsOrArgs === "object" && portsOrArgs !== null && !Array.isArray(portsOrArgs)) {
+      return super.startAndWaitForPorts({
+        ...portsOrArgs,
+        cancellationOptions: { ...Engine.COLD_START, ...portsOrArgs.cancellationOptions },
+      });
+    }
+    return super.startAndWaitForPorts(portsOrArgs, { ...Engine.COLD_START, ...cancellationOptions }, startOptions);
   }
 
   override async onActivityExpired(): Promise<void> {
