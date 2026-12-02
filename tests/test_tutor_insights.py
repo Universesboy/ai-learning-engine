@@ -28,7 +28,7 @@ def test_migration_5_adds_profile_and_session_columns():
     cols = {r[1] for r in con.execute("PRAGMA table_info(sessions)")}
     assert {"style", "understood_at_turn"} <= cols
     assert con.execute("SELECT count(*) FROM learner_profile").fetchone()[0] == 0
-    assert db.SCHEMA_VERSION == 5
+    assert db.SCHEMA_VERSION >= 5
 
 
 def test_insights_say_how_much_data_is_missing():

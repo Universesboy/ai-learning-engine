@@ -1,6 +1,6 @@
 import { Fragment, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { api, BookSummary, Concept, ERR_LABEL, KIND_LABEL, LEVEL_LABEL, STATUS_LABEL, STATUS_ORDER, Status, domainLabel, fmtDate, patch, post, pct } from '../api'
+import { api, BookSummary, Concept, ERR_LABEL, KIND_LABEL, LEVEL_LABEL, STATUS_LABEL, STATUS_ORDER, Status, CATEGORIES, CategorySuggestion, fmtDate, patch, post, pct } from '../api'
 import { useApi } from '../hooks'
 import { Cover, Dot, ErrorBox, Legend, Pill, RepairBanner, Skeleton, StatusMeter } from '../components/ui'
 import { JobPanel } from '../components/JobPanel'
@@ -14,7 +14,8 @@ interface Chapter {
   cases: { name: string; point: string; pages: number[] }[]
 }
 interface Detail {
-  book: { id: number; title: string; author: string | null; category: string | null; domain: string; created_at: string; license: string | null; source_kind?: "pdf" | "text" }
+  book: { id: number; title: string; author: string | null; category: string | null; domain: string; created_at: string; license: string | null; source_kind?: "pdf" | "text"
+    kind?: 'book' | 'collection' | null; collection_prefix?: string | null; category_suggestion?: CategorySuggestion | null }
   summary: BookSummary
   chapters: Chapter[]
   concepts: Concept[]
@@ -25,7 +26,7 @@ interface Detail {
 
 const TABS = ['章节结构', '知识点', '学习路径', '错题本', '个人笔记', '章节联系'] as const
 type Tab = typeof TABS[number]
-const PURPOSE: Record<string, string> = { knowledge: '知识地图', teach: '讲解', practice: '出题', grading: '判分', visual: '交互演示', chapter: '章节要点', relations: '关系判断', crossbook: '跨书问答' }
+const PURPOSE: Record<string, string> = { knowledge: '知识地图', teach: '讲解', practice: '出题', grading: '判分', visual: '交互演示', chapter: '章节要点', relations: '关系判断', crossbook: '跨书问答', category: '分类建议' }
 
 function EditDialog({ d, onSaved }: { d: Detail; onSaved: () => void }) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -37,12 +38,26 @@ function EditDialog({ d, onSaved }: { d: Detail; onSaved: () => void }) {
       <dialog ref={ref}>
         <form method="dialog" onSubmit={async e => {
           e.preventDefault(); setBusy(true)
-          try { await patch(`/books/${d.book.id}`, f); ref.current?.close(); onSaved() } finally { setBusy(false) }
+          try {
+            // the category is sent only when changed, so an older free-text value doesn't block editing the title
+            const { category, ...rest } = f
+            await patch(`/books/${d.book.id}`, category === (d.book.category ?? '') ? rest : f); ref.current?.close(); onSaved()
+          } finally { setBusy(false) }
         }}>
           <h2>编辑书籍信息</h2>
           <label className="field">书名<input className="input" value={f.title} onChange={e => setF({ ...f, title: e.target.value })} required /></label>
           <label className="field">作者<input className="input" value={f.author} onChange={e => setF({ ...f, author: e.target.value })} placeholder="例如：丹尼尔·卡尼曼" /></label>
-          <label className="field">分类<input className="input" value={f.category} onChange={e => setF({ ...f, category: e.target.value })} placeholder="例如：行为经济学" /></label>
+          <label className="field">分类
+            <select className="select" value={f.category} onChange={e => setF({ ...f, category: e.target.value })}>
+              <option value="">未分类</option>
+              {CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+            </select>
+          </label>
+          {d.book.category_suggestion && <p className="faint" style={{ marginTop: -4 }}>
+            AI 建议：{d.book.category_suggestion.category}（{d.book.category_suggestion.reason}）
+            {f.category !== d.book.category_suggestion.category && <button type="button" className="btn ghost small"
+              onClick={() => setF({ ...f, category: d.book.category_suggestion!.category })}>用这个</button>}
+          </p>}
           <div className="row" style={{ marginTop: 18, justifyContent: 'flex-end' }}>
             <button type="button" className="btn ghost" onClick={() => ref.current?.close()}>取消</button>
             <button className="btn primary" disabled={busy}>保存</button>
@@ -215,7 +230,8 @@ export default function BookDetail() {
         <Cover id={d.book.id} title={d.book.title} large />
         <div className="grow">
           <h1>{d.book.title}</h1>
-          <p className="muted">{d.book.author || '作者未填写'}，{d.book.category || domainLabel(d.book.domain)}，导入于 {fmtDate(d.book.created_at)}</p>
+          <p className="muted">{d.book.author || '作者未填写'}，{d.book.category || '未分类'}，导入于 {fmtDate(d.book.created_at)}</p>
+          {d.book.kind === 'collection' && <p className="faint">这是一个合集{d.book.collection_prefix ? `：文件名以「${d.book.collection_prefix}」开头的导入会自动追加到这里，按批次分组` : ''}。</p>}
           <div className="figures" style={{ marginTop: 6 }}>
             <div className="figure"><b className="num">{s.chapters}</b><span className="faint">章，AI 已整理 {s.chapters_mapped}</span></div>
             <div className="figure"><b className="num">{s.concepts}</b><span className="faint">知识点</span></div>

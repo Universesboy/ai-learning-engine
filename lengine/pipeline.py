@@ -174,6 +174,34 @@ class Runner:
             self.con.execute("UPDATE jobs SET stage=?, updated_at=datetime('now') WHERE id=?", (stage, job_id))
         self.con.commit()
 
+    def _append_to_collection(self, jid: int, book_id: int, target: int) -> int:
+        """The upload belongs to a collection: its chapters join the collection and this job continues there."""
+        from . import shelf
+        if not self.con.execute("SELECT 1 FROM books WHERE id=?", (target,)).fetchone():
+            log.warning("job %s: collection %s is gone, keeping book %s on its own", jid, target, book_id)
+            return book_id
+        # an older import of the collection that still waits for confirmation is covered by this one
+        try:
+            self.con.execute("UPDATE jobs SET status='superseded' WHERE book_id=? AND id<>? AND status='waiting'",
+                             (target, jid))
+            self.con.execute("UPDATE jobs SET book_id=? WHERE id=?", (target, jid))
+            report = shelf.merge_books(self.con, target, [book_id], commit=False)
+        except Exception:
+            self.con.rollback()  # all or nothing: never half a book in the collection
+            raise
+        n = report["merged"][0]["chapters"] if report["merged"] else 0
+        self._stage(jid, "chunk", note=f"已追加到合集：新增 {n} 章")
+        self.con.commit()
+        return target
+
+    def _suggest_category(self, book_id: int) -> None:
+        """One cheap model call (~$0.001) for a category suggestion; never blocks or fails the import."""
+        from . import shelf
+        try:
+            shelf.suggest_category(self.con, self.llm_factory(), book_id)
+        except Exception as e:
+            log.warning("category suggestion for book %s failed: %s", book_id, e)
+
     def _status(self, job_id: int, stage: str) -> str:
         return self.con.execute("SELECT status FROM job_stages WHERE job_id=? AND stage=?", (job_id, stage)).fetchone()[0]
 
@@ -269,7 +297,13 @@ class Runner:
         if not step("segment", segment_and_chunk):
             return
         n_chunks = self.con.execute("SELECT count(*) FROM chunks WHERE book_id=?", (book_id,)).fetchone()[0]
-        step("chunk", lambda: f"{n_chunks} 个文本块，保留页码和小节标题")
+        if not step("chunk", lambda: f"{n_chunks} 个文本块，保留页码和小节标题"):
+            return
+        target = opts.get("append_to")
+        if target and target != book_id:
+            book_id = self._append_to_collection(jid, book_id, target)
+        elif not book.get("category") and not book.get("category_suggestion"):
+            self._suggest_category(book_id)
 
         est = estimate_map_cost(self.con, book_id)
         self.con.execute("UPDATE jobs SET estimate_usd=? WHERE id=?", (est["usd"], jid))

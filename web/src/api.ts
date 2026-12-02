@@ -36,8 +36,13 @@ export const DOMAINS: [string, string][] = [
 ]
 export const domainLabel = (d?: string | null) => DOMAINS.find(x => x[0] === d)?.[1] ?? d ?? ''
 
+// Same list as lengine/shelf.py CATEGORIES: one primary shelf per book.
+export const CATEGORIES = ['投资', '经济', '心理', '成长', '历史', '人物传记', '商业管理', '科技与AI', '哲学思维', '其他'] as const
+export interface CategorySuggestion { category: string; reason: string }
+
 export interface BookSummary {
   id: number; title: string; author: string | null; category: string | null; domain: string; created_at: string
+  kind?: 'book' | 'collection' | null; collection_prefix?: string | null; category_suggestion?: CategorySuggestion | null
   page_count: number | null; chapters: number; chapters_mapped: number; concepts: number; mastered: number; started: number
   weak: number; due: number; progress: number; ai_status: 'done' | 'partial' | 'not_started'; last_studied: string | null
   needs_repair: number; status?: string | null; job: JobBrief | null

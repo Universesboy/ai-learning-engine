@@ -215,8 +215,22 @@ def _m5_tutor_and_profile(con) -> None:
     """)
 
 
+def _m6_shelf(con) -> None:
+    """Bookshelf: a book can be a collection that later uploads are appended to (matched by title prefix),
+    and the model's category suggestion is kept apart from books.category until the learner accepts it."""
+    _add_column(con, "books", "kind", "TEXT DEFAULT 'book'")
+    _add_column(con, "books", "collection_prefix", "TEXT")
+    _add_column(con, "books", "category_suggestion", "TEXT")
+    # files merged into a collection: their book rows are gone, the duplicate check still needs their hash
+    _script(con, """
+    CREATE TABLE IF NOT EXISTS merged_files (
+      file_sha256 TEXT PRIMARY KEY, book_id INTEGER NOT NULL, title TEXT, source_path TEXT, merged_at TEXT DEFAULT (datetime('now'))
+    )
+    """)
+
+
 MIGRATIONS = [_m1_book_metadata_and_chapter_scoped_keys, _m2_processing_pipeline, _m3_knowledge_links,
-              _m4_mastery_dimensions, _m5_tutor_and_profile]
+              _m4_mastery_dimensions, _m5_tutor_and_profile, _m6_shelf]
 SCHEMA_VERSION = len(MIGRATIONS)
 
 
