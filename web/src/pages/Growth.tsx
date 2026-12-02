@@ -15,8 +15,8 @@ const fmtTime = (t: number) => new Date(t * 1000).toLocaleString('zh-CN', { mont
 /** A relative link inside a note ("resources/marketing.md", "../growth-map.md#x") as a path in the growth folder. */
 function resolveLink(from: string, href: string): string | null {
   if (/^[a-z][a-z0-9+.-]*:|^\/\/|^#/i.test(href)) return null
-  const target = decodeURIComponent(href.split('#')[0].split('?')[0])
-  if (!/\.md$/i.test(target)) return null
+  let target = href.split('#')[0].split('?')[0]
+  try { target = decodeURIComponent(target) } catch { /* a stray % stays as written */ }
   const parts = target.startsWith('/') ? [] : from.split('/').slice(0, -1)
   for (const p of target.split('/')) {
     if (p === '..') parts.pop()
@@ -25,20 +25,27 @@ function resolveLink(from: string, href: string): string | null {
   return parts.join('/')
 }
 
+const isNote = (f: File) => {
+  const parts = (f.webkitRelativePath || f.name).split('/')
+  return /\.md$/i.test(f.name) && !parts.some(p => p.startsWith('.'))
+}
+
 function Importer({ onDone, primary }: { onDone: (msg: string) => void; primary?: boolean }) {
   const files = useRef<HTMLInputElement>(null)
   const folder = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
-  const send = async (list: FileList | null) => {
-    if (!list?.length) return
+  const send = async (list: FileList | null, wholeFolder = false) => {
+    // a picked folder may hold images or editor files next to the notes: send only the notes
+    const picked = Array.from(list ?? []).filter(f => !wholeFolder || isNote(f))
+    if (!picked.length) { if (list?.length) setErr('这个文件夹里没有 .md 文件'); return }
     const fd = new FormData()
     // a picked folder carries each file's relative path, so projects/a.md keeps its folder
-    for (const f of Array.from(list)) fd.append('files', f, f.webkitRelativePath || f.name)
+    for (const f of picked) fd.append('files', f, f.webkitRelativePath || f.name)
     setBusy(true); setErr(null)
     try {
-      const r = await api<{ saved: string[] }>('/growth/import', { method: 'POST', body: fd })
-      onDone(`已导入 ${r.saved.length} 个文件`)
+      const r = await api<{ saved: string[]; skipped: string[] }>('/growth/import', { method: 'POST', body: fd })
+      onDone(`已导入 ${r.saved.length} 个文件` + (r.skipped.length ? `，跳过 ${r.skipped.length} 个非 .md 文件` : ''))
     } catch (e: any) { setErr(e.message) } finally {
       setBusy(false)
       if (files.current) files.current.value = ''
@@ -52,14 +59,14 @@ function Importer({ onDone, primary }: { onDone: (msg: string) => void; primary?
       </button>
       <button className="btn ghost small growth-folder" disabled={busy} onClick={() => folder.current?.click()}>选择整个文件夹</button>
       <input ref={files} type="file" multiple accept=".md,.zip,text/markdown,application/zip" hidden onChange={e => send(e.target.files)} />
-      <input ref={folder} type="file" multiple hidden onChange={e => send(e.target.files)}
+      <input ref={folder} type="file" multiple hidden onChange={e => send(e.target.files, true)}
         {...({ webkitdirectory: '', directory: '' } as Record<string, string>)} />
       {err && <p className="error growth-err">{err}</p>}
     </div>
   )
 }
 
-function Doc({ path, onOpen }: { path: string; onOpen: (p: string) => void }) {
+function Doc({ path, onOpen, onMissing }: { path: string; onOpen: (p: string) => void; onMissing: (href: string) => void }) {
   const { data, error, loading, reload } = useApi<GrowthDoc>(`/growth/file?path=${encodeURIComponent(path)}`)
   if (error) return <ErrorBox message={error} retry={reload} />
   if (!data || loading) return <Skeleton h={320} />
@@ -68,8 +75,9 @@ function Doc({ path, onOpen }: { path: string; onOpen: (p: string) => void }) {
     const href = a?.getAttribute('href')
     if (!href) return
     const target = resolveLink(data.path, href)
-    if (target) { e.preventDefault(); onOpen(target) }
-    else if (/^https?:/i.test(href)) { e.preventDefault(); window.open(href, '_blank', 'noopener') }
+    if (/^https?:/i.test(href)) { e.preventDefault(); window.open(href, '_blank', 'noopener') }
+    else if (target && /\.md$/i.test(target)) { e.preventDefault(); onOpen(target) }
+    else if (target !== null && !href.startsWith('/')) { e.preventDefault(); onMissing(href) }  // a relative link to a folder or a non-note file
   }
   return (
     <article className="panel growth-doc" onClick={click}>
@@ -140,7 +148,7 @@ export default function Growth() {
           ))}
         </div>
       )}
-      {file ? <Doc key={file.path} path={file.path} onOpen={open} /> : (
+      {file ? <Doc key={`${file.path}:${file.mtime}`} path={file.path} onOpen={open} onMissing={h => setToast(`这里只能打开 .md 笔记：${h}`)} /> : (
         <div className="empty">「{tab.label}」还没有文件。下次导入 growth 文件夹时会一起出现。</div>
       )}
       {data.updated && <p className="faint growth-foot">共 {data.count} 个文件，最近更新 {fmtTime(data.updated)}</p>}

@@ -618,17 +618,18 @@ def growth_file(path: str):
 async def growth_import(files: list[UploadFile]):
     """.md files (the name may carry a relative folder path) or .zip archives, written under DATA/growth,
     replacing files of the same path. All or nothing: one unsafe or non-.md entry rejects the whole import."""
-    uploads = []
+    uploads, total, skipped = [], 0, []
     for f in files:
-        blob = await f.read(growth.MAX_TOTAL + 1)
-        if len(blob) > growth.MAX_TOTAL:
+        blob = await f.read(growth.MAX_TOTAL + 1 - total)
+        total += len(blob)
+        if total > growth.MAX_TOTAL:
             raise HTTPException(413, "上传太大（上限 20 MB）")
         uploads.append((f.filename or "", blob))
     try:
-        saved = growth.save(DATA / "growth", uploads)
+        saved = growth.save(DATA / "growth", uploads, skipped)
     except growth.GrowthError as e:
         raise HTTPException(400, str(e))
-    return {"saved": saved, **growth.tree(DATA / "growth")}
+    return {"saved": saved, "skipped": skipped, **growth.tree(DATA / "growth")}
 
 
 @app.get("/{path:path}", response_class=HTMLResponse, include_in_schema=False)

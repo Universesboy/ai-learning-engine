@@ -86,8 +86,24 @@ def test_zip_traversal_rejects_whole_import(client):
 def test_non_md_rejected(client, name):
     c, root = client
     assert c.post("/api/growth/import", files=[md(name)]).status_code == 400
-    assert c.post("/api/growth/import", files=[zipped({"a.md": "# a\n", name: "x"})]).status_code == 400
     assert not (root / "growth").exists() or not any((root / "growth").rglob("*"))
+
+
+def test_zip_skips_non_md_and_hidden_entries(client):
+    """A zipped folder may carry images or editor settings next to the notes: they are skipped, never written."""
+    c, root = client
+    r = c.post("/api/growth/import", files=[zipped({"g/a.md": "# a\n", "g/pic.png": "x", "g/.obsidian/x.md": "x", "g/run.sh": "x"})])
+    assert r.status_code == 200, r.text
+    assert r.json()["saved"] == ["a.md"] and sorted(r.json()["skipped"]) == ["g/.obsidian/x.md", "g/pic.png", "g/run.sh"]
+    assert sorted(p.name for p in (root / "growth").rglob("*")) == ["a.md"]
+
+
+def test_upper_case_extension_and_folder_names_are_listed(client):
+    c, _ = client
+    c.post("/api/growth/import", files=[md("Notes.MD"), md("Projects/b.md")])
+    t = c.get("/api/growth").json()
+    sec = {s["key"]: [f["path"] for f in s["files"]] for s in t["sections"]}
+    assert sec["other"] == ["Notes.MD"] and sec["projects"] == ["Projects/b.md"]
 
 
 def test_read_rejects_traversal_and_missing(client):

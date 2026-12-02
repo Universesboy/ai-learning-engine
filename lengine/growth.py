@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import os
 import re
+import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
 
@@ -53,6 +54,7 @@ def _inside(root: Path, rel: str) -> Path:
 
 
 def section_of(rel: str) -> str:
+    rel = rel.lower()
     for key, _label, match in SECTIONS:
         if rel == match or (match.endswith("/") and rel.startswith(match)):
             return key
@@ -70,7 +72,9 @@ def tree(root: Path) -> dict:
     files = []
     if root.is_dir():
         base = root.resolve()
-        for p in sorted(root.rglob("*.md")):
+        for p in sorted(root.rglob("*")):
+            if p.suffix.lower() != ".md":
+                continue
             rel = p.relative_to(root).as_posix()
             if p.is_symlink() or not p.is_file() or base not in p.resolve().parents or any(s.startswith(".") for s in rel.split("/")):
                 continue
@@ -108,7 +112,9 @@ def _strip_common_top(items: list[tuple[str, bytes]]) -> list[tuple[str, bytes]]
     return items
 
 
-def _unzip(blob: bytes, name: str) -> list[tuple[str, bytes]]:
+def _unzip(blob: bytes, name: str, skipped: list[str]) -> list[tuple[str, bytes]]:
+    """A zipped folder may hold images or editor files next to the notes: those are skipped and reported.
+    An entry that would leave the growth folder still rejects the whole import."""
     try:
         zf = zipfile.ZipFile(io.BytesIO(blob))
     except zipfile.BadZipFile:
@@ -117,6 +123,12 @@ def _unzip(blob: bytes, name: str) -> list[tuple[str, bytes]]:
     with zf:
         for info in zf.infolist():
             if info.is_dir() or JUNK.search(info.filename.replace("\\", "/")):
+                continue
+            fname = info.filename.replace("\\", "/")
+            parts = [p for p in fname.split("/") if p not in ("", ".")]
+            if not any(p == ".." for p in parts) and not fname.startswith("/") and parts and (
+                    not parts[-1].lower().endswith(".md") or any(p.startswith(".") for p in parts)):
+                skipped.append(info.filename)
                 continue
             rel = clean_rel(info.filename)
             if info.file_size > MAX_FILE:
@@ -132,13 +144,13 @@ def _unzip(blob: bytes, name: str) -> list[tuple[str, bytes]]:
     return out
 
 
-def save(root: Path, uploads: list[tuple[str, bytes]]) -> list[str]:
+def save(root: Path, uploads: list[tuple[str, bytes]], skipped: list[str] | None = None) -> list[str]:
     """Validates every upload first, then writes them all; nothing is written if any one is rejected.
     uploads: (file name as sent, which may carry a relative folder path, content)."""
     items: list[tuple[str, bytes]] = []
     for name, blob in uploads:
         if (name or "").lower().endswith(".zip"):
-            items += _unzip(blob, name)
+            items += _unzip(blob, name, skipped if skipped is not None else [])
         elif JUNK.search((name or "").replace("\\", "/")):
             continue
         else:
@@ -160,7 +172,12 @@ def save(root: Path, uploads: list[tuple[str, bytes]]) -> list[str]:
     targets = {rel: _inside(root, rel) for rel in texts}
     for rel, p in targets.items():
         p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_name(p.name + ".part")
-        tmp.write_text(texts[rel], encoding="utf-8", newline="")
-        os.replace(tmp, p)
+        fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{p.name}.", suffix=".part")  # unique: imports may overlap
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+                f.write(texts[rel])
+            os.replace(tmp, p)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
     return sorted(texts)
