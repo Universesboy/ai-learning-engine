@@ -41,13 +41,14 @@ function Search({ type }: { type: SourceType }) {
   const [q, setQ] = useState('')
   const [hits, setHits] = useState<SearchHit[] | null>(null)
   const [err, setErr] = useState<string | null>(null)
-  const timer = useRef<number>()
   useEffect(() => {
-    window.clearTimeout(timer.current)
     if (q.trim().length < 2) { setHits(null); return }
-    timer.current = window.setTimeout(() => {
-      api<SearchHit[]>(`/media/search?type=${type}&q=${encodeURIComponent(q.trim())}`).then(h => { setHits(h); setErr(null) }).catch(e => setErr(e.message))
+    let stale = false   // an answer to an earlier query must not overwrite a newer one
+    const timer = window.setTimeout(() => {
+      api<SearchHit[]>(`/media/search?type=${type}&q=${encodeURIComponent(q.trim())}`)
+        .then(h => { if (!stale) { setHits(h); setErr(null) } }).catch(e => { if (!stale) setErr(e.message) })
     }, 300)
+    return () => { stale = true; window.clearTimeout(timer) }
   }, [q, type])
   return (
     <div className="ep-search">

@@ -13,6 +13,7 @@ from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from . import (crossbook, daily, dashboard, db, growth, ingest, insights, knowledge, maintenance, mastery, media, pipeline,
@@ -264,6 +265,8 @@ def delete_book(book_id: int, force: bool = False):
     con.execute("DELETE FROM jobs WHERE book_id=?", (book_id,))
     con.execute("DELETE FROM books WHERE id=?", (book_id,))
     con.execute("DELETE FROM merged_files WHERE book_id=?", (book_id,))
+    con.execute("DELETE FROM media_cues WHERE book_id=?", (book_id,))   # episodes: subtitles and listening position
+    con.execute("DELETE FROM playback WHERE book_id=?", (book_id,))
     con.commit()
     for f in ([src] if src else []) + merged_srcs:  # a collection also owns the files merged into it
         if (DATA / "books").resolve() in f.resolve().parents:  # only the app's own copy
@@ -726,7 +729,7 @@ async def media_import(file: UploadFile):
     if len(blob) > media.MAX_BUNDLE:
         raise HTTPException(413, "导入包太大（上限 60 MB）")
     try:
-        report = media.import_bundle(con, blob)
+        report = await run_in_threadpool(media.import_bundle, con, blob)  # seconds of parsing: keep the server responsive
     except ValueError as e:
         raise HTTPException(400, str(e))
     return {k: (len(v) if k in ("imported", "transcript_added", "updated", "skipped") else v) for k, v in report.items()}

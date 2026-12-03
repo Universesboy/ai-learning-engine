@@ -299,3 +299,34 @@ def test_sample_video_end_to_end(tmp_path, monkeypatch):
     assert hit["book_id"] == bid and hit["source_type"] == "video"
     concept = c.get(f"/api/concepts/{demand['id']}").json()
     assert concept["source_type"] == "video" and concept["cites"]
+
+
+def test_two_character_search_and_catalogue_refresh(tmp_path, monkeypatch, short_pages):
+    api, c, bid = _episode_app(tmp_path, monkeypatch, sub=vtt())
+    hits = c.get("/api/media/search", params={"q": "需求", "type": "podcast"}).json()   # 2 characters: below the trigram size
+    assert hits and hits[0]["book_id"] == bid and "需求" in hits[0]["snippet"]
+    assert c.get("/api/media/search", params={"q": "数据 刘国中", "type": "podcast"}).json()   # traditional 數據 found as 数据
+    assert c.get("/api/media/search", params={"q": "需_", "type": "podcast"}).json() == []   # _ is literal, not a wildcard
+    # a corrected title in the catalogue reaches an episode that is already imported; the transcript stays
+    pages = api.con.execute("SELECT count(*) FROM pages WHERE book_id=?", (bid,)).fetchone()[0]
+    r = media.import_episode(api.con, entry(title="改过的标题", media_path=None), media.parse_vtt(vtt()))
+    assert r["status"] == "updated" and api.con.execute("SELECT title FROM books WHERE id=?", (bid,)).fetchone()[0] == "改过的标题"
+    assert api.con.execute("SELECT count(*) FROM pages WHERE book_id=?", (bid,)).fetchone()[0] == pages
+    assert media.import_episode(api.con, entry(title="改过的标题", media_path=None), None)["status"] == "skipped"
+
+
+def test_concept_count_and_delete_clean_up(tmp_path, monkeypatch, short_pages):
+    api, c, bid = _episode_app(tmp_path, monkeypatch, sub=vtt())
+    j = wait_job(c, c.post(f"/api/media/{bid}/learn").json()["id"], until=("done", "partial", "failed"))
+    assert j["status"] == "done"
+    n = c.get("/api/media?type=podcast").json()["episodes"][0]["concepts"]
+    cid = c.get(f"/api/media/{bid}").json()["concepts"][0]["id"]
+    for q in c.post(f"/api/concepts/{cid}/questions?dims=understand,recall").json() * 2:
+        c.post(f"/api/questions/{q['id']}/answer", json={"response": "A", "confidence": 2})
+    ep = c.get("/api/media?type=podcast").json()["episodes"][0]
+    assert ep["concepts"] == n and ep["concepts_started"] == 1   # attempts do not inflate the count
+    assert c.get("/api/overview").json()["learning"][0]["id"] == bid   # 正在学习 includes episodes
+    c.post(f"/api/media/{bid}/progress", json={"position": 30})
+    assert c.delete(f"/api/books/{bid}?force=true").status_code == 200
+    for t in ("media_cues", "playback"):
+        assert api.con.execute(f"SELECT count(*) FROM {t} WHERE book_id=?", (bid,)).fetchone()[0] == 0

@@ -116,11 +116,12 @@ def _job_brief(con, job: dict) -> dict:
             "chapters_done": k["done"] if k else 0, "chapters_total": k["total"] if k else 0}
 
 
-def library(con: sqlite3.Connection, now: datetime | None = None) -> list[dict]:
+def library(con: sqlite3.Connection, now: datetime | None = None, episodes: bool = False) -> list[dict]:
     now = now or datetime.now(timezone.utc)
     due_cut = _end_of_today(now).isoformat()
-    # podcasts and videos have their own sections; the library is the bookshelf
-    books = rows(con.execute("SELECT * FROM books WHERE coalesce(source_type,'book')='book' ORDER BY id DESC"))
+    # podcasts and videos have their own sections; the library is the bookshelf (episodes=True: everything)
+    books = rows(con.execute("SELECT * FROM books" + ("" if episodes else " WHERE coalesce(source_type,'book')='book'") +
+                             " ORDER BY id DESC"))
     concepts = _concepts(con, None, now)
     chapters = rows(con.execute("SELECT id, book_id, map_built_at, map_status FROM chapters"))
     jobs = {r["book_id"]: r for r in rows(con.execute(
@@ -160,7 +161,8 @@ def _mastery_trend(con, days: int = 30) -> list[dict]:
 def overview(con: sqlite3.Connection, now: datetime | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
     due_cut = _end_of_today(now).isoformat()
-    lib = library(con, now)
+    everything = library(con, now, episodes=True)   # "正在学习" and repairs include podcast/video episodes
+    lib = [b for b in everything if (b.get("source_type") or "book") == "book"]
     concepts = _concepts(con, None, now)
     titles = {r["id"]: r["title"] for r in con.execute("SELECT id, title FROM books")}  # episodes too
     total = len(concepts)
@@ -173,7 +175,7 @@ def overview(con: sqlite3.Connection, now: datetime | None = None) -> dict:
         "ORDER BY a.id DESC LIMIT 12"))
     for r in recent:
         r["book"] = titles.get(r["book_id"])
-    learning = sorted((b for b in lib if b["started"]), key=lambda b: b["last_studied"] or "", reverse=True)
+    learning = sorted((b for b in everything if b["started"]), key=lambda b: b["last_studied"] or "", reverse=True)
     status_counts = defaultdict(int)
     for c in concepts:
         status_counts[c["status"]] += 1
@@ -181,7 +183,7 @@ def overview(con: sqlite3.Connection, now: datetime | None = None) -> dict:
     week_ago = trend[-8]["mastered"] if len(trend) >= 8 else (trend[0]["mastered"] if trend else 0)
     return {
         "kpis": {
-            "due_today": len(due), "books": len(lib), "books_learning": len(learning),
+            "due_today": len(due), "books": len(lib), "books_learning": sum((b.get("source_type") or "book") == "book" for b in learning),
             "concepts": total, "mastered": mastered, "mastery_rate": round(mastered / total, 4) if total else 0.0,
             "with_evidence": sum(c["status"] != "not_started" for c in concepts),
             "attempts": con.execute("SELECT count(*) FROM attempts").fetchone()[0],
@@ -193,7 +195,7 @@ def overview(con: sqlite3.Connection, now: datetime | None = None) -> dict:
         "weak": [{**{k: c[k] for k in ("id", "name", "book_id", "status", "mastery", "can_apply")},
                   "book": titles.get(c["book_id"])} for c in weak],
         "recent": recent, "learning": learning[:4], "books": lib[:4], "trend": trend, "usage": _usage(con),
-        "needs_repair": sum(b["needs_repair"] for b in lib),
+        "needs_repair": sum(b["needs_repair"] for b in lib),   # the repair banner works on the bookshelf
     }
 
 

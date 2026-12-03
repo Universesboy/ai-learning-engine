@@ -42,10 +42,13 @@ export const MediaPlayer = forwardRef<PlayerHandle, Props>(function MediaPlayer(
   const resumeAfterReload = useRef<{ t: number; play: boolean } | null>(null)
   const retries = useRef(0)
 
+  const knownDuration = useRef<number | null>(durationHint)
   const save = useCallback((beacon = false, completed = false) => {
+    // after leaving the page React has already detached the element: fall back to what was last seen
     const a = el.current
-    if (!a) return
-    const body = { position: a.currentTime || lastPos.current, duration: isFinite(a.duration) ? a.duration : null, completed }
+    const position = a?.currentTime || lastPos.current
+    const duration = a && isFinite(a.duration) ? a.duration : knownDuration.current
+    const body = { position, duration, completed }
     lastSaved.current = Date.now()
     const url = `/api/media/${episodeId}/progress`
     if (beacon && navigator.sendBeacon) {
@@ -148,7 +151,7 @@ export const MediaPlayer = forwardRef<PlayerHandle, Props>(function MediaPlayer(
     onPause: () => { setPlaying(false); save(); syncPositionState() },
     onEnded: () => { setPlaying(false); save(false, true) },
     onTimeUpdate, onError, onRateChange: syncPositionState, onSeeked: syncPositionState,
-    onDurationChange: () => { const d = el.current?.duration; if (d && isFinite(d)) setDuration(d) },
+    onDurationChange: () => { const d = el.current?.duration; if (d && isFinite(d)) { setDuration(d); knownDuration.current = d } },
   }
   return (
     <div className={`player ${kind}`}>

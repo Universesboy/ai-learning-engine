@@ -135,7 +135,7 @@ export default function Episode({ type }: { type: SourceType }) {
   const [params] = useSearchParams()
   const { data: d, error, reload } = useApi<EpisodeDetail>(`/media/${id}`)
   const player = useRef<PlayerHandle>(null)
-  const [now, setNow] = useState(0)
+  const [current, setCurrent] = useState(-1)   // index of the cue playing; changes a few times a minute, not 4x a second
   const [follow, setFollow] = useState(0)   // bumped by a jump: the transcript scrolls to the new line once
   const [simplified, setSimplified] = useState(() => { try { return localStorage.getItem('cue-script') !== 'orig' } catch { return true } })
   useEffect(() => { try { localStorage.setItem('cue-script', simplified ? 'simp' : 'orig') } catch { /* private mode */ } }, [simplified])
@@ -144,7 +144,9 @@ export default function Episode({ type }: { type: SourceType }) {
     if (!d) return null
     if (tParam != null && !isNaN(Number(tParam))) return Number(tParam)
     const pb = d.playback
-    if (pb && !pb.completed_at && pb.position_sec > 5) return pb.position_sec
+    // resume unless the saved place is the very end (a finished episode replayed and paused mid-way resumes too)
+    const end = pb?.duration_sec ?? d.episode.duration_sec ?? Infinity
+    if (pb && pb.position_sec > 5 && pb.position_sec < end - 15) return pb.position_sec
     return null
   }, [d?.episode.id, tParam]) // eslint-disable-line react-hooks/exhaustive-deps
   // a citation link while already on this page (?t= changes) seeks without reloading
@@ -153,7 +155,6 @@ export default function Episode({ type }: { type: SourceType }) {
   if (error) return <ErrorBox message={error} retry={reload} />
   if (!d) return <Skeleton h={420} />
   const ep = d.episode
-  const current = cueAt(d.cues, now)
   const jump = (t: number) => {
     player.current?.seek(t, true)
     setFollow(f => f + 1)
@@ -175,7 +176,7 @@ export default function Episode({ type }: { type: SourceType }) {
       <div className="player-sticky">
         {ep.media_url
           ? <MediaPlayer ref={player} episodeId={ep.id} src={ep.media_url} kind={type === 'video' ? 'video' : 'audio'} title={ep.title}
-              artist={ep.series || SOURCE_LABEL[type]} startAt={startAt} durationHint={ep.duration_sec} onTime={setNow} />
+              artist={ep.series || SOURCE_LABEL[type]} startAt={startAt} durationHint={ep.duration_sec} onTime={t => setCurrent(cueAt(d.cues, t))} />
           : <div className="empty">这一集没有登记媒体文件。</div>}
       </div>
       <div className="ep-grid">

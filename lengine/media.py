@@ -224,18 +224,20 @@ def import_episode(con: sqlite3.Connection, entry: dict, cues: list[Cue] | None)
             "published_at": entry.get("published_at"), "duration_sec": duration, "media_key": key,
             "media_mime": entry.get("media_mime") or MIME.get(Path(key or "").suffix.lower()),
             "media_note": "；".join(warnings) or None}
-    if old and old["transcript_status"] == "ready":
-        # metadata may be refreshed; the transcript, and so every concept's citations, stays as it is
-        if entry.get("media_path") and entry["media_path"] != old["media_path"]:
-            con.execute("UPDATE books SET media_path=? WHERE id=?", (entry["media_path"], old["id"]))
+    if old and (old["transcript_status"] == "ready" or (old["transcript_status"] == "pending" and not usable)):
+        # the transcript (and so every concept's citations) stays as it is; catalogue fields are refreshed
+        fresh = {k: v for k, v in meta.items() if k != "media_note"}
+        if entry.get("media_path"):
+            fresh["media_path"] = entry["media_path"]
+        if old["transcript_status"] == "pending":
+            fresh["media_note"] = meta["media_note"]
+        changed = {k: v for k, v in fresh.items() if old.get(k) != v}
+        if changed:
+            con.execute(f"UPDATE books SET {', '.join(f'{k}=?' for k in changed)}, updated_at=datetime('now') WHERE id=?",
+                        (*changed.values(), old["id"]))
             con.commit()
-            return {"status": "updated", "book_id": old["id"], "warnings": []}
-        return {"status": "skipped", "book_id": old["id"], "warnings": []}
-    if old and old["transcript_status"] == "pending" and not usable:
-        if entry.get("media_path") and entry["media_path"] != old["media_path"]:
-            con.execute("UPDATE books SET media_path=? WHERE id=?", (entry["media_path"], old["id"]))
-            con.commit()
-        return {"status": "skipped", "book_id": old["id"], "warnings": warnings}
+        return {"status": "updated" if changed else "skipped", "book_id": old["id"],
+                "warnings": warnings if old["transcript_status"] == "pending" else []}
     if old:  # pending -> gets its transcript now, or an import that stopped half-way
         book_id = old["id"]
         _clear_transcript(con, book_id)
@@ -310,7 +312,7 @@ def episodes(con, source_type: str) -> list[dict]:
         "LEFT JOIN playback p ON p.book_id=b.id WHERE b.source_type=? ORDER BY b.published_at DESC, b.id DESC",
         (source_type,)))
     concepts = {r["book_id"]: r for r in con.execute(
-        "SELECT c.book_id, count(*) n, count(DISTINCT a.concept_id) started FROM concepts c "
+        "SELECT c.book_id, count(DISTINCT c.id) n, count(DISTINCT a.concept_id) started FROM concepts c "
         "JOIN books b ON b.id=c.book_id AND b.source_type=? LEFT JOIN attempts a ON a.concept_id=c.id GROUP BY c.book_id",
         (source_type,))}
     mapped = {r["book_id"]: (r["done"], r["total"]) for r in con.execute(
@@ -349,20 +351,32 @@ def save_progress(con, book_id: int, position: float, duration: float | None = N
 
 
 def search(con, query: str, source_type: str | None = None, k: int = 30) -> list[dict]:
-    """Full-text search over transcripts (the books' FTS5 index); each hit carries the second it starts at."""
+    """Search over transcripts; each hit carries the second it starts at. Uses the books' FTS5 trigram index
+    when every word has 3+ characters; shorter words (most Chinese names and terms have two) fall back to
+    LIKE over the transcript chunks, which is quick at this size (a few MB of text)."""
     from .ingest import fts_query
-    fts = fts_query(to_simplified(query), limit=24, op="AND")
-    if not fts:
+    q = to_simplified(query).strip()
+    terms = list(dict.fromkeys(t for t in re.findall(r"\w+", q.lower()) if t))[:6]
+    if not terms:
         return []
-    sql = ("SELECT c.book_id, c.page, c.t_start, c.text, b.title, b.source_type, b.published_at, bm25(chunks_fts) score "
-           "FROM chunks_fts JOIN chunks c ON c.id=chunks_fts.rowid JOIN books b ON b.id=c.book_id "
-           "WHERE chunks_fts MATCH ? AND c.t_start IS NOT NULL" + (" AND b.source_type=?" if source_type else "") +
-           " ORDER BY score LIMIT ?")
-    hits = rows(con.execute(sql, (fts, source_type, k) if source_type else (fts, k)))
-    terms = [t for t in re.findall(r"\w+", to_simplified(query)) if t]
+    where = "c.t_start IS NOT NULL" + (" AND b.source_type=?" if source_type else "")
+    scope = [source_type] if source_type else []
+    if all(len(t) >= 3 for t in terms):
+        sql = ("SELECT c.book_id, c.page, c.t_start, c.text, b.title, b.source_type, b.published_at FROM chunks_fts "
+               "JOIN chunks c ON c.id=chunks_fts.rowid JOIN books b ON b.id=c.book_id "
+               f"WHERE chunks_fts MATCH ? AND {where} ORDER BY bm25(chunks_fts) LIMIT ?")
+        args = [fts_query(q, limit=24, op="AND"), *scope, k]
+    else:
+        like = " AND ".join("lower(c.text) LIKE ? ESCAPE '\\'" for _ in terms)
+        sql = ("SELECT c.book_id, c.page, c.t_start, c.text, b.title, b.source_type, b.published_at FROM chunks c "
+               f"JOIN books b ON b.id=c.book_id WHERE {like} AND {where} "
+               "ORDER BY b.published_at DESC, c.book_id DESC, c.page LIMIT ?")
+        esc = lambda t: t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")  # noqa: E731
+        args = [*(f"%{esc(t)}%" for t in terms), *scope, k]
+    hits = rows(con.execute(sql, args))
     for h in hits:
         text = h.pop("text")
-        pos = min([i for i in (text.find(t) for t in terms) if i >= 0] or [0])
+        pos = min([i for i in (text.lower().find(t) for t in terms) if i >= 0] or [0])
         h["snippet"] = ("…" if pos > 40 else "") + text[max(0, pos - 40): pos + 80] + "…"
     return hits
 
