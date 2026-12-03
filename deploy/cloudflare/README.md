@@ -7,6 +7,8 @@ phone ──► Cloudflare Access (email code, 1-month session) ──► Worker
                                                               └─► one container: FastAPI app (Dockerfile)
                                                                     ├─ engine.db ⇄ R2 via Litestream (every 5 s)
                                                                     └─ books/, covers/, artifacts/, growth/ ⇄ R2 via rclone
+                                                              └─► /media/* (podcast/video files): read from R2 media/ by the
+                                                                  Worker itself, with Range; the container is not involved
 ```
 
 - The container's disk is wiped whenever it sleeps. On start it restores `engine.db` and the book files from R2,
@@ -23,7 +25,9 @@ phone ──► Cloudflare Access (email code, 1-month session) ──► Worker
   200 GB-hours of disk each month.
 - `standard-1` (4 GiB, measured peak 2.1 GB): about $0.04 per hour awake beyond the included amount, so roughly
   $1/month at one hour a day. Nothing while asleep.
-- R2: the database is a few MB and the books are tens of MB, well inside the 10 GB free tier.
+- R2: the database is a few MB and the books are tens of MB, well inside the 10 GB free tier. The podcast audio
+  adds about 7 GB (122 episodes), which still fits; beyond 10 GB storage is $0.015 per GB-month. Reads are
+  Class B operations (10 million a month free; one seek is one read) and R2 has no egress fees.
 - Claude API usage is unchanged.
 
 ## First deployment (on the PC, in this folder)
@@ -59,6 +63,29 @@ After moving, use the cloud copy only. The PC copy no longer receives changes; k
 ## Later deployments
 
 `npx wrangler deploy` after pulling the new code. The data stays in R2.
+
+## Podcasts and videos
+
+The audio is never public: there is no public bucket URL, and `/media/*` is answered by the Worker only after the
+Access check. The container never downloads audio, so a sleeping container does not have to wake for playback.
+
+1. Upload the audio to R2 (once; re-running skips files already there). On the PC, from the repository root:
+   ```
+   python scripts/import_podcasts.py --root "C:\Users\Colin\Desktop\鲁学\patreon_media" --upload-list media-upload.tsv
+   docker build -t learning-engine .
+   docker run --rm --env-file deploy\cloudflare\seed.env -v "C:\Users\Colin\Desktop\鲁学\patreon_media:/media-src:ro" -v "%cd%\media-upload.tsv:/upload.tsv:ro" learning-engine upload-media
+   ```
+   The source folder is mounted read-only. The audio goes to `media/luxue/<post_id>.m4a`.
+2. `npx wrangler deploy` (adds the R2 binding `MEDIA` and the `/media/*` handler; it also runs the database
+   migration the first time the new app starts, see below).
+3. Build the episode list and upload it on the 播客 page (右上角「导入」):
+   ```
+   python scripts/import_podcasts.py --root "C:\Users\Colin\Desktop\鲁学\patreon_media" --bundle luxue-podcasts.zip
+   ```
+   Re-uploading the same bundle skips every episode; a newer bundle adds new episodes and subtitles.
+
+The first start of the new version migrates the database (adds columns and tables only). Its automatic backup
+is written to the container's disk, which is wiped on sleep, so take a copy first with the restore command below.
 
 ## Rolling back to the PC
 

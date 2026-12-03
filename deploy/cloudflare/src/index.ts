@@ -4,11 +4,14 @@
  * - Cloudflare Access (Zero Trust) signs people in before a request reaches this Worker. The Worker checks the
  *   Access token as well, so a mistake in the Access settings cannot open the app (or the Claude key) to the web.
  * - Every request goes to one container running the FastAPI app (Dockerfile at the repo root).
+ * - /media/<key> (podcast and video files) is answered here from the R2 bucket under media/, with HTTP Range, so
+ *   seeking works and the container neither wakes nor downloads gigabytes of audio. Only signed-in requests get here.
  * - After `sleepAfter` without requests the container sleeps, which costs nothing, unless the app reports that a
  *   book is still being processed: sleeping wipes the container's disk and would interrupt that work.
  */
 import { Container, getContainer } from "@cloudflare/containers";
 import { createRemoteJWKSet, jwtVerify } from "jose";
+import { serveMedia } from "./media";
 
 export class Engine extends Container<Env> {
   defaultPort = 8000;
@@ -59,6 +62,12 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (!(await signedIn(request, env))) {
       return new Response("Sign in through Cloudflare Access first.", { status: 403 });
+    }
+    const path = new URL(request.url).pathname;
+    if (path.startsWith("/media/")) {
+      let key: string;
+      try { key = decodeURIComponent(path.slice(7)); } catch { return new Response("Not found", { status: 404 }); }
+      return serveMedia(request, env, key);
     }
     return getContainer(env.ENGINE).fetch(request);
   },

@@ -2,6 +2,8 @@
 # serve: restore data from R2, run the app, keep copying changes back, flush everything on SIGTERM.
 # seed:  one-off upload of an existing data folder (mounted at /seed) to R2, used once when moving in.
 # restore: download the cloud data into the folder mounted at /data (rolling back to the PC).
+# upload-media: copy podcast/video files (folder mounted read-only at /media-src) to R2 under media/, following
+#   the list mounted at /upload.tsv (<path inside the folder>\t<R2 key>, from scripts/import_podcasts.py).
 # Without R2_BUCKET the app simply runs on the local disk (handy for trying the image).
 set -eu
 DATA="${ENGINE_DATA:-/data}"
@@ -28,6 +30,24 @@ if [ "${1:-serve}" = "restore" ]; then
   rclone copy "$REMOTE" "$DATA" $FILES --log-level ERROR
   echo "restored into the mounted folder"
   exit 0
+fi
+
+if [ "${1:-serve}" = "upload-media" ]; then
+  [ -n "${REMOTE:-}" ] || { echo "upload-media needs R2_BUCKET and the R2 keys"; exit 1; }
+  [ -f /upload.tsv ] || { echo "mount the list from import_podcasts.py --upload-list at /upload.tsv"; exit 1; }
+  n=0; failed=0
+  # rclone compares size and time, so running it again skips what is already up and resumes the rest.
+  while IFS="$(printf '\t')" read -r rel key; do
+    [ -n "$rel" ] || continue
+    case "$key" in media/*) ;; *) echo "skipping $rel: key must start with media/"; failed=$((failed+1)); continue ;; esac
+    n=$((n+1)); echo "[$n] $key"
+    rclone copyto "/media-src/$rel" "r2:${R2_BUCKET}/$key" --s3-upload-concurrency 4 --log-level ERROR \
+      || { echo "  failed: $rel"; failed=$((failed+1)); }
+  done < /upload.tsv
+  echo "media upload: $n files listed, $failed failed"
+  rclone size "r2:${R2_BUCKET}/media" 2>/dev/null || true
+  [ "$failed" -eq 0 ]
+  exit $?
 fi
 
 if [ "${1:-serve}" = "seed" ]; then

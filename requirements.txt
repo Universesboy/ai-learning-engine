@@ -1,5 +1,6 @@
 fastapi>=0.110
 uvicorn>=0.29
+starlette>=0.49.2  # FileResponse Range (seeking in podcasts); 0.49.1 and older mis-parse some Range headers
 python-multipart>=0.0.9
 pydantic>=2
 pypdf>=4
@@ -13,6 +14,8 @@ fsrs>=6.3
 anthropic>=2.14
 openai>=1.30  # optional: OpenAI-compatible providers
 json-repair>=0.57
+webvtt-py>=0.5  # podcast/video subtitles (MIT)
+opencc-python-reimplemented>=0.1.7  # traditional -> simplified for search and study (Apache-2.0)
 pytest>=8
 httpx>=0.27
 # optional, for the animation button: pip install manim  (needs TeX + pango/cairo installed first)

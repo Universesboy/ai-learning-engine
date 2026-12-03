@@ -12,10 +12,14 @@ const GraphPage = lazy(() => import('./pages/Graph'))
 const CrossBook = lazy(() => import('./pages/CrossBook'))
 const Insights = lazy(() => import('./pages/Insights'))
 const Growth = lazy(() => import('./pages/Growth'))
+const MediaList = lazy(() => import('./pages/MediaList'))
+const Episode = lazy(() => import('./pages/Episode'))
 
 const NAV = [
   { to: '/', label: '总览', icon: Icon.overview, end: true },
   { to: '/library', label: '知识库', icon: Icon.library },
+  { to: '/podcasts', label: '播客', icon: Icon.podcast },
+  { to: '/videos', label: '视频', icon: Icon.video, optional: true },
   { to: '/review', label: '复习', icon: Icon.review },
   { to: '/graph', label: '知识图谱', icon: Icon.graph },
   { to: '/cross-book', label: '跨书学习', icon: Icon.cross, optional: true },
@@ -51,6 +55,10 @@ export default function App() {
             <Route path="/" element={<Overview />} />
             <Route path="/library" element={<Library />} />
             <Route path="/library/:id" element={<BookDetail />} />
+            <Route path="/podcasts" element={<MediaList type="podcast" />} />
+            <Route path="/podcasts/:id" element={<Episode type="podcast" />} />
+            <Route path="/videos" element={<MediaList type="video" />} />
+            <Route path="/videos/:id" element={<Episode type="video" />} />
             <Route path="/concept/:id" element={<ConceptPage />} />
             <Route path="/review" element={<Review />} />
             <Route path="/graph" element={<GraphPage />} />

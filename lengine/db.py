@@ -229,8 +229,39 @@ def _m6_shelf(con) -> None:
     """)
 
 
+def _m7_media_sources(con) -> None:
+    """Podcasts and videos: a learning source is a book row with a source_type. An episode's transcript is
+    stored like a book (pages = about a minute of speech, chapters = about 20 minutes), so knowledge maps,
+    questions and FSRS review work unchanged; pages and chunks also carry the seconds they start and end at,
+    so a citation can jump back into the audio. Subtitle cues are kept as they are (traditional characters
+    included) for the synced transcript, and the playback position lives here so it follows to every device.
+    Existing books get source_type 'book' and are otherwise untouched."""
+    for col, decl in [("source_type", "TEXT DEFAULT 'book'"), ("external_id", "TEXT"), ("external_url", "TEXT"),
+                      ("series", "TEXT"), ("tier", "TEXT"), ("published_at", "TEXT"), ("duration_sec", "REAL"),
+                      ("media_key", "TEXT"), ("media_path", "TEXT"), ("media_mime", "TEXT"),
+                      ("transcript_status", "TEXT"), ("media_note", "TEXT")]:
+        _add_column(con, "books", col, decl)
+    for table in ("pages", "chunks"):
+        _add_column(con, table, "t_start", "REAL")
+        _add_column(con, table, "t_end", "REAL")
+    con.execute("UPDATE books SET source_type='book' WHERE source_type IS NULL")
+    _script(con, """
+    CREATE TABLE IF NOT EXISTS media_cues (
+      book_id INTEGER NOT NULL, ord INTEGER NOT NULL, t_start REAL NOT NULL, t_end REAL NOT NULL,
+      text TEXT NOT NULL, text_s TEXT NOT NULL, PRIMARY KEY (book_id, ord)
+    );
+    CREATE TABLE IF NOT EXISTS playback (
+      book_id INTEGER PRIMARY KEY, position_sec REAL NOT NULL DEFAULT 0, duration_sec REAL,
+      completed_at TEXT, updated_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_books_external ON books(source_type, external_id) WHERE external_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_books_source_type ON books(source_type);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_books_media_key ON books(media_key) WHERE media_key IS NOT NULL
+    """)
+
+
 MIGRATIONS = [_m1_book_metadata_and_chapter_scoped_keys, _m2_processing_pipeline, _m3_knowledge_links,
-              _m4_mastery_dimensions, _m5_tutor_and_profile, _m6_shelf]
+              _m4_mastery_dimensions, _m5_tutor_and_profile, _m6_shelf, _m7_media_sources]
 SCHEMA_VERSION = len(MIGRATIONS)
 
 

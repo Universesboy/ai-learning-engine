@@ -119,7 +119,8 @@ def _job_brief(con, job: dict) -> dict:
 def library(con: sqlite3.Connection, now: datetime | None = None) -> list[dict]:
     now = now or datetime.now(timezone.utc)
     due_cut = _end_of_today(now).isoformat()
-    books = rows(con.execute("SELECT * FROM books ORDER BY id DESC"))
+    # podcasts and videos have their own sections; the library is the bookshelf
+    books = rows(con.execute("SELECT * FROM books WHERE coalesce(source_type,'book')='book' ORDER BY id DESC"))
     concepts = _concepts(con, None, now)
     chapters = rows(con.execute("SELECT id, book_id, map_built_at, map_status FROM chapters"))
     jobs = {r["book_id"]: r for r in rows(con.execute(
@@ -161,7 +162,7 @@ def overview(con: sqlite3.Connection, now: datetime | None = None) -> dict:
     due_cut = _end_of_today(now).isoformat()
     lib = library(con, now)
     concepts = _concepts(con, None, now)
-    titles = {b["id"]: b["title"] for b in lib}
+    titles = {r["id"]: r["title"] for r in con.execute("SELECT id, title FROM books")}  # episodes too
     total = len(concepts)
     mastered = sum(c["status"] == "mastered" for c in concepts)
     weak = sorted((c for c in concepts if c["status"] in STATUS_WEAK), key=lambda c: c["mastery"])[:8]
@@ -231,7 +232,9 @@ def field(con: sqlite3.Connection, now: datetime | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
     concepts = _concepts(con, None, now)
     chapters = {r["id"]: dict(r) for r in con.execute("SELECT id, book_id, ord, title FROM chapters")}
-    books = rows(con.execute("SELECT id, title FROM books ORDER BY id"))
+    # podcast/video episodes appear once they have concepts (122 empty episodes would only add blank headings)
+    books = rows(con.execute("SELECT id, title FROM books WHERE coalesce(source_type,'book')='book' "
+                             "OR id IN (SELECT DISTINCT book_id FROM concepts) ORDER BY id"))
     order = {b["id"]: i for i, b in enumerate(books)}
     concepts.sort(key=lambda c: (order.get(c["book_id"], 0), chapters.get(c["chapter_id"], {}).get("ord", 0), c["id"]))
     return {"books": books,
@@ -246,7 +249,8 @@ def graph(con: sqlite3.Connection, now: datetime | None = None) -> dict:
     evidence-backed relations and the chapter maps' own prerequisites. The page builds its views client-side."""
     now = now or datetime.now(timezone.utc)
     concepts = _concepts(con, None, now)
-    books = rows(con.execute("SELECT id, title, author FROM books ORDER BY id"))
+    books = rows(con.execute("SELECT id, title, author FROM books WHERE coalesce(source_type,'book')='book' "
+                             "OR id IN (SELECT DISTINCT book_id FROM concepts) ORDER BY id"))
     count = defaultdict(int)
     for c in concepts:
         count[c["chapter_id"]] += 1
