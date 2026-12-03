@@ -74,6 +74,7 @@ export default function MediaList({ type }: { type: SourceType }) {
   const [tier, setTier] = useState('全部')
   const [listen, setListen] = useState<Listen>('all')
   const [toast, setToast] = useState<string | null>(null)
+  const [importing, setImporting] = useState(false)
   const file = useRef<HTMLInputElement>(null)
   useEffect(() => { setSeries('全部'); setTier('全部'); setListen('all') }, [type])
 
@@ -86,13 +87,14 @@ export default function MediaList({ type }: { type: SourceType }) {
 
   const importBundle = async (f: File) => {
     const fd = new FormData(); fd.append('file', f)
+    setImporting(true)
     try {
       const r = await fetch('/api/media/import', { method: 'POST', body: fd })
       const j = await r.json()
       if (!r.ok) throw new Error(j.detail || `导入失败（${r.status}）`)
-      setToast(`导入完成：新增 ${j.imported} 集，补上字幕 ${j.transcript_added} 集，跳过 ${j.skipped} 集${j.failed.length ? `，失败 ${j.failed.length} 集` : ''}`)
+      setToast(`导入完成：新增 ${j.imported} 集，补上字幕 ${j.transcript_added} 集，更新信息 ${j.updated} 集，跳过 ${j.skipped} 集${j.failed.length ? `，失败 ${j.failed.length} 集` : ''}`)
       reload()
-    } catch (e: any) { setToast(e.message) }
+    } catch (e: any) { setToast(e.message) } finally { setImporting(false) }
   }
 
   if (error) return <ErrorBox message={error} retry={reload} />
@@ -109,7 +111,7 @@ export default function MediaList({ type }: { type: SourceType }) {
         </div>
         <div className="row">
           <input ref={file} type="file" accept=".zip" hidden onChange={e => { const f = e.target.files?.[0]; if (f) importBundle(f); e.target.value = '' }} />
-          <button className="btn small" onClick={() => file.current?.click()} title="scripts/import_podcasts.py --bundle 生成的导入包">导入</button>
+          <button className="btn small" disabled={importing} onClick={() => file.current?.click()} title="scripts/import_podcasts.py --bundle 生成的导入包">{importing ? '导入中……' : '导入'}</button>
         </div>
       </div>
       {!data ? <Skeleton h={300} /> : (

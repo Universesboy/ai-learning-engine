@@ -41,6 +41,7 @@ export const MediaPlayer = forwardRef<PlayerHandle, Props>(function MediaPlayer(
   const lastPos = useRef(startAt ?? 0)
   const resumeAfterReload = useRef<{ t: number; play: boolean } | null>(null)
   const retries = useRef(0)
+  const touched = useRef(false)   // played or moved since this page opened; otherwise leaving saves nothing
 
   const knownDuration = useRef<number | null>(durationHint)
   const save = useCallback((beacon = false, completed = false) => {
@@ -62,7 +63,7 @@ export const MediaPlayer = forwardRef<PlayerHandle, Props>(function MediaPlayer(
     const a = el.current
     if (!a) return
     a.currentTime = Math.max(0, Math.min(t, isFinite(a.duration) ? a.duration - 0.5 : t))
-    setTime(a.currentTime); lastPos.current = a.currentTime
+    setTime(a.currentTime); lastPos.current = a.currentTime; touched.current = true
     if (play) a.play().catch(() => {})
   }, [])
   useImperativeHandle(ref, () => ({ seek }), [seek])
@@ -110,17 +111,18 @@ export const MediaPlayer = forwardRef<PlayerHandle, Props>(function MediaPlayer(
 
   // save when leaving or hiding the page (switching apps, locking the phone)
   useEffect(() => {
-    const hide = () => { if (document.visibilityState === 'hidden') save(true) }
-    const leave = () => save(true)
+    const hide = () => { if (document.visibilityState === 'hidden' && touched.current) save(true) }
+    const leave = () => { if (touched.current) save(true) }
     document.addEventListener('visibilitychange', hide)
     window.addEventListener('pagehide', leave)
-    return () => { document.removeEventListener('visibilitychange', hide); window.removeEventListener('pagehide', leave); save(true) }
+    return () => { document.removeEventListener('visibilitychange', hide); window.removeEventListener('pagehide', leave); leave() }
   }, [save])
 
   const onTimeUpdate = () => {
     const a = el.current!
     if (scrub == null) setTime(a.currentTime)
     lastPos.current = a.currentTime
+    if (!a.paused) touched.current = true
     onTime?.(a.currentTime)
     if (!a.paused && Date.now() - lastSaved.current > SAVE_EVERY_MS) { save(); syncPositionState() }
   }

@@ -94,7 +94,7 @@ def _book_summary(b: dict, concepts: list[dict], chapters: list[dict], due_cut: 
     chapters = planned
     return {
         **{k: b.get(k) for k in ("id", "title", "author", "category", "domain", "created_at", "page_count", "status",
-                                 "kind", "collection_prefix")},
+                                 "kind", "collection_prefix", "source_type")},
         "category_suggestion": _suggestion(b),
         "chapters": len(chapters), "chapters_mapped": mapped, "concepts": total, "mastered": mastered,
         "started": started, "weak": sum(c["status"] in STATUS_WEAK for c in concepts),

@@ -313,6 +313,9 @@ def test_two_character_search_and_catalogue_refresh(tmp_path, monkeypatch, short
     assert r["status"] == "updated" and api.con.execute("SELECT title FROM books WHERE id=?", (bid,)).fetchone()[0] == "改过的标题"
     assert api.con.execute("SELECT count(*) FROM pages WHERE book_id=?", (bid,)).fetchone()[0] == pages
     assert media.import_episode(api.con, entry(title="改过的标题", media_path=None), None)["status"] == "skipped"
+    # a field missing from the catalogue does not erase what is stored
+    assert media.import_episode(api.con, entry(title="改过的标题", duration=None), None)["status"] == "skipped"
+    assert api.con.execute("SELECT duration_sec FROM books WHERE id=?", (bid,)).fetchone()[0] == 495
 
 
 def test_concept_count_and_delete_clean_up(tmp_path, monkeypatch, short_pages):
@@ -325,7 +328,9 @@ def test_concept_count_and_delete_clean_up(tmp_path, monkeypatch, short_pages):
         c.post(f"/api/questions/{q['id']}/answer", json={"response": "A", "confidence": 2})
     ep = c.get("/api/media?type=podcast").json()["episodes"][0]
     assert ep["concepts"] == n and ep["concepts_started"] == 1   # attempts do not inflate the count
-    assert c.get("/api/overview").json()["learning"][0]["id"] == bid   # 正在学习 includes episodes
+    ov = c.get("/api/overview").json()
+    assert ov["learning"][0]["id"] == bid and ov["learning"][0]["source_type"] == "podcast"   # 正在学习 includes episodes
+    assert ov["kpis"]["books"] == 0 and ov["kpis"]["books_learning"] == 0 and ov["books"] == []   # but they are not books
     c.post(f"/api/media/{bid}/progress", json={"position": 30})
     assert c.delete(f"/api/books/{bid}?force=true").status_code == 200
     for t in ("media_cues", "playback"):

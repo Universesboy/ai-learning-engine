@@ -175,7 +175,7 @@ export default function Episode({ type }: { type: SourceType }) {
       {ep.media_note && <p className="faint warn-note">{ep.media_note}</p>}
       <div className="player-sticky">
         {ep.media_url
-          ? <MediaPlayer ref={player} episodeId={ep.id} src={ep.media_url} kind={type === 'video' ? 'video' : 'audio'} title={ep.title}
+          ? <MediaPlayer key={ep.id} ref={player} episodeId={ep.id} src={ep.media_url} kind={type === 'video' ? 'video' : 'audio'} title={ep.title}
               artist={ep.series || SOURCE_LABEL[type]} startAt={startAt} durationHint={ep.duration_sec} onTime={t => setCurrent(cueAt(d.cues, t))} />
           : <div className="empty">这一集没有登记媒体文件。</div>}
       </div>

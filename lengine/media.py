@@ -226,7 +226,8 @@ def import_episode(con: sqlite3.Connection, entry: dict, cues: list[Cue] | None)
             "media_note": "；".join(warnings) or None}
     if old and (old["transcript_status"] == "ready" or (old["transcript_status"] == "pending" and not usable)):
         # the transcript (and so every concept's citations) stays as it is; catalogue fields are refreshed
-        fresh = {k: v for k, v in meta.items() if k != "media_note"}
+        # only fields the catalogue gives: a missing one never erases what is stored (e.g. a duration the player learned)
+        fresh = {k: v for k, v in meta.items() if k != "media_note" and v is not None}
         if entry.get("media_path"):
             fresh["media_path"] = entry["media_path"]
         if old["transcript_status"] == "pending":
