@@ -192,6 +192,15 @@ def _clear_transcript(con, book_id: int) -> None:
         con.execute(f"DELETE FROM {t} WHERE book_id=?", (book_id,))
 
 
+def _present(meta: dict, old: dict) -> dict:
+    """Catalogue fields to write over an existing episode: only those given (a missing field never erases a
+    stored one, such as a duration the player learned); a new media key always brings its own content type."""
+    out = {k: v for k, v in meta.items() if k != "media_note" and v is not None}
+    if "media_key" in out and out["media_key"] != old.get("media_key"):
+        out["media_mime"] = meta.get("media_mime")
+    return out
+
+
 def import_episode(con: sqlite3.Connection, entry: dict, cues: list[Cue] | None) -> dict:
     """Registers one episode and, when there are usable subtitles, its transcript.
 
@@ -219,15 +228,16 @@ def import_episode(con: sqlite3.Connection, entry: dict, cues: list[Cue] | None)
         if abs(last - duration) / duration > MISMATCH:
             warnings.append(f"字幕时间轴 {fmt_time(last)} 与音频时长 {fmt_time(duration)} 相差 "
                             f"{abs(last - duration) / duration:.0%}")
-    meta = {"title": (entry.get("title") or ext).strip(), "external_url": entry.get("external_url"),
-            "series": entry.get("series") or (series_for(entry.get("title") or "") if st == "podcast" else None), "tier": entry.get("tier"),
+    title = (entry.get("title") or "").strip()
+    meta = {"title": title or (None if old else ext), "external_url": entry.get("external_url"),
+            "series": entry.get("series") or (series_for(title) if st == "podcast" and title else None), "tier": entry.get("tier"),
             "published_at": entry.get("published_at"), "duration_sec": duration, "media_key": key,
             "media_mime": entry.get("media_mime") or MIME.get(Path(key or "").suffix.lower()),
             "media_note": "；".join(warnings) or None}
     if old and (old["transcript_status"] == "ready" or (old["transcript_status"] == "pending" and not usable)):
         # the transcript (and so every concept's citations) stays as it is; catalogue fields are refreshed
         # only fields the catalogue gives: a missing one never erases what is stored (e.g. a duration the player learned)
-        fresh = {k: v for k, v in meta.items() if k != "media_note" and v is not None}
+        fresh = _present(meta, old)
         if entry.get("media_path"):
             fresh["media_path"] = entry["media_path"]
         if old["transcript_status"] == "pending":
@@ -242,9 +252,10 @@ def import_episode(con: sqlite3.Connection, entry: dict, cues: list[Cue] | None)
     if old:  # pending -> gets its transcript now, or an import that stopped half-way
         book_id = old["id"]
         _clear_transcript(con, book_id)
-        con.execute(f"UPDATE books SET {', '.join(f'{k}=?' for k in meta)}, media_path=coalesce(?, media_path), "
+        upd = {**_present(meta, old), "media_note": meta["media_note"]}   # the note describes this transcript
+        con.execute(f"UPDATE books SET {', '.join(f'{k}=?' for k in upd)}, media_path=coalesce(?, media_path), "
                     "transcript_status='importing', updated_at=datetime('now') WHERE id=?",
-                    (*meta.values(), entry.get("media_path"), book_id))
+                    (*upd.values(), entry.get("media_path"), book_id))
         status = "transcript_added" if old["transcript_status"] == "pending" else "imported"
     else:
         cols = ["source_type", "external_id", "kind", "domain", "status", "transcript_status", "media_path", *meta]

@@ -316,6 +316,16 @@ def test_two_character_search_and_catalogue_refresh(tmp_path, monkeypatch, short
     # a field missing from the catalogue does not erase what is stored
     assert media.import_episode(api.con, entry(title="改过的标题", duration=None), None)["status"] == "skipped"
     assert api.con.execute("SELECT duration_sec FROM books WHERE id=?", (bid,)).fetchone()[0] == 495
+    assert media.import_episode(api.con, {**entry(), "title": None, "duration_sec": None}, None)["status"] == "skipped"
+
+
+def test_pending_episode_keeps_learned_fields_when_subtitles_arrive(tmp_path, monkeypatch, short_pages):
+    api, c, bid = _episode_app(tmp_path, monkeypatch, sub=None, duration=None)
+    c.post(f"/api/media/{bid}/progress", json={"position": 30, "duration": 495})   # the player learns the length
+    r = media.import_episode(api.con, {**entry(duration=None), "media_key": None}, media.parse_vtt(vtt()))
+    assert r["status"] == "transcript_added"
+    row = api.con.execute("SELECT duration_sec, media_key, transcript_status FROM books WHERE id=?", (bid,)).fetchone()
+    assert tuple(row) == (495, "luxue/1001.m4a", "ready")
 
 
 def test_concept_count_and_delete_clean_up(tmp_path, monkeypatch, short_pages):
