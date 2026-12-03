@@ -31,7 +31,7 @@ PR 描述用 `.github/pull_request_template.md`，「审查记录」里那一行
 
 ## 合并后跟进（确认上线）
 
-PR 合并不等于上线（经验库 EXP-0050）。你开的 PR 由你跟到上线：
+PR 合并不等于上线（经验库 EXP-0051）。你开的 PR 由你跟到上线：
 1. 开 PR 后订阅它的动态；CI 失败、冲突自己修；带 needs-colin 的告诉 Colin 在等他做什么。
 2. 这个仓库是在 Colin 电脑上部署的（拉代码后 `npx wrangler deploy`，见 deploy/cloudflare/README.md），GitHub 上确认不了。合并后告诉 Colin 需要部署，并给出命令；他说部署了之后再冒烟。
 3. 部署后，能测的改动实际用一遍（本地或线上）。
