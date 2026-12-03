@@ -2,6 +2,7 @@ import { lazy, Suspense } from 'react'
 import { Link } from 'react-router-dom'
 import { BookSummary, ERR_LABEL, LEVEL_LABEL, Status, fmtDate, fmtDateTime, pct } from '../api'
 import { useApi } from '../hooks'
+import { sourceLink } from '../media'
 import { Cover, Dot, ErrorBox, Legend, Pill, RepairBanner, Skeleton, StatusMeter } from '../components/ui'
 import type { FieldData } from '../components/MasteryField'
 
@@ -54,7 +55,7 @@ export default function Overview() {
           {k.due_today > 0
             ? <Link className="btn primary" to="/review">开始复习</Link>
             : data.learning[0]
-              ? <Link className="btn primary" to={`/library/${data.learning[0].id}`}>继续学习</Link>
+              ? <Link className="btn primary" to={sourceLink(data.learning[0].source_type, data.learning[0].id)}>继续学习</Link>
               : <Link className="btn primary" to="/library">{k.books ? '选择一个知识点开始' : '导入书籍'}</Link>}
         </div>
         <div className="figures">
@@ -134,7 +135,7 @@ export default function Overview() {
           <section className="panel">
             <div className="panel-head"><h2>{data.learning.length ? '正在学习' : '我的书'}</h2><Link to="/library">知识库</Link></div>
             {(data.learning.length ? data.learning : data.books).map(b => (
-              <Link key={b.id} to={`/library/${b.id}`} className="list-item">
+              <Link key={b.id} to={sourceLink(b.source_type, b.id)} className="list-item">
                 <Cover id={b.id} title={b.title} />
                 <span className="name" style={{ whiteSpace: 'normal' }}>
                   <b>{b.title}</b>

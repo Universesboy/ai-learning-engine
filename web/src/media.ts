@@ -1,0 +1,57 @@
+// Podcasts and videos: shared types and helpers.
+import { Concept } from './api'
+
+export type SourceType = 'podcast' | 'video'
+export const SOURCE_LABEL: Record<SourceType, string> = { podcast: '播客', video: '视频' }
+export const sourceBase = (t: SourceType) => (t === 'video' ? '/videos' : '/podcasts')
+
+/** Where a learning source lives in the app; episodes open at a second when one is given. */
+export function sourceLink(sourceType: string | null | undefined, id: number, t?: number | null) {
+  if (sourceType === 'podcast' || sourceType === 'video') return `${sourceBase(sourceType)}/${id}${t != null ? `?t=${Math.floor(t * 10) / 10}` : ''}`
+  return `/library/${id}`
+}
+
+export function fmtTime(sec: number | null | undefined) {
+  const s = Math.max(0, Math.floor(sec ?? 0))
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}` : `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
+}
+
+export function fmtDuration(sec: number | null | undefined) {
+  if (!sec) return '—'
+  const m = Math.round(sec / 60)
+  return m >= 60 ? `${Math.floor(m / 60)} 小时 ${m % 60} 分` : `${m} 分钟`
+}
+
+export interface EpisodeSummary {
+  id: number; title: string; series: string | null; tier: string | null; published_at: string | null
+  duration_sec: number | null; transcript_status: 'ready' | 'pending' | 'importing' | null; media_note: string | null
+  external_url: string | null; position_sec: number | null; completed_at: string | null; listened_at: string | null
+  listened: number | null; concepts: number; concepts_started: number; chapters: number; chapters_mapped: number
+}
+
+export interface Cite { page: number; t: number | null }
+export type EpisodeConcept = Concept & { cites: Cite[] }
+
+export interface EpisodeChapter {
+  id: number; ord: number; title: string; map_status: string | null; map_error: string | null; concepts: number
+  mastered: number; started: number; weak: number; due: number; summary: string | null
+  core_ideas: { text: string; pages: number[] }[]; t_start: number | null
+}
+
+export interface EpisodeDetail {
+  episode: {
+    id: number; title: string; source_type: SourceType; series: string | null; tier: string | null; published_at: string | null
+    duration_sec: number | null; external_url: string | null; transcript_status: string | null; media_note: string | null
+    media_mime: string | null; media_url: string | null
+  }
+  cues: [number, number, string, string][]   // start, end, original text, simplified
+  chapters: EpisodeChapter[]
+  concepts: EpisodeConcept[]
+  playback: { position_sec: number; duration_sec: number | null; completed_at: string | null; updated_at: string } | null
+  estimate: { usd: number; chapters: number; map_usd: number; link_usd: number } | null
+  job: { id: number; status: string } | null
+  path: { id: number; name: string; chapter_id: number }[]
+}
+
+export interface SearchHit { book_id: number; page: number; t_start: number; title: string; source_type: SourceType; published_at: string | null; snippet: string }

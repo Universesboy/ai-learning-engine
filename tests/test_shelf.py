@@ -94,7 +94,7 @@ def test_category_is_suggested_on_import_and_only_applied_when_accepted(tmp_path
 def test_migration_6_adds_shelf_columns():
     con = db.connect(":memory:")
     cols = {r[1] for r in con.execute("PRAGMA table_info(books)")}
-    assert {"kind", "collection_prefix", "category_suggestion"} <= cols and db.SCHEMA_VERSION == 6
+    assert {"kind", "collection_prefix", "category_suggestion"} <= cols and db.SCHEMA_VERSION >= 6
     con.execute("INSERT INTO books(title) VALUES ('b')")
     assert con.execute("SELECT kind FROM books").fetchone()[0] == "book"
 

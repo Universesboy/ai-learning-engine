@@ -97,6 +97,22 @@ class Runner:
         self.kick()
         return jid
 
+    def create_media_job(self, book_id: int) -> int:
+        """"开始学习" on a podcast or video episode: its transcript is already chapters and timed chunks
+        (stages 1-6 done at import), so the job starts at the knowledge map, already confirmed."""
+        self.con.execute("UPDATE chapters SET map_status='pending', map_error=NULL WHERE book_id=? "
+                         "AND map_status IN ('not_planned','failed')", (book_id,))
+        est = estimate_map_cost(self.con, book_id)
+        jid = self.con.execute("INSERT INTO jobs(book_id, status, stage, options, estimate_usd) VALUES (?,?,?,?,?)",
+                               (book_id, "queued", "knowledge", j({"map_confirmed": True, "media": True}), est["usd"])).lastrowid
+        first_model_stage = [s for s, _ in STAGES].index("knowledge")
+        self.con.executemany("INSERT INTO job_stages(job_id, stage, ord, status, note) VALUES (?,?,?,?,?)",
+                             [(jid, s, i, "done" if i < first_model_stage else "pending",
+                               "导入字幕时已完成" if 0 < i < first_model_stage else None) for i, (s, _) in enumerate(STAGES)])
+        self.con.commit()
+        self.kick()
+        return jid
+
     def confirm_map(self, job_id: int, chapter_ids: list[int] | None = None) -> None:
         """The learner accepted the estimate: run the model stages (optionally for chosen chapters only)."""
         job = self._job(job_id)
@@ -233,7 +249,7 @@ class Runner:
 
         state: dict = {}
 
-        text_src = ingest.is_text_source(path)
+        text_src = bool(path) and ingest.is_text_source(path)
 
         def validate():
             if text_src:
@@ -302,7 +318,7 @@ class Runner:
         target = opts.get("append_to")
         if target and target != book_id:
             book_id = self._append_to_collection(jid, book_id, target)
-        elif not book.get("category") and not book.get("category_suggestion"):
+        elif (book.get("source_type") or "book") == "book" and not book.get("category") and not book.get("category_suggestion"):
             self._suggest_category(book_id)
 
         est = estimate_map_cost(self.con, book_id)
