@@ -24,6 +24,24 @@ next to it. Your data lives in `data\engine.db`; to move your learning history t
 To use it from the phone while the PC is off, it runs in a Cloudflare Container behind Cloudflare Access, with
 the database and books kept in R2. Setup, costs and rollback: [deploy/cloudflare/README.md](deploy/cloudflare/README.md).
 
+## Podcasts and videos
+「播客」and「视频」use the same learning flow as books. An episode is a `books` row with `source_type`
+podcast/video: its timed subtitles become pages (about one minute each, simplified with OpenCC) and chapters
+(about 20 minutes each), so knowledge maps, questions, FSRS review and search work unchanged, and every
+citation carries a second that jumps back into the audio. Nothing is sent to the model at import; the
+knowledge map is built only when you press「开始学习」on an episode (about $0.2 per hour-long episode).
+
+```
+python scripts/import_podcasts.py --root "C:\Users\Colin\Desktop\鲁学\patreon_media"   # local, re-runnable
+python scripts/import_podcasts.py --root "..." --bundle luxue-podcasts.zip                # for the online app
+python scripts/import_podcasts.py --video fixtures/sample-video/sample.mp4 --title "样例：需求与供给"
+```
+
+Audio stays where it is: locally it streams from disk with HTTP Range (`/media/<key>`), online from R2
+under `media/` (see the Cloudflare README). Only `.zh.vtt` subtitles are used; episodes without them are
+listed as 待转录 and can still be played. Modules: `lengine/media.py` (webvtt-py, opencc-python-reimplemented),
+`web/src/components/MediaPlayer.tsx` (Media Session for lock-screen controls).
+
 ## 2.0 status
 Dashboard rebuilt (React + Vite in `web/`, built files committed to `lengine/static/dist`, so running it needs
 Python only). Pages: Overview (mastery map of every concept, today's reviews, weak points, trend), Knowledge
@@ -62,6 +80,7 @@ books such as Kahneman's (prefers case studies and interactive demos).
 Your books and the `data/` folder are git-ignored: keep copyrighted material out of the repo.
 
 ## Test fixture
+`fixtures/sample-video/` is a generated test pattern with made-up subtitles (see its README).
 `fixtures/econ-ch2-4.pdf` is from OpenStax *Principles of Economics 3e* (Rice University),
 licensed CC BY-NC-SA 4.0: https://openstax.org/details/books/principles-economics-3e
 

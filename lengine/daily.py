@@ -104,4 +104,8 @@ def next_item(con: sqlite3.Connection, llm_factory, skip: list[int] | None = Non
         hits = practice._excerpts(con, c)[:1]
         out["relearn"] = {"summary": c.get("summary"), "passage": _same_language(hits[0]["text"], c.get("summary") or "")[:600] if hits else None,
                           "page": hits[0]["page"] if hits else None}
+        src = con.execute("SELECT source_type FROM books WHERE id=?", (c["book_id"],)).fetchone()
+        if hits and src and src["source_type"] in ("podcast", "video"):  # the passage is a moment of an episode
+            t = con.execute("SELECT t_start FROM pages WHERE book_id=? AND page=?", (c["book_id"], hits[0]["page"])).fetchone()
+            out["relearn"].update(source_type=src["source_type"], book_id=c["book_id"], t=t["t_start"] if t else None)
     return out

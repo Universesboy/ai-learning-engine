@@ -28,6 +28,17 @@ Colin 所有项目的经验沉淀在 https://github.com/Universesboy/experience-
 
 PR 描述用 `.github/pull_request_template.md`，「审查记录」里那一行 `审查：轮次=…；Important=…（已修 …）；Nit=…` 保持原格式，经验库靠它统计审查效果。
 
+
+## 合并后跟进（确认上线）
+
+PR 合并不等于上线（经验库 EXP-0051）。你开的 PR 由你跟到上线：
+1. 开 PR 后订阅它的动态；CI 失败、冲突自己修；带 needs-colin 的告诉 Colin 在等他做什么。
+2. 这个仓库是在 Colin 电脑上部署的（拉代码后 `npx wrangler deploy`，见 deploy/cloudflare/README.md），GitHub 上确认不了。合并后告诉 Colin 需要部署，并给出命令；他说部署了之后再冒烟。
+3. 部署后，能测的改动实际用一遍（本地或线上）。
+4. 在线程里回报一行：「已上线：部署 run 链接 + 提交短号」，或「未上线：卡在哪 + Colin 要做的一步（附链接）」。确认上线之前不说「完成」。
+
+兜底：每天早上 experience-hub 的「上线状态看板」issue 汇总所有仓库的未合并、未上线、部署失败和定时任务失败，新问题会 @Colin（`tools/ship_watch.py`）。
+
 ## 敏感改动
 
 改到 `.github/sensitive-paths.txt` 里的路径（学习数据库迁移、AI 密钥与模型、启动脚本和 CI）时，`Sensitive paths` 检查会加 `needs-colin` 标签并失败，等 Colin 本人加 `colin-ok`。Agent 不给 PR 加 `colin-ok`，不合并、也不开 auto-merge 带 `needs-colin` 的 PR；Colin 说「全部合并」时，也要把这类 PR 单独列出来等他点名确认。审查规则见 `REVIEW.md`。

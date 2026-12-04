@@ -1,0 +1,189 @@
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import { post } from '../api'
+import { fmtTime } from '../media'
+
+export interface PlayerHandle { seek: (t: number, play?: boolean) => void }
+
+interface Props {
+  episodeId: number
+  src: string
+  kind: 'audio' | 'video'
+  title: string
+  artist: string
+  /** where to start: a citation's second (?t=) wins over the saved position */
+  startAt: number | null
+  durationHint: number | null
+  onTime?: (t: number) => void
+}
+
+const RATES = [1, 1.25, 1.5, 1.75, 2]
+const SAVE_EVERY_MS = 10_000
+
+/**
+ * Audio/video player for a learning episode.
+ * - The media element streams with HTTP Range (preload="metadata"), so seeking fetches only what is needed.
+ * - The position is saved on the server every 10 s while playing, on pause and when the page is hidden
+ *   (sendBeacon), so another device resumes at the same place.
+ * - Media Session (https://developer.mozilla.org/docs/Web/API/Media_Session_API) puts the title and the
+ *   ±15/30 s buttons on the lock screen and keeps position state in sync.
+ * - After a network change the element is reloaded and returns to the last position.
+ */
+export const MediaPlayer = forwardRef<PlayerHandle, Props>(function MediaPlayer(
+  { episodeId, src, kind, title, artist, startAt, durationHint, onTime }, ref) {
+  const el = useRef<HTMLMediaElement | null>(null)
+  const [playing, setPlaying] = useState(false)
+  const [time, setTime] = useState(startAt ?? 0)
+  const [duration, setDuration] = useState(durationHint ?? 0)
+  const [rate, setRate] = useState(() => { try { return Number(localStorage.getItem('media-rate')) || 1 } catch { return 1 } })
+  const [error, setError] = useState<string | null>(null)
+  const [scrub, setScrub] = useState<number | null>(null)
+  const lastSaved = useRef(0)
+  const lastPos = useRef(startAt ?? 0)
+  const resumeAfterReload = useRef<{ t: number; play: boolean } | null>(null)
+  const retries = useRef(0)
+  const touched = useRef(false)   // played or moved since this page opened; otherwise leaving saves nothing
+
+  const knownDuration = useRef<number | null>(durationHint)
+  const save = useCallback((beacon = false, completed = false) => {
+    // after leaving the page React has already detached the element: fall back to what was last seen
+    const a = el.current
+    const position = a?.currentTime || lastPos.current
+    const duration = a && isFinite(a.duration) ? a.duration : knownDuration.current
+    const body = { position, duration, completed }
+    lastSaved.current = Date.now()
+    const url = `/api/media/${episodeId}/progress`
+    if (beacon && navigator.sendBeacon) {
+      navigator.sendBeacon(url, new Blob([JSON.stringify(body)], { type: 'application/json' }))
+    } else {
+      post(url.replace('/api', ''), body).catch(() => { /* next save retries */ })
+    }
+  }, [episodeId])
+
+  const seek = useCallback((t: number, play = false) => {
+    const a = el.current
+    if (!a) return
+    a.currentTime = Math.max(0, Math.min(t, isFinite(a.duration) ? a.duration - 0.5 : t))
+    setTime(a.currentTime); lastPos.current = a.currentTime; touched.current = true
+    if (play) a.play().catch(() => {})
+  }, [])
+  useImperativeHandle(ref, () => ({ seek }), [seek])
+
+  // start position once the metadata is known
+  useEffect(() => {
+    const a = el.current
+    if (!a) return
+    const onMeta = () => {
+      setDuration(a.duration || durationHint || 0)
+      const r = resumeAfterReload.current
+      if (r) { a.currentTime = r.t; if (r.play) a.play().catch(() => {}); resumeAfterReload.current = null; return }
+      if (startAt && startAt > 0) a.currentTime = startAt
+    }
+    a.addEventListener('loadedmetadata', onMeta)
+    return () => a.removeEventListener('loadedmetadata', onMeta)
+  }, [src]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => { if (el.current) el.current.playbackRate = rate; try { localStorage.setItem('media-rate', String(rate)) } catch { /* private mode */ } }, [rate])
+
+  // Media Session: lock screen / notification controls
+  useEffect(() => {
+    const ms = navigator.mediaSession
+    if (!ms) return
+    try {
+      ms.metadata = new MediaMetadata({ title, artist, album: 'AI Learning Engine',
+        artwork: [{ src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' }] })
+      const handlers: [MediaSessionAction, MediaSessionActionHandler][] = [
+        ['play', () => el.current?.play()],
+        ['pause', () => el.current?.pause()],
+        ['seekbackward', d => seek((el.current?.currentTime ?? 0) - (d.seekOffset || 15))],
+        ['seekforward', d => seek((el.current?.currentTime ?? 0) + (d.seekOffset || 30))],
+        ['seekto', d => { if (d.seekTime != null) seek(d.seekTime) }],
+      ]
+      for (const [a, h] of handlers) { try { ms.setActionHandler(a, h) } catch { /* not supported here */ } }
+      return () => { for (const [a] of handlers) { try { ms.setActionHandler(a, null) } catch { /* ignore */ } } }
+    } catch { return }
+  }, [title, artist, seek])
+
+  const syncPositionState = () => {
+    const a = el.current
+    if (!a || !navigator.mediaSession?.setPositionState || !isFinite(a.duration)) return
+    try { navigator.mediaSession.setPositionState({ duration: a.duration, playbackRate: a.playbackRate, position: Math.min(a.currentTime, a.duration) }) } catch { /* ignore */ }
+  }
+
+  // save when leaving or hiding the page (switching apps, locking the phone)
+  useEffect(() => {
+    const hide = () => { if (document.visibilityState === 'hidden' && touched.current) save(true) }
+    const leave = () => { if (touched.current) save(true) }
+    document.addEventListener('visibilitychange', hide)
+    window.addEventListener('pagehide', leave)
+    return () => { document.removeEventListener('visibilitychange', hide); window.removeEventListener('pagehide', leave); leave() }
+  }, [save])
+
+  const onTimeUpdate = () => {
+    const a = el.current!
+    if (scrub == null) setTime(a.currentTime)
+    lastPos.current = a.currentTime
+    if (!a.paused) touched.current = true
+    onTime?.(a.currentTime)
+    if (!a.paused && Date.now() - lastSaved.current > SAVE_EVERY_MS) { save(); syncPositionState() }
+  }
+  const onError = () => {
+    // a dropped connection (network switch, long lock): reload and continue from where it was
+    const a = el.current
+    if (!a) return
+    if (retries.current >= 3) { setError('音频加载失败，请检查网络后点播放重试'); return }
+    retries.current += 1
+    resumeAfterReload.current = { t: lastPos.current, play: playing }
+    setTimeout(() => { a.load() }, 800 * retries.current)
+  }
+
+  const toggle = () => {
+    const a = el.current!
+    setError(null); retries.current = 0
+    if (a.paused) {
+      if (a.error) { resumeAfterReload.current = { t: lastPos.current, play: true }; a.load(); return }
+      a.play().catch(e => setError(`无法播放：${e.message || e}`))
+    } else a.pause()
+  }
+
+  const shown = scrub ?? time
+  const common = {
+    ref: (n: HTMLMediaElement | null) => { el.current = n },
+    src, preload: 'metadata' as const,
+    onPlay: () => { setPlaying(true); syncPositionState() },
+    onPause: () => { setPlaying(false); save(); syncPositionState() },
+    onEnded: () => { setPlaying(false); save(false, true) },
+    onTimeUpdate, onError, onRateChange: syncPositionState, onSeeked: syncPositionState,
+    onDurationChange: () => { const d = el.current?.duration; if (d && isFinite(d)) { setDuration(d); knownDuration.current = d } },
+  }
+  return (
+    <div className={`player ${kind}`}>
+      {kind === 'video'
+        ? <video {...common} playsInline className="player-video" onClick={toggle} />
+        : <audio {...common} />}
+      <div className="player-bar">
+        <input className="player-seek" type="range" min={0} max={duration || 1} step={1} value={Math.min(shown, duration || shown)}
+          aria-label="播放进度" aria-valuetext={`${fmtTime(shown)} / ${fmtTime(duration)}`}
+          onChange={e => setScrub(Number(e.target.value))}
+          onPointerUp={() => { if (scrub != null) { seek(scrub); setScrub(null) } }}
+          onKeyUp={() => { if (scrub != null) { seek(scrub); setScrub(null) } }} />
+        <div className="player-times num"><span>{fmtTime(shown)}</span><span>-{fmtTime(Math.max(0, duration - shown))}</span></div>
+        <div className="player-controls">
+          <button className="pbtn rate" onClick={() => setRate(RATES[(RATES.indexOf(rate) + 1) % RATES.length] ?? 1)} aria-label={`倍速 ${rate}x，点按切换`}>{rate}x</button>
+          <button className="pbtn" onClick={() => seek((el.current?.currentTime ?? 0) - 15)} aria-label="后退 15 秒">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V2L7 6l5 4V7a6 6 0 1 1-6 6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /><text x="12" y="16.5" textAnchor="middle" fontSize="7" fill="currentColor">15</text></svg>
+          </button>
+          <button className="pbtn play" onClick={toggle} aria-label={playing ? '暂停' : '播放'}>
+            {playing
+              ? <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1.2" fill="currentColor" /><rect x="14" y="5" width="4" height="14" rx="1.2" fill="currentColor" /></svg>
+              : <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.4-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5Z" fill="currentColor" /></svg>}
+          </button>
+          <button className="pbtn" onClick={() => seek((el.current?.currentTime ?? 0) + 30)} aria-label="前进 30 秒">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V2l5 4-5 4V7a6 6 0 1 0 6 6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /><text x="12" y="16.5" textAnchor="middle" fontSize="7" fill="currentColor">30</text></svg>
+          </button>
+          <span className="pbtn ghost" aria-hidden="true" />
+        </div>
+        {error && <p className="error" style={{ marginTop: 6 }}>{error}</p>}
+      </div>
+    </div>
+  )
+})

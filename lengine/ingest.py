@@ -489,19 +489,26 @@ def ingest_pdf(con: sqlite3.Connection, path: str, title: str | None = None, dom
     return book_id
 
 
-def search(con: sqlite3.Connection, book_id: int, query: str, k: int = 6,
-           chapter_id: int | None = None) -> list[dict]:
-    """Full-text search; every hit carries its page so answers can cite the textbook."""
+def fts_query(query: str, limit: int = 12, op: str = "OR") -> str | None:
+    """An FTS5 MATCH expression for the trigram index: CJK runs have no spaces, so they are queried by
+    3-grams; other words longer than two letters as they are. op="AND" asks for all of them (a phrase-like
+    search), "OR" for any (ranked by bm25). None when nothing is searchable."""
     terms = []
     for t in re.findall(r"\w+", query.lower()):
-        if re.search(rf"[{_CJK}]", t):  # trigram index: CJK runs have no spaces, so query by 3-grams
+        if re.search(rf"[{_CJK}]", t):
             terms += [t[i:i + 3] for i in range(max(1, len(t) - 2))] if len(t) >= 3 else []
         elif len(t) > 2:
             terms.append(t)
     terms = list(dict.fromkeys(terms))
-    if not terms:
+    return f" {op} ".join(f'"{t}"' for t in terms[:limit]) if terms else None
+
+
+def search(con: sqlite3.Connection, book_id: int, query: str, k: int = 6,
+           chapter_id: int | None = None) -> list[dict]:
+    """Full-text search; every hit carries its page so answers can cite the textbook."""
+    fts = fts_query(query)
+    if not fts:
         return []
-    fts = " OR ".join(f'"{t}"' for t in terms[:12])
     sql = ("SELECT c.id, c.page, c.chapter_id, c.text, bm25(chunks_fts) AS score FROM chunks_fts "
            "JOIN chunks c ON c.id = chunks_fts.rowid WHERE chunks_fts MATCH ? AND c.book_id = ?")
     args: list = [fts, book_id]

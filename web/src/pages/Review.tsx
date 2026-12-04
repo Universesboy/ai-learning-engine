@@ -4,6 +4,7 @@ import { DIMS, LEVEL_LABEL, post, pct } from '../api'
 import { useApi } from '../hooks'
 import { ErrorBox, Skeleton } from '../components/ui'
 import { Graded, Question, QuestionCard } from '../components/QuestionCard'
+import { fmtTime, sourceLink } from '../media'
 
 interface Item {
   concept_id: number; name: string; book: string; dim: string; action: string; why: string
@@ -12,7 +13,7 @@ interface Item {
 interface Today { limit: number; done: number; remaining: number; queue: Item[] }
 interface Next {
   done: boolean; reason?: 'limit' | 'empty'; item?: Item; question?: Question | null
-  relearn?: { summary: string | null; passage: string | null; page: number | null }
+  relearn?: { summary: string | null; passage: string | null; page: number | null; source_type?: string; book_id?: number; t?: number | null }
 }
 
 function Flow({ onExit }: { onExit: () => void }) {
@@ -53,7 +54,9 @@ function Flow({ onExit }: { onExit: () => void }) {
         <section className="panel relearn">
           <h3>先回顾一下</h3>
           {cur.relearn.summary && <p style={{ marginTop: 6 }}>{cur.relearn.summary}</p>}
-          {cur.relearn.passage && <p className="passage" style={{ marginTop: 8 }}>{cur.relearn.passage}<span className="faint">（原文 p.{cur.relearn.page}）</span></p>}
+          {cur.relearn.passage && <p className="passage" style={{ marginTop: 8 }}>{cur.relearn.passage}{cur.relearn.t != null && cur.relearn.book_id
+            ? <Link className="time-chip" style={{ marginLeft: 6 }} to={sourceLink(cur.relearn.source_type, cur.relearn.book_id, cur.relearn.t)}>▶ {fmtTime(cur.relearn.t)} 听原话</Link>
+            : <span className="faint">（原文 p.{cur.relearn.page}）</span>}</p>}
           <p className="faint" style={{ marginTop: 8 }}>想完整重学，可以去<Link to={`/concept/${it.concept_id}`}>知识点页面</Link>听讲解。</p>
         </section>
       )}

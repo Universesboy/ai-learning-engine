@@ -7,11 +7,14 @@
  * - Waking from sleep restores engine.db and the book files from R2 before the app listens on 8000, which takes
  *   longer than the library's 20 s default wait; the first request after a sleep waits for it instead of failing
  *   with "The container is not listening".
+ * - /media/<key> (podcast and video files) is answered here from the R2 bucket under media/, with HTTP Range, so
+ *   seeking works and the container neither wakes nor downloads gigabytes of audio. Only signed-in requests get here.
  * - After `sleepAfter` without requests the container sleeps, which costs nothing, unless the app reports that a
  *   book is still being processed: sleeping wipes the container's disk and would interrupt that work.
  */
 import { Container, getContainer } from "@cloudflare/containers";
 import { createRemoteJWKSet, jwtVerify } from "jose";
+import { serveMedia } from "./media";
 
 // The package does not export these option types; take them from the method's widest overload.
 type StartArgs = Parameters<Container["startAndWaitForPorts"]>;
@@ -83,6 +86,12 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (!(await signedIn(request, env))) {
       return new Response("Sign in through Cloudflare Access first.", { status: 403 });
+    }
+    const path = new URL(request.url).pathname;
+    if (path.startsWith("/media/")) {
+      let key: string;
+      try { key = decodeURIComponent(path.slice(7)); } catch { return new Response("Not found", { status: 404 }); }
+      return serveMedia(request, env, key);
     }
     return getContainer(env.ENGINE).fetch(request);
   },

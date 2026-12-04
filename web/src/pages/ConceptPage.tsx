@@ -7,10 +7,12 @@ import { Markdown } from '../components/Markdown'
 import { RelationCard, Relation } from '../components/Relations'
 import { Question, QuestionCard } from '../components/QuestionCard'
 import { DimBars } from '../components/DimBars'
+import { fmtTime, sourceLink } from '../media'
 
 interface ConceptData {
   id: number; book_id: number; chapter_id: number; name: string; summary: string; kind: string; form: string
   pages: string; examples: string; confusions: string; formulas: string; book_title: string; chapter_title: string
+  source_type?: string | null; cites?: { page: number; t: number | null }[]
   progress: { mastery: number; can_apply: boolean; status: Status; dims: Record<string, DimScore>; next: { dim: string; action: string; why: string } | null }
   artifacts: { id: number; kind: string }[]
   requires: { id: number; name: string }[]; required_by: { id: number; name: string }[]
@@ -79,13 +81,16 @@ export default function ConceptPage() {
   return (
     <div className="fade-in">
       <p style={{ marginBottom: 16 }} className="faint">
-        <Link to={`/library/${c.book_id}`}>{c.book_title}</Link>，{c.chapter_title}
+        <Link to={sourceLink(c.source_type, c.book_id)}>{c.book_title}</Link>，{c.chapter_title}
       </p>
       <div className="page-head">
         <div style={{ maxWidth: 760 }}>
           <div className="row"><h1>{c.name}</h1><Pill status={c.progress.status} /></div>
           <p className="muted" style={{ marginTop: 10 }}>{c.summary}</p>
-          <p className="faint" style={{ marginTop: 6 }}>原文页码 p.{pages.join(', ')}，{KIND[c.kind] ?? c.kind}</p>
+          {c.cites
+            ? <p className="faint row" style={{ marginTop: 6, gap: 6 }}>听原话：{c.cites.filter(x => x.t != null).map(x => (
+                <Link key={x.page} className="time-chip" to={sourceLink(c.source_type, c.book_id, x.t)}>▶ {fmtTime(x.t)}</Link>))}　{KIND[c.kind] ?? c.kind}</p>
+            : <p className="faint" style={{ marginTop: 6 }}>原文页码 p.{pages.join(', ')}，{KIND[c.kind] ?? c.kind}</p>}
         </div>
       </div>
 

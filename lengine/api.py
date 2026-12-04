@@ -13,10 +13,11 @@ from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
-from . import (crossbook, daily, dashboard, db, growth, ingest, insights, knowledge, maintenance, mastery, pipeline, practice,
-               profile, relations, shelf, teacher, visuals)
+from . import (crossbook, daily, dashboard, db, growth, ingest, insights, knowledge, maintenance, mastery, media, pipeline,
+               practice, profile, relations, shelf, teacher, visuals)
 from .llm import cost_usd, make_llm
 
 DATA = Path(os.environ.get("ENGINE_DATA", "data"))
@@ -264,6 +265,8 @@ def delete_book(book_id: int, force: bool = False):
     con.execute("DELETE FROM jobs WHERE book_id=?", (book_id,))
     con.execute("DELETE FROM books WHERE id=?", (book_id,))
     con.execute("DELETE FROM merged_files WHERE book_id=?", (book_id,))
+    con.execute("DELETE FROM media_cues WHERE book_id=?", (book_id,))   # episodes: subtitles and listening position
+    con.execute("DELETE FROM playback WHERE book_id=?", (book_id,))
     con.commit()
     for f in ([src] if src else []) + merged_srcs:  # a collection also owns the files merged into it
         if (DATA / "books").resolve() in f.resolve().parents:  # only the app's own copy
@@ -337,7 +340,8 @@ def suggest_category(book_id: int):
 def suggest_categories(redo: bool = False):
     """Suggestions for every book without a category (one Haiku call each, ~$0.001); nothing is applied."""
     cond, params = shelf.unsorted_sql()
-    sql = f"SELECT id FROM books WHERE {cond}" + ("" if redo else " AND category_suggestion IS NULL")
+    sql = (f"SELECT id FROM books WHERE {cond} AND coalesce(source_type,'book')='book'"  # episodes are not shelved
+           + ("" if redo else " AND category_suggestion IS NULL"))
     out = []
     for r in con.execute(sql, params).fetchall():
         try:
@@ -434,7 +438,7 @@ def build_map(chapter_id: int):
 
 @app.get("/api/concepts/{concept_id}")
 def concept(concept_id: int):
-    r = con.execute("SELECT c.*, b.title AS book_title, ch.title AS chapter_title FROM concepts c "
+    r = con.execute("SELECT c.*, b.title AS book_title, b.source_type, ch.title AS chapter_title FROM concepts c "
                     "JOIN books b ON b.id=c.book_id LEFT JOIN chapters ch ON ch.id=c.chapter_id WHERE c.id=?",
                     (concept_id,)).fetchone()
     if not r:
@@ -450,6 +454,9 @@ def concept(concept_id: int):
     c["progress"] = practice.concept_progress(con, concept_id)
     c["artifacts"] = db.rows(con.execute("SELECT id, kind, meta FROM artifacts WHERE concept_id=?", (concept_id,)))
     c["relations"] = relations.for_concept(con, concept_id)
+    if c["source_type"] in media.SOURCE_TYPES:  # "第几分第几秒": each cited page's start in the episode
+        times = media.page_times(con, c["book_id"])
+        c["cites"] = [{"page": p, "t": times.get(p)} for p in json.loads(c["pages"] or "[]")]
     return c
 
 
@@ -559,7 +566,8 @@ def links():
     books = db.rows(con.execute(
         "SELECT b.id, b.title, (SELECT count(*) FROM concepts c WHERE c.book_id=b.id) concepts, "
         "(SELECT count(*) FROM vectors v JOIN concepts c ON c.id=v.owner_id AND v.kind='concept' WHERE c.book_id=b.id) embedded, "
-        "(SELECT count(*) FROM chapters ch WHERE ch.book_id=b.id AND ch.summary IS NOT NULL) summarized FROM books b ORDER BY b.id"))
+        "(SELECT count(*) FROM chapters ch WHERE ch.book_id=b.id AND ch.summary IS NOT NULL) summarized FROM books b "
+        "WHERE coalesce(b.source_type,'book')='book' OR b.id IN (SELECT book_id FROM concepts) ORDER BY b.id"))
     job = con.execute("SELECT id FROM jobs WHERE kind='link' ORDER BY id DESC LIMIT 1").fetchone()
     return {"stats": relations.stats(con), "books": books, "job": pipeline.job_view(con, job["id"]) if job else None}
 
@@ -632,10 +640,121 @@ async def growth_import(files: list[UploadFile]):
     return {"saved": saved, "skipped": len(skipped), "skipped_names": skipped[:20], **growth.tree(DATA / "growth")}
 
 
+# ---- podcasts and videos ------------------------------------------------------------------------------
+class Progress(BaseModel):
+    position: float
+    duration: float | None = None
+    completed: bool = False
+
+
+def _episode_or_404(book_id: int) -> dict:
+    r = con.execute("SELECT * FROM books WHERE id=? AND source_type IN ('podcast','video')", (book_id,)).fetchone()
+    if not r:
+        raise HTTPException(404, "没有这一集")
+    return dict(r)
+
+
+@app.get("/api/media")
+def media_list(type: str = "podcast"):
+    if type not in media.SOURCE_TYPES:
+        raise HTTPException(422, "type 只能是 podcast 或 video")
+    return {"episodes": media.episodes(con, type), "series": [s for s, _ in media.SERIES_RULES] + ["会员播客"]}
+
+
+@app.get("/api/media/search")
+def media_search(q: str, type: str | None = None):
+    if type is not None and type not in media.SOURCE_TYPES:
+        raise HTTPException(422, "type 只能是 podcast 或 video")
+    if len(q.strip()) < 2:
+        return []
+    return media.search(con, q.strip(), type)
+
+
+@app.get("/api/media/{book_id}")
+def media_detail(book_id: int):
+    """One episode: player source, synced transcript, segments, and the learning side (concepts with the
+    second each citation starts at)."""
+    ep = _episode_or_404(book_id)
+    d = dashboard.book_detail(con, book_id)
+    times = media.page_times(con, book_id)
+    for c in d["concepts"]:
+        c["cites"] = [{"page": p, "t": times.get(p)} for p in c["pages"]]
+    chapters = [{k: ch[k] for k in ("id", "ord", "title", "map_status", "map_error", "concepts", "mastered", "started",
+                                     "weak", "due", "summary", "core_ideas", "page_start", "page_end")}
+                for ch in d["chapters"]]
+    for ch in chapters:
+        ch["t_start"], ch["t_end"] = times.get(ch["page_start"]), None
+    job = con.execute("SELECT id FROM jobs WHERE book_id=? ORDER BY id DESC LIMIT 1", (book_id,)).fetchone()
+    pb = con.execute("SELECT position_sec, duration_sec, completed_at, updated_at FROM playback WHERE book_id=?", (book_id,)).fetchone()
+    est = None
+    if ep["transcript_status"] == "ready":
+        todo = [r[0] for r in con.execute("SELECT id FROM chapters WHERE book_id=? AND map_status<>'done'", (book_id,))]
+        est = pipeline.estimate_map_cost(con, book_id, todo) if todo else None
+    book = {k: ep[k] for k in ("id", "title", "source_type", "series", "tier", "published_at", "duration_sec",
+                               "external_url", "transcript_status", "media_note", "media_mime")}
+    book["media_url"] = media.media_url(ep)
+    return {"episode": book, "cues": media.cues(con, book_id), "chapters": chapters, "concepts": d["concepts"],
+            "summary": d["summary"], "playback": dict(pb) if pb else None, "estimate": est,
+            "job": pipeline.job_view(con, job["id"]) if job else None,
+            "path": [{"id": c["id"], "name": c["name"], "chapter_id": c["chapter_id"]} for c in knowledge.learning_path(con, book_id)]}
+
+
+@app.post("/api/media/{book_id}/progress")
+def media_progress(book_id: int, body: Progress):
+    """Called every few seconds while playing and on pause/leave (sendBeacon), so another device resumes here."""
+    _episode_or_404(book_id)
+    return media.save_progress(con, book_id, body.position, body.duration, body.completed)
+
+
+@app.post("/api/media/{book_id}/learn")
+def media_learn(book_id: int):
+    """开始学习: the knowledge map for this one episode only (cost shown on the button beforehand)."""
+    ep = _episode_or_404(book_id)
+    if ep["transcript_status"] != "ready":
+        raise HTTPException(409, "这一集还没有字幕（待转录），暂时不能生成知识点")
+    active = con.execute("SELECT id FROM jobs WHERE book_id=? AND status IN ('queued','running')", (book_id,)).fetchone()
+    if active:
+        return pipeline.job_view(con, active["id"])
+    if not con.execute("SELECT 1 FROM chapters WHERE book_id=? AND map_status<>'done'", (book_id,)).fetchone():
+        raise HTTPException(409, "这一集的知识点已经全部生成")
+    runner.start()
+    return pipeline.job_view(con, runner.create_media_job(book_id))
+
+
+@app.post("/api/media/import")
+async def media_import(file: UploadFile):
+    """A bundle from scripts/import_podcasts.py --bundle (metadata + subtitles; the audio goes to R2 separately).
+    Re-importing the same bundle changes nothing."""
+    blob = await file.read(media.MAX_BUNDLE + 1)
+    if len(blob) > media.MAX_BUNDLE:
+        raise HTTPException(413, "导入包太大（上限 60 MB）")
+    try:
+        report = await run_in_threadpool(media.import_bundle, con, blob)  # seconds of parsing: keep the server responsive
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {k: (len(v) if k in ("imported", "transcript_added", "updated", "skipped") else v) for k, v in report.items()}
+
+
+_MEDIA_HEADERS = {"Cache-Control": "private, max-age=86400", "Accept-Ranges": "bytes"}
+
+
+@app.get("/media/{key:path}", include_in_schema=False)
+def media_file(key: str):
+    """Local playback: the episode's file straight from disk. Starlette's FileResponse answers Range requests
+    with 206 (seeking fetches only the needed bytes). Online, the Worker serves this path from R2 instead."""
+    r = con.execute("SELECT media_path, media_mime FROM books WHERE media_key=?", (key,)).fetchone()
+    if not r:
+        raise HTTPException(404, "没有这个媒体文件")
+    path = Path(r["media_path"] or "")
+    if not r["media_path"] or not path.is_file():
+        raise HTTPException(404, "这台电脑上找不到这一集的音频文件")
+    return FileResponse(path, media_type=r["media_mime"] or "application/octet-stream", headers=_MEDIA_HEADERS)
+
+
 @app.get("/{path:path}", response_class=HTMLResponse, include_in_schema=False)
 def spa(path: str):
     """Client-side routes (e.g. /library/3) all load the single-page app."""
-    if path.startswith("api/"):
+    if path.startswith(("api/", "media/")):
         raise HTTPException(404)
     f = (DIST / path).resolve()
     if path and f.is_file() and DIST.resolve() in f.parents:   # manifest, icons: files at the root of the build
