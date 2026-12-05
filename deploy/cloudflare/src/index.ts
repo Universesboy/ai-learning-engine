@@ -25,9 +25,14 @@ export class Engine extends Container<Env> {
 
   // The app's 自动字幕 posts audio pieces to http://ai.engine/transcribe; this answers with Workers AI, so the
   // container holds no Cloudflare key. Every other host goes to the internet as before (enableInternet).
-  static outboundByHost = {
-    "ai.engine": (req: Request, env: Env) => aiGateway(req, env),
-  };
+  // Assigned in a static block, not declared as `static outboundByHost = …`: a class field defines its own
+  // property and skips the base class's setter, so the handler never reached the registry ContainerProxy reads,
+  // and requests to ai.engine went out to the internet (530). The setter keys the registry by class name.
+  static {
+    this.outboundByHost = {
+      "ai.engine": (req: Request, env: Env) => aiGateway(req, env),
+    };
+  }
 
   constructor(ctx: DurableObjectState<{}>, env: Env) {
     super(ctx, env);

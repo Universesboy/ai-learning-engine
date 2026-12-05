@@ -26,6 +26,7 @@ from . import media
 from .llm import WHISPER_MODEL, cost_usd
 
 PIECE_SECONDS = 300
+BITRATE_KBPS = 48
 ENDPOINT = os.environ.get("TRANSCRIBE_URL", "http://ai.engine/transcribe")
 _lock = threading.Lock()
 _running: set[int] = set()
@@ -57,7 +58,7 @@ def fetch_audio(ep: dict, dest: Path) -> Path:
 
 def split(audio: Path, dest: Path, piece: int = PIECE_SECONDS) -> list[Path]:
     subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(audio), "-vn", "-ac", "1", "-ar", "16000",
-                    "-b:a", "48k", "-f", "segment", "-segment_time", str(piece), "-reset_timestamps", "1",
+                    "-b:a", f"{BITRATE_KBPS}k", "-f", "segment", "-segment_time", str(piece), "-reset_timestamps", "1",
                     str(dest / "piece%04d.mp3")], check=True, capture_output=True, timeout=3600)
     return sorted(dest.glob("piece*.mp3"))
 
@@ -72,12 +73,14 @@ def whisper_http(data: bytes) -> dict:
 
 
 def _duration(path: Path) -> float:
-    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
-                         capture_output=True, text=True, timeout=60)
+    """Length of one piece. The image ships ffmpeg without ffprobe; the pieces are constant 48 kbit/s MP3,
+    so the size gives the length to a fraction of a second."""
     try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+                             capture_output=True, text=True, timeout=60)
         return float(out.stdout.strip())
-    except ValueError:
-        return float(PIECE_SECONDS)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return path.stat().st_size * 8 / (BITRATE_KBPS * 1000)
 
 
 def cues_from_pieces(results: list[tuple[float, dict]]) -> list[media.Cue]:
