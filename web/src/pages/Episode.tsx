@@ -276,7 +276,7 @@ export default function Episode({ type }: { type: SourceType }) {
       {ep.media_note && <p className="faint warn-note">{ep.media_note}</p>}
       <div className="player-sticky">
         {ep.embed
-          ? <EmbedPlayer key={ep.id} ref={player} episodeId={ep.id} embed={ep.embed} startAt={startAt} onTime={t => setCurrent(cueAt(d.cues, t))} onEnded={onEnded} />
+          ? <EmbedPlayer key={ep.id} ref={player} episodeId={ep.id} embed={ep.embed} startAt={startAt} onTime={t => setCurrent(cueAt(d.cues, t))} onEnded={onEnded} autoPlay={autoPlay} />
           : ep.media_url
           ? <MediaPlayer key={ep.id} ref={player} episodeId={ep.id} src={ep.media_url} kind={type === 'video' ? 'video' : 'audio'} title={ep.title}
               artist={ep.series || SOURCE_LABEL[type]} startAt={startAt} durationHint={ep.duration_sec} onTime={t => setCurrent(cueAt(d.cues, t))}

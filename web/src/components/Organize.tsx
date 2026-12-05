@@ -19,7 +19,14 @@ export function CategoryBar({ type, value, onChange, onChanged }: {
   const [info, setInfo] = useState<CategoryInfo | null>(null)
   const [open, setOpen] = useState(false)
   const [everything, setEverything] = useState(false)
-  const load = async () => { try { setInfo(await api<CategoryInfo>(`/media/categories?type=${type}${everything ? '&everything=true' : ''}`)) } catch { /* list still works */ } }
+  const load = async () => {
+    try {
+      const r = await api<CategoryInfo>(`/media/categories?type=${type}${everything ? '&everything=true' : ''}`)
+      setInfo(r)
+      // the filtered category was renamed, merged or deleted: show everything rather than an empty list
+      if (value !== '全部' && value !== UNSORTED && !r.categories.some(c => c.name === value)) onChange('全部')
+    } catch { /* list still works */ }
+  }
   useEffect(() => { load() }, [type, everything]) // eslint-disable-line react-hooks/exhaustive-deps
   const changed = () => { load(); onChanged() }
   if (!info) return null
@@ -255,7 +262,7 @@ export function PlaylistMenu({ bookId, inLists, onChanged }: { bookId: number; i
     try {
       if (inLists.includes(p.id)) { await post(`/playlists/${p.id}/items/remove`, { book_id: bookId }); setMsg(`已从「${p.name}」移除`) }
       else { await post(`/playlists/${p.id}/items`, { book_id: bookId }); setMsg(`已加入「${p.name}」`) }
-      onChanged()
+      onChanged(); setLists(await api('/playlists'))
     } catch (e: any) { setMsg(e.message) }
   }
   const create = async () => {

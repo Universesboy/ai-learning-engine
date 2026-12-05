@@ -70,7 +70,7 @@ class FakeLLM:
                 for i, title in re.findall(r"- id=(\d+) \[[^\]]*\] ([^\n]+)", user):
                     if "跳过" in title:
                         continue
-                    cat = "美股投资" if "美股" in title else "答疑"
+                    cat = "美股投资" if "美股" in title else "会员播客" if "格式" in title else "人物背景"
                     items.append({"id": int(i), "category": cat, "new": cat == "美股投资", "reason": f"标题讲{cat}"})
                 return json.dumps({"items": items})
             return json.dumps({"category": "经济", "reason": "讲需求与供给的经济学教材"})

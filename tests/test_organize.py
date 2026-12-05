@@ -57,23 +57,27 @@ def test_ai_suggestions_apply_only_when_accepted(tmp_path, monkeypatch):
     a = _ep(c, "2026-03-23_核心会员内部分享三期：美股投资框架.m4a")   # rule → 核心会员会议
     b = _ep(c, "2026-03-25_赵本山关系网的致命缺陷.m4a")
     d = _ep(c, "2026-03-26_跳过这一集.m4a")
-    c.post("/api/media/categories", json={"name": "答疑"})
+    f = _ep(c, "2026-03-27_只给格式名.m4a")
+    c.post("/api/media/categories", json={"name": "人物背景"})
     info = c.get("/api/media/categories?type=podcast").json()
-    assert info["to_sort"] == 2 and info["estimate_usd"] > 0          # a already has a category
+    assert info["to_sort"] == 3 and info["estimate_usd"] > 0          # a already has a category
 
     r = c.post("/api/media/categories/suggest", json={"type": "podcast"}).json()
     by = {s["book_id"]: s for s in r["suggestions"]}
-    assert by[b]["category"] == "答疑" and by[b]["new"] is False
+    assert by[b]["category"] == "人物背景" and by[b]["new"] is False
+    assert "error" in by[f]                                                # a format name is not a topic
     assert "error" in by[d] and llm.calls.count("category") == 1          # one call for the batch
     assert c.get(f"/api/media/{b}").json()["episode"]["series"] is None   # nothing filed yet
-    assert r["remaining"] == 1                                             # d can be retried
+    assert r["remaining"] == 0                                             # d is remembered, not paid for again
+    c.post("/api/media/categories/suggest", json={"type": "podcast"})
+    assert llm.calls.count("category") == 1
 
     c.post("/api/media/categories/suggest", json={"ids": [a]})            # explicit ids may re-sort a filed one
     sug = {s["book_id"]: s for s in c.get("/api/media/categories").json()["suggestions"]}
     assert sug[a]["category"] == "美股投资" and sug[a]["new"] is True
 
     assert c.post("/api/media/categories/accept", json={"ids": [b]}).json()["accepted"] == 1
-    assert c.get(f"/api/media/{b}").json()["episode"]["series"] == "答疑"
+    assert c.get(f"/api/media/{b}").json()["episode"]["series"] == "人物背景"
     c.post("/api/media/categories/dismiss", json={"ids": [a]})
     assert c.get(f"/api/media/{a}").json()["episode"]["series"] == "核心会员会议"
     assert c.get("/api/media/categories").json()["suggestions"] == []
@@ -100,3 +104,22 @@ def test_playlists_order_membership_and_cleanup(tmp_path, monkeypatch):
     assert c.post(f"/api/playlists/{p['id']}/delete").json()["ok"]
     assert c.get(f"/api/playlists/{p['id']}").status_code == 404
     assert c.get(f"/api/media/{a}").json()["episode"]["playlists"] == [q["id"]]   # episodes and other lists stay
+
+
+def test_spellings_are_unified_and_edits_validate_first(tmp_path, monkeypatch):
+    api, c = _app(tmp_path, monkeypatch, FakeLLM())
+    a, b = _ep(c, "2026-01-01_一.m4a"), _ep(c, "2026-01-02_二.m4a")
+    con = api.con
+    con.execute("UPDATE books SET series='AI  产业' WHERE id=?", (a,))
+    con.execute("UPDATE books SET series='ai 产业' WHERE id=?", (b,))
+    con.commit()
+    cats = {x["name"]: x["podcast"] for x in c.get("/api/media/categories").json()["categories"]}
+    assert cats.get("AI 产业") == 2 and "ai 产业" not in cats          # one category, every episode counted
+    assert c.patch(f"/api/media/{a}", json={"series": "美股", "published_at": "2026/1/1"}).status_code == 422
+    assert c.get(f"/api/media/{a}").json()["episode"]["series"] == "AI 产业"   # nothing half-applied
+    # subtitles arriving later never refile an unsorted upload into the import's default
+    c.patch(f"/api/media/{a}", json={"series": None})
+    from tests.test_media import vtt
+    up = c.post(f"/api/media/{a}/subtitles", files={"file": ("x.vtt", vtt(3).encode(), "text/vtt")})
+    assert up.status_code == 200, up.text
+    assert c.get(f"/api/media/{a}").json()["episode"]["series"] is None

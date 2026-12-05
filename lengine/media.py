@@ -245,6 +245,10 @@ def import_episode(con: sqlite3.Connection, entry: dict, cues: list[Cue] | None)
             "published_at": entry.get("published_at"), "duration_sec": duration, "media_key": key,
             "media_mime": entry.get("media_mime") or MIME.get(Path(key or "").suffix.lower()),
             "media_note": "；".join(warnings) or None}
+    if old:
+        # 分类 is the learner's once the episode exists: subtitles, AI transcripts and catalogue re-imports never
+        # move it (the import rules' default would otherwise refile an unsorted upload into 会员播客)
+        meta["series"] = None
     if old and (old["transcript_status"] == "ready" or (old["transcript_status"] == "pending" and not usable)):
         # the transcript (and so every concept's citations) stays as it is; catalogue fields are refreshed
         # only fields the catalogue gives: a missing one never erases what is stored (e.g. a duration the player learned)

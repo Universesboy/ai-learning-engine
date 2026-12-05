@@ -24,10 +24,10 @@ EST_TOKENS = (1500, 110)    # per call fixed prompt, per episode answer (measure
 EST_PER_EPISODE_IN = 80
 
 
-def norm(name: str | None) -> str | None:
+def norm(name: str | None, limit: bool = True) -> str | None:
     """'  投资 ' / '投资' / full-width spaces: the same name. Empty means uncategorized."""
     s = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", name or "")).strip()
-    if len(s) > MAX_NAME:
+    if limit and len(s) > MAX_NAME:
         raise ValueError(f"分类名最多 {MAX_NAME} 个字")
     return s or None
 
@@ -53,9 +53,13 @@ def _ensure(con, name: str) -> str:
 def sync(con) -> None:
     """Names set elsewhere (import rules, older edits) join the list."""
     for r in con.execute(f"SELECT DISTINCT series FROM books WHERE {EPISODE} AND series IS NOT NULL").fetchall():
-        n = norm(r["series"][:MAX_NAME])
-        if n:
-            _ensure(con, n)
+        raw = r["series"]
+        n = norm(raw, limit=False)   # older names (a channel, an import) may be longer than a new one may be
+        stored = _ensure(con, n) if n else None
+        if stored != raw:   # spelled differently from the list ('AI' vs 'ai', spaces): one category, one spelling
+            con.execute(f"UPDATE books SET series=? WHERE {EPISODE} AND series=?", (stored, raw))
+            if not con.execute(f"SELECT 1 FROM books WHERE {EPISODE} AND series=?", (raw,)).fetchone():
+                con.execute("DELETE FROM media_categories WHERE name=? AND name<>?", (raw, stored or ""))
     con.commit()
 
 
@@ -221,7 +225,12 @@ def suggest(con, llm, ids: list[int]) -> list[dict]:
                 cat = norm(str((it or {}).get("category") or ""))
             except ValueError:
                 cat = None
+            if cat and cat in formats:
+                cat = None   # a publishing format is not a topic (see above)
             if not cat:
+                # remembered, so the automatic run does not pay for it again; 重新整理 or explicit ids retry it
+                con.execute("UPDATE books SET series_suggestion=? WHERE id=?",
+                            (json.dumps({"error": "AI 没给出分类"}, ensure_ascii=False), e["id"]))
                 out.append({"book_id": e["id"], "title": e["title"], "error": "没有给出分类"})
                 continue
             known = _find(con, cat)
