@@ -7,6 +7,8 @@ interface Props {
   embed: { kind: 'youtube' | 'bilibili'; id: string }
   startAt: number | null
   onTime?: (t: number) => void
+  /** YouTube reports the end (state 0); a Bilibili embed tells nothing, so a playlist waits for a tap there */
+  onEnded?: () => void
 }
 
 const YT = 'https://www.youtube.com'
@@ -22,7 +24,9 @@ const YT = 'https://www.youtube.com'
  * Bilibili's embed (player.bilibili.com/player.html) has no public API for reading the time, so a note asks
  * for the time by hand, and jumping reloads the player at ?t=.
  */
-export const EmbedPlayer = forwardRef<PlayerHandle, Props>(function EmbedPlayer({ episodeId, embed, startAt, onTime }, ref) {
+export const EmbedPlayer = forwardRef<PlayerHandle, Props>(function EmbedPlayer({ episodeId, embed, startAt, onTime, onEnded }, ref) {
+  const endedCb = useRef(onEnded)
+  endedCb.current = onEnded
   const frame = useRef<HTMLIFrameElement>(null)
   const time = useRef(startAt ?? 0)
   const playing = useRef(false)
@@ -53,6 +57,7 @@ export const EmbedPlayer = forwardRef<PlayerHandle, Props>(function EmbedPlayer(
           const was = playing.current
           playing.current = info.playerState === 1
           if (was && !playing.current) save()
+          if (was && info.playerState === 0) endedCb.current?.()
         }
         if (playing.current && Date.now() - lastSaved.current > 10_000) save()
       }

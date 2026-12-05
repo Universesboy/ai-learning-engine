@@ -23,6 +23,10 @@ interface Props {
   startAt: number | null
   durationHint: number | null
   onTime?: (t: number) => void
+  /** played to the end (a playlist moves on) */
+  onEnded?: () => void
+  /** start playing as soon as it can (the next episode of a playlist); a refused autoplay just waits for a tap */
+  autoPlay?: boolean
 }
 
 const RATES = [1, 1.25, 1.5, 1.75, 2]
@@ -38,7 +42,9 @@ const SAVE_EVERY_MS = 10_000
  * - After a network change the element is reloaded and returns to the last position.
  */
 export const MediaPlayer = forwardRef<PlayerHandle, Props>(function MediaPlayer(
-  { episodeId, src, kind, title, artist, startAt, durationHint, onTime }, ref) {
+  { episodeId, src, kind, title, artist, startAt, durationHint, onTime, onEnded, autoPlay }, ref) {
+  const endedCb = useRef(onEnded)
+  endedCb.current = onEnded
   const el = useRef<HTMLMediaElement | null>(null)
   const [playing, setPlaying] = useState(false)
   const [time, setTime] = useState(startAt ?? 0)
@@ -93,6 +99,7 @@ export const MediaPlayer = forwardRef<PlayerHandle, Props>(function MediaPlayer(
       const r = resumeAfterReload.current
       if (r) { a.currentTime = r.t; if (r.play) a.play().catch(() => {}); resumeAfterReload.current = null; return }
       if (startAt && startAt > 0) a.currentTime = startAt
+      if (autoPlay) { touched.current = true; a.play().catch(() => {}) }
     }
     a.addEventListener('loadedmetadata', onMeta)
     return () => a.removeEventListener('loadedmetadata', onMeta)
@@ -167,7 +174,7 @@ export const MediaPlayer = forwardRef<PlayerHandle, Props>(function MediaPlayer(
     src, preload: 'metadata' as const,
     onPlay: () => { setPlaying(true); syncPositionState() },
     onPause: () => { setPlaying(false); save(); syncPositionState() },
-    onEnded: () => { setPlaying(false); save(false, true) },
+    onEnded: () => { setPlaying(false); save(false, true); endedCb.current?.() },
     onTimeUpdate, onError, onRateChange: syncPositionState, onSeeked: syncPositionState,
     onDurationChange: () => { const d = el.current?.duration; if (d && isFinite(d)) { setDuration(d); knownDuration.current = d } },
   }

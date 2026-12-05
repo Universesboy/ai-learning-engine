@@ -4,6 +4,7 @@ import { api } from '../api'
 import { useApi } from '../hooks'
 import { ErrorBox, Skeleton, Toast } from '../components/ui'
 import { AddMedia, UploadQueue } from '../components/AddMedia'
+import { CategoryBar, UNSORTED } from '../components/Organize'
 import { EpisodeSummary, SearchHit, SourceType, SOURCE_LABEL, fmtDuration, fmtTime, sourceBase, sourceLink } from '../media'
 
 type Listen = 'all' | 'new' | 'listening' | 'done' | 'pending'
@@ -80,9 +81,8 @@ export default function MediaList({ type }: { type: SourceType }) {
   useEffect(() => { setSeries('全部'); setTier('全部'); setListen('all') }, [type])
 
   const eps = data?.episodes ?? []
-  const seriesList = useMemo(() => ['全部', ...Array.from(new Set(eps.map(e => e.series).filter(Boolean) as string[]))], [eps])
   const tiers = useMemo(() => ['全部', ...Array.from(new Set(eps.map(e => e.tier).filter(Boolean) as string[]))], [eps])
-  const shown = eps.filter(e => (series === '全部' || e.series === series) && (tier === '全部' || e.tier === tier)
+  const shown = eps.filter(e => (series === '全部' || (series === UNSORTED ? !e.series : e.series === series)) && (tier === '全部' || e.tier === tier)
     && (listen === 'all' || (listen === 'pending' ? e.transcript_status !== 'ready' : listenState(e) === listen)))
   const resume = eps.filter(e => listenState(e) === 'listening').sort((a, b) => (b.listened_at ?? '').localeCompare(a.listened_at ?? ''))[0]
 
@@ -105,6 +105,7 @@ export default function MediaList({ type }: { type: SourceType }) {
         <div>
           <div className="seg" role="tablist">
             {(['podcast', 'video'] as SourceType[]).map(t => <NavLink key={t} to={sourceBase(t)} className={({ isActive }) => `seg-item${isActive ? ' on' : ''}`}>{SOURCE_LABEL[t]}</NavLink>)}
+            <NavLink to="/playlists" className="seg-item">播放列表</NavLink>
             <NavLink to="/notes" className="seg-item">我的想法</NavLink>
           </div>
           <h1 style={{ marginTop: 12 }}>{SOURCE_LABEL[type]}</h1>
@@ -129,7 +130,7 @@ export default function MediaList({ type }: { type: SourceType }) {
             </Link>
           )}
           <div className="filters">
-            {seriesList.length > 2 && <div className="chips" role="group" aria-label="系列">{seriesList.map(s => <button key={s} className={`chip${s === series ? ' on' : ''}`} onClick={() => setSeries(s)}>{s}</button>)}</div>}
+            <CategoryBar type={type} value={series} onChange={setSeries} onChanged={reload} />
             <div className="chips" role="group" aria-label="档位和进度">
               {tiers.length > 2 && tiers.map(t => <button key={t} className={`chip${t === tier ? ' on' : ''}`} onClick={() => setTier(t)}>{t === '全部' ? '全部档位' : t}</button>)}
               {LISTEN.map(([k, l]) => <button key={k} className={`chip${k === listen ? ' on' : ''}`} onClick={() => setListen(k)}>{l}</button>)}

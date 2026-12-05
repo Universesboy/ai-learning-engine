@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
-from . import (crossbook, daily, dashboard, db, growth, ingest, insights, knowledge, maintenance, mastery, media, notes, pipeline,
+from . import (crossbook, daily, dashboard, db, growth, ingest, insights, knowledge, maintenance, mastery, media, notes, organize, pipeline,
                practice, profile, relations, shelf, teacher, transcribe, visuals)
 from .llm import cost_usd, make_llm
 
@@ -667,7 +667,7 @@ def _episode_or_404(book_id: int) -> dict:
 def media_list(type: str = "podcast"):
     if type not in media.SOURCE_TYPES:
         raise HTTPException(422, "type 只能是 podcast 或 video")
-    return {"episodes": media.episodes(con, type), "series": [s for s, _ in media.SERIES_RULES] + ["会员播客"]}
+    return {"episodes": media.episodes(con, type), "series": [c["name"] for c in organize.categories(con) if c["name"]]}
 
 
 @app.get("/api/media/search")
@@ -677,6 +677,163 @@ def media_search(q: str, type: str | None = None):
     if len(q.strip()) < 2:
         return []
     return media.search(con, q.strip(), type)
+
+
+# ---- episode categories (分类) and playlists -----------------------------------------------------------
+class CategoryName(BaseModel):
+    name: str
+
+
+class CategoryRename(BaseModel):
+    old: str
+    new: str
+    merge: bool = False
+
+
+class Names(BaseModel):
+    names: list[str]
+
+
+class Ids(BaseModel):
+    ids: list[int] | None = None
+    type: str | None = None
+    everything: bool = False
+
+
+def _type_or_none(type: str | None) -> str | None:
+    if type is not None and type not in media.SOURCE_TYPES:
+        raise HTTPException(422, "type 只能是 podcast 或 video")
+    return type
+
+
+def _organize(fn, *a, **k):
+    try:
+        return fn(*a, **k)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except FileExistsError as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+
+@app.get("/api/media/categories")
+def media_categories(type: str | None = None, everything: bool = False):
+    """The learner's categories with episode counts, and what AI 整理分类 would cover (count and estimate)."""
+    todo = organize.to_sort(con, _type_or_none(type), everything=everything)
+    return {"categories": organize.categories(con), "to_sort": len(todo),
+            "estimate_usd": organize.estimate(len(todo)), "batch": organize.BATCH,
+            "suggestions": organize.suggestions(con, type)}
+
+
+@app.post("/api/media/categories")
+def media_category_create(body: CategoryName):
+    return {"name": _organize(organize.create, con, body.name), "categories": organize.categories(con)}
+
+
+@app.patch("/api/media/categories")
+def media_category_rename(body: CategoryRename):
+    r = _organize(organize.rename, con, body.old, body.new, body.merge)
+    return {**r, "categories": organize.categories(con)}
+
+
+@app.post("/api/media/categories/delete")
+def media_category_delete(body: CategoryName):
+    r = _organize(organize.delete, con, body.name)
+    return {**r, "categories": organize.categories(con)}
+
+
+@app.post("/api/media/categories/order")
+def media_category_order(body: Names):
+    organize.reorder(con, body.names)
+    return {"categories": organize.categories(con)}
+
+
+@app.post("/api/media/categories/suggest")
+def media_category_suggest(body: Ids):
+    """AI suggestions for the given episodes (the page sends one batch at a time and shows progress), or for
+    the next batch of unsorted ones. Only suggestions are stored."""
+    ids = body.ids if body.ids is not None else organize.to_sort(con, _type_or_none(body.type), everything=body.everything)
+    ids = ids[:organize.BATCH]
+    try:
+        out = organize.suggest(con, llm(), ids)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(502, f"AI 分类失败：{str(e)[:200]}")
+    return {"suggestions": out, "remaining": len(organize.to_sort(con, body.type, everything=body.everything))}
+
+
+@app.post("/api/media/categories/accept")
+def media_category_accept(body: Ids):
+    n = organize.accept(con, body.ids, _type_or_none(body.type))
+    return {"accepted": n, "categories": organize.categories(con)}
+
+
+@app.post("/api/media/categories/dismiss")
+def media_category_dismiss(body: Ids):
+    organize.dismiss(con, body.ids or [])
+    return {"ok": True}
+
+
+class PlaylistIn(BaseModel):
+    name: str
+    book_ids: list[int] = []
+
+
+class PlaylistItem(BaseModel):
+    book_id: int
+
+
+class PlaylistOrder(BaseModel):
+    book_ids: list[int]
+
+
+@app.get("/api/playlists")
+def playlists_list():
+    return organize.playlists(con)
+
+
+@app.post("/api/playlists")
+def playlist_create(body: PlaylistIn):
+    pid = _organize(organize.create_playlist, con, body.name, body.book_ids)
+    return organize.playlist(con, pid)
+
+
+@app.get("/api/playlists/{pid}")
+def playlist_detail(pid: int):
+    return _organize(organize.playlist, con, pid)
+
+
+@app.patch("/api/playlists/{pid}")
+def playlist_rename(pid: int, body: PlaylistIn):
+    _organize(organize.rename_playlist, con, pid, body.name)
+    return organize.playlist(con, pid)
+
+
+@app.post("/api/playlists/{pid}/delete")
+def playlist_delete(pid: int):
+    _organize(organize.delete_playlist, con, pid)
+    return {"ok": True}
+
+
+@app.post("/api/playlists/{pid}/items")
+def playlist_add(pid: int, body: PlaylistItem):
+    added = _organize(organize.add, con, pid, body.book_id)
+    return {"added": added, **organize.playlist(con, pid)}
+
+
+@app.post("/api/playlists/{pid}/items/remove")
+def playlist_remove(pid: int, body: PlaylistItem):
+    _organize(organize.playlist, con, pid)
+    organize.remove(con, pid, body.book_id)
+    return organize.playlist(con, pid)
+
+
+@app.post("/api/playlists/{pid}/order")
+def playlist_order(pid: int, body: PlaylistOrder):
+    _organize(organize.reorder_playlist, con, pid, body.book_ids)
+    return organize.playlist(con, pid)
 
 
 @app.get("/api/media/{book_id}")
@@ -701,6 +858,8 @@ def media_detail(book_id: int):
         est = pipeline.estimate_map_cost(con, book_id, todo) if todo else None
     book = {k: ep[k] for k in ("id", "title", "source_type", "series", "tier", "published_at", "duration_sec",
                                "external_url", "transcript_status", "media_note", "media_mime")}
+    book["suggestion"] = organize.suggestion(ep.get("series_suggestion"))
+    book["playlists"] = organize.memberships(con, book_id)
     book["media_url"] = media.media_url(ep)
     book["embed"] = {"kind": ep["embed_kind"], "id": ep["embed_id"]} if ep.get("embed_kind") else None
     tr = None
@@ -762,8 +921,11 @@ class EpisodeEdit(BaseModel):
 @app.patch("/api/media/{book_id}")
 def media_edit(book_id: int, body: EpisodeEdit):
     _episode_or_404(book_id)
+    fields = body.model_dump(exclude_unset=True)
     try:
-        media.edit_episode(con, book_id, body.model_dump(exclude_unset=True))
+        if "series" in fields:
+            organize.set_category(con, book_id, fields.pop("series"))
+        media.edit_episode(con, book_id, fields)
     except ValueError as e:
         raise HTTPException(422, str(e))
     return {"ok": True}
