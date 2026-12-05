@@ -15,18 +15,14 @@ export const Icon = {
   podcast: I(<><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6" /></>),
   video: I(<><rect x="3" y="5" width="13" height="14" rx="2.5" /><path d="m16 10 5-3v10l-5-3" /></>),
   notes: I(<><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z" /><path d="m13.5 6.5 4 4" /></>),
+  media: I(<><path d="M4 13a8 8 0 0 1 16 0" /><rect x="3" y="13" width="4" height="7" rx="1.5" /><rect x="17" y="13" width="4" height="7" rx="1.5" /></>),
+  more: I(<><circle cx="5" cy="12" r="1.4" /><circle cx="12" cy="12" r="1.4" /><circle cx="19" cy="12" r="1.4" /></>),
   upload: I(<><path d="M12 15V3m0 0-4 4m4-4 4 4" /><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" /></>),
 }
 
+/** The app icon (lime page, forest-ink book), the same one on the iPhone home screen. */
 export function BrandMark() {
-  // concentric "development" rings: faint outline → saturated core
-  return (
-    <svg className="brand-mark" viewBox="0 0 26 26" aria-hidden="true">
-      <circle cx="13" cy="13" r="11.5" fill="none" stroke="var(--m-none)" strokeWidth="1.5" />
-      <circle cx="13" cy="13" r="7.5" fill="none" stroke="var(--m-apply)" strokeWidth="1.5" />
-      <circle cx="13" cy="13" r="3.5" fill="var(--m-mastered)" />
-    </svg>
-  )
+  return <img className="brand-mark" src="/icons/icon.svg" alt="" width={28} height={28} />
 }
 
 export const Dot = ({ status }: { status: Status }) => <span className={`dot st-${status}`} title={STATUS_LABEL[status]} />
@@ -69,7 +65,7 @@ export function ErrorBox({ message, retry }: { message: string; retry?: () => vo
   return (
     <div className="empty">
       <p className="error">{message}</p>
-      {retry && <button className="btn small" style={{ marginTop: 10 }} onClick={retry}>重新加载</button>}
+      {retry && <button className="btn small mt-3" onClick={retry}>重新加载</button>}
     </div>
   )
 }
@@ -119,11 +115,11 @@ export function RepairBanner({ onDone }: { onDone?: () => void }) {
 export function ComingSoon({ title, phase, intro, items }: { title: string; phase: string; intro: string; items: string[] }) {
   return (
     <div className="soon-page fade-in">
-      <div className="page-head"><div><span className="soon-badge">开发中（{phase}）</span><h1 style={{ marginTop: 12 }}>{title}</h1></div></div>
+      <div className="page-head"><div><span className="soon-badge">开发中（{phase}）</span><h1 className="mt-3">{title}</h1></div></div>
       <div className="panel">
         <p className="muted">{intro}</p>
         <ul className="soon-list">{items.map(i => <li key={i}>{i}</li>)}</ul>
-        <p className="faint" style={{ marginTop: 16 }}>这个页面目前没有数据，完成后会直接读取你的知识库，不会显示示例数据。</p>
+        <p className="faint mt-4">这个页面目前没有数据，完成后会直接读取你的知识库，不会显示示例数据。</p>
       </div>
     </div>
   )

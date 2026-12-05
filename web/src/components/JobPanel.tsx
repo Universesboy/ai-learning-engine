@@ -94,7 +94,7 @@ export function JobPanel({ bookId, onChange }: { bookId: number; onChange: () =>
       <div className="row">
         <div className="grow">
           <h2>{job.status === 'waiting' ? '结构已识别，等你确认' : job.status === 'failed' ? '处理中断' : '正在处理这本书'}</h2>
-          <p className="faint" style={{ marginTop: 2 }}>
+          <p className="faint mt-1">
             {job.status === 'waiting' && `已经切分出 ${pending} 章待整理的内容。整理知识点需要调用模型，确认后开始。`}
             {JOB_ACTIVE.includes(job.status) && (job.stage === 'knowledge'
               ? `正在整理知识点：${job.chapters_done} / ${job.chapters_total} 章，已提取 ${job.concepts} 个。完成的章节可以先学。可以离开这个页面，处理会在后台继续。`
@@ -104,7 +104,7 @@ export function JobPanel({ bookId, onChange }: { bookId: number; onChange: () =>
         </div>
         <b className="num job-pct">{pct(job.progress)}</b>
       </div>
-      <div className="meter" style={{ margin: '12px 0 4px' }}><i style={{ width: pct(job.progress), background: 'var(--iris)' }} /></div>
+      <div className="meter" style={{ margin: '12px 0 4px' }}><i style={{ width: pct(job.progress), background: 'var(--accent)' }} /></div>
 
       {job.status === 'waiting' && (
         <div className="row job-confirm">
@@ -118,10 +118,10 @@ export function JobPanel({ bookId, onChange }: { bookId: number; onChange: () =>
           <span className="faint">按 Claude 官方价格估算，实际花费记在这本书的用量里。</span>
         </div>
       )}
-      {job.status === 'failed' && <div className="row" style={{ marginTop: 10 }}><button className="btn primary small" disabled={busy} onClick={retry}>从失败的步骤继续</button></div>}
+      {job.status === 'failed' && <div className="row mt-3"><button className="btn primary small" disabled={busy} onClick={retry}>从失败的步骤继续</button></div>}
       {err && <p className="error">{err}</p>}
 
-      <button className="btn ghost small" style={{ marginTop: 8 }} aria-expanded={open} onClick={() => setOpen(!open)}>{open ? '收起处理步骤' : '查看处理步骤'}</button>
+      <button className="btn ghost small mt-2" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? '收起处理步骤' : '查看处理步骤'}</button>
       {open && <StageList stages={job.stages} />}
     </section>
   )

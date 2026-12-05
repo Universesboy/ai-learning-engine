@@ -56,7 +56,7 @@ function buildGraph(d: GraphData, view: View, types: Set<string>, books: Set<num
     agg.forEach((v, k) => {
       const [a, b] = k.split('-')
       if (g.hasNode(`ch${a}`) && g.hasNode(`ch${b}`))
-        g.addEdgeWithKey(k, `ch${a}`, `ch${b}`, { size: Math.min(6, 0.6 + v.n * 0.5), color: v.cross ? cssVar('--iris') : cssVar('--line-strong'), n: v.n })
+        g.addEdgeWithKey(k, `ch${a}`, `ch${b}`, { size: Math.min(6, 0.6 + v.n * 0.5), color: v.cross ? cssVar('--accent') : cssVar('--line-strong'), n: v.n })
     })
   } else {
     const focus = new Set(d.concepts.filter(c => c[1] === view.chapterId).map(c => c[0]))
@@ -178,14 +178,14 @@ export default function GraphPage() {
               <button className="btn ghost small close" onClick={() => setDetail(null)} aria-label="关闭">×</button>
               <h3>{detail.name}</h3>
               <p className="faint">《{detail.book_title}》，{detail.chapter_title}，p.{JSON.parse(detail.pages || '[]').join(', ')}</p>
-              <p style={{ marginTop: 8 }}>{detail.summary}</p>
-              <p style={{ marginTop: 8 }}><Link className="btn small" to={`/concept/${detail.id}`}>去学习这个知识点</Link></p>
-              <h4 style={{ marginTop: 14 }}>{detail.relations.length ? `${detail.relations.length} 条关系` : '还没有发现有依据的关系'}</h4>
+              <p className="mt-2">{detail.summary}</p>
+              <p className="mt-2"><Link className="btn small" to={`/concept/${detail.id}`}>去学习这个知识点</Link></p>
+              <h4 className="mt-3">{detail.relations.length ? `${detail.relations.length} 条关系` : '还没有发现有依据的关系'}</h4>
               {detail.relations.map(r => <RelationCard key={r.id} r={r} self={detail.id} />)}
             </aside>
           )}
         </div>
-        {view.level === 'chapter' && <p className="faint" style={{ marginTop: 8 }}>
+        {view.level === 'chapter' && <p className="faint mt-2">
           点的颜色是掌握程度（<Dot status="mastered" />已掌握 <Dot status="cannot_apply_yet" />还不会应用 <Dot status="shaky" />理解不牢 <Dot status="needs_relearning" />需要重学 <Dot status="not_started" />尚无测试），
           外圈是其他章节里与本章有关系的知识点。点击知识点看关系的原文依据。</p>}
       </section>

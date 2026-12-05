@@ -198,7 +198,7 @@ export const MediaPlayer = forwardRef<PlayerHandle, Props>(function MediaPlayer(
           </button>
           <span className="pbtn ghost" aria-hidden="true" />
         </div>
-        {error && <p className="error" style={{ marginTop: 6 }}>{error}</p>}
+        {error && <p className="error mt-2">{error}</p>}
       </div>
     </div>
   )

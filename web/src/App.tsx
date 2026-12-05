@@ -1,5 +1,5 @@
-import { lazy, Suspense } from 'react'
-import { NavLink, Route, Routes } from 'react-router-dom'
+import { lazy, Suspense, useEffect, useState } from 'react'
+import { Navigate, NavLink, Route, Routes, useLocation, useParams } from 'react-router-dom'
 import { BrandMark, Icon, Skeleton } from './components/ui'
 import { ThemePref, useTheme } from './hooks'
 import Overview from './pages/Overview'
@@ -16,18 +16,31 @@ const MediaList = lazy(() => import('./pages/MediaList'))
 const Episode = lazy(() => import('./pages/Episode'))
 const NotesPage = lazy(() => import('./pages/Notes'))
 
-const NAV = [
-  { to: '/', label: '总览', icon: Icon.overview, end: true },
-  { to: '/library', label: '知识库', icon: Icon.library },
-  { to: '/podcasts', label: '播客', icon: Icon.podcast },
-  { to: '/videos', label: '视频', icon: Icon.video, optional: true },
-  { to: '/notes', label: '我的想法', icon: Icon.notes, optional: true },
-  { to: '/review', label: '复习', icon: Icon.review },
-  { to: '/graph', label: '知识图谱', icon: Icon.graph },
-  { to: '/cross-book', label: '跨书学习', icon: Icon.cross, optional: true },
-  { to: '/insights', label: '学习洞察', icon: Icon.insights },
-  { to: '/growth', label: '个人成长', icon: Icon.growth },
+interface NavItem { to: string; label: string; icon: JSX.Element; end?: boolean; match?: string[] }
+const NAV: { group: string; items: NavItem[] }[] = [
+  { group: '学习', items: [
+    { to: '/', label: '今天', icon: Icon.overview, end: true },
+    { to: '/library', label: '知识库', icon: Icon.library, match: ['/concept'] },
+    { to: '/media', label: '听看', icon: Icon.media, match: ['/podcasts', '/videos'] },
+    { to: '/review', label: '复习', icon: Icon.review },
+  ] },
+  { group: '思考', items: [
+    { to: '/notes', label: '我的想法', icon: Icon.notes },
+    { to: '/graph', label: '知识图谱', icon: Icon.graph },
+    { to: '/cross-book', label: '跨书学习', icon: Icon.cross },
+  ] },
+  { group: '成长', items: [
+    { to: '/insights', label: '学习洞察', icon: Icon.insights },
+    { to: '/growth', label: '个人成长', icon: Icon.growth },
+  ] },
 ]
+const PRIMARY = NAV[0].items
+const SECONDARY = NAV.slice(1).flatMap(g => g.items)
+
+function isOn(n: NavItem, path: string) {
+  if (n.end) return path === n.to
+  return [n.to, ...(n.match ?? [])].some(p => path === p || path.startsWith(p + '/'))
+}
 
 function ThemeSwitch() {
   const [theme, setTheme] = useTheme()
@@ -39,27 +52,70 @@ function ThemeSwitch() {
   )
 }
 
+/** Phone: four main places plus 更多, a sheet with everything else (Apple HIG: at most five tabs). */
+function TabBar() {
+  const { pathname } = useLocation()
+  const [open, setOpen] = useState(false)
+  useEffect(() => setOpen(false), [pathname])
+  const moreOn = SECONDARY.some(n => isOn(n, pathname))
+  return (
+    <>
+      <nav className="tabbar" aria-label="主导航">
+        {PRIMARY.map(n => (
+          <NavLink key={n.to} to={n.to} className={`tab-link${isOn(n, pathname) ? ' active' : ''}`}>{n.icon}<span>{n.label}</span></NavLink>
+        ))}
+        <button className={`tab-link${moreOn || open ? ' active' : ''}`} aria-expanded={open} onClick={() => setOpen(o => !o)}>{Icon.more}<span>更多</span></button>
+      </nav>
+      {open && (
+        <div className="sheet-wrap" onClick={() => setOpen(false)}>
+          <div className="sheet" role="dialog" aria-label="更多" onClick={e => e.stopPropagation()}>
+            <div className="sheet-grip" />
+            {NAV.slice(1).map(g => (
+              <div key={g.group} className="sheet-group">
+                <p className="nav-group">{g.group}</p>
+                {g.items.map(n => <NavLink key={n.to} to={n.to} className={`nav-link${isOn(n, pathname) ? ' active' : ''}`}>{n.icon}<span>{n.label}</span></NavLink>)}
+              </div>
+            ))}
+            <div className="sheet-group"><p className="nav-group">外观</p><ThemeSwitch /></div>
+          </div>
+        </div>
+      )}
+    </>
+  )
+}
+
+function LegacyEpisode({ type }: { type: 'podcast' | 'video' }) {
+  const { id } = useParams()
+  return <Navigate replace to={`/media?type=${type}`} state={{ id }} />
+}
+
 export default function App() {
+  const { pathname } = useLocation()
   return (
     <div className="shell">
       <nav className="side" aria-label="主导航">
-        <div className="brand"><BrandMark />AI Learning Engine</div>
-        {NAV.map(n => (
-          <NavLink key={n.to} to={n.to} end={n.end} className={({ isActive }) => `nav-link${isActive ? ' active' : ''}${n.optional ? ' optional' : ''}`}>
-            {n.icon}<span>{n.label}</span>
-          </NavLink>
+        <div className="brand"><BrandMark /><span>学习引擎</span></div>
+        {NAV.map(g => (
+          <div key={g.group} className="nav-section">
+            <p className="nav-group">{g.group}</p>
+            {g.items.map(n => (
+              <NavLink key={n.to} to={n.to} className={`nav-link${isOn(n, pathname) ? ' active' : ''}`}>{n.icon}<span>{n.label}</span></NavLink>
+            ))}
+          </div>
         ))}
         <div className="side-foot"><ThemeSwitch /></div>
       </nav>
+      <TabBar />
       <main className="main">
         <Suspense fallback={<Skeleton h={320} />}>
           <Routes>
             <Route path="/" element={<Overview />} />
             <Route path="/library" element={<Library />} />
             <Route path="/library/:id" element={<BookDetail />} />
-            <Route path="/podcasts" element={<MediaList type="podcast" />} />
+            <Route path="/media" element={<MediaList />} />
+            <Route path="/podcasts" element={<LegacyEpisode type="podcast" />} />
             <Route path="/podcasts/:id" element={<Episode type="podcast" />} />
-            <Route path="/videos" element={<MediaList type="video" />} />
+            <Route path="/videos" element={<LegacyEpisode type="video" />} />
             <Route path="/videos/:id" element={<Episode type="video" />} />
             <Route path="/notes" element={<NotesPage />} />
             <Route path="/concept/:id" element={<ConceptPage />} />
@@ -68,7 +124,7 @@ export default function App() {
             <Route path="/cross-book" element={<CrossBook />} />
             <Route path="/insights" element={<Insights />} />
             <Route path="/growth" element={<Growth />} />
-            <Route path="*" element={<div className="empty">没有这个页面。<NavLink to="/" style={{ color: 'var(--iris)' }}>回到总览</NavLink></div>} />
+            <Route path="*" element={<div className="empty">没有这个页面。<NavLink to="/" style={{ color: 'var(--accent)' }}>回到今天</NavLink></div>} />
           </Routes>
         </Suspense>
       </main>

@@ -2,8 +2,8 @@ import { lazy, Suspense } from 'react'
 import { Link } from 'react-router-dom'
 import { BookSummary, ERR_LABEL, LEVEL_LABEL, Status, fmtDate, fmtDateTime, pct } from '../api'
 import { useApi } from '../hooks'
-import { sourceLink } from '../media'
-import { Cover, Dot, ErrorBox, Legend, Pill, RepairBanner, Skeleton, StatusMeter } from '../components/ui'
+import { EpisodeSummary, inProgress, mergeEpisodes, sourceLink } from '../media'
+import { Cover, Dot, Icon, ErrorBox, Legend, Pill, RepairBanner, Skeleton, StatusMeter } from '../components/ui'
 import type { FieldData } from '../components/MasteryField'
 
 const MasteryField = lazy(() => import('../components/MasteryField').then(m => ({ default: m.MasteryField })))
@@ -33,6 +33,9 @@ function headline(k: OverviewData['kpis']) {
 export default function Overview() {
   const { data, error, reload } = useApi<OverviewData>('/overview')
   const field = useApi<FieldData>('/field')
+  const pods = useApi<{ episodes: EpisodeSummary[] }>('/media?type=podcast')
+  const vids = useApi<{ episodes: EpisodeSummary[] }>('/media?type=video')
+  const listening = inProgress(mergeEpisodes(pods.data?.episodes, vids.data?.episodes) ?? [])[0]
 
   if (error) return <ErrorBox message={error} retry={reload} />
   if (!data) return <div className="stack"><Skeleton h={150} /><Skeleton h={320} /></div>
@@ -42,28 +45,41 @@ export default function Overview() {
     <div className="fade-in">
       <RepairBanner onDone={() => { reload(); field.reload() }} />
 
-      <section className="panel" style={{ marginBottom: 16 }}>
-        <div className="today">
-          <div className="today-text" style={{ flex: 1, minWidth: 240 }}>
-            <h1>{headline(k)}</h1>
-            <p className="muted" style={{ marginTop: 6 }}>
-              {k.attempts
-                ? `已测试 ${k.with_evidence} 个知识点，其中 ${k.mastered} 个达到掌握标准（需要通过应用题）。`
-                : '掌握度只来自你的答题表现：读过不等于掌握。从一个知识点的讲解和练习开始。'}
-            </p>
-          </div>
-          {k.due_today > 0
-            ? <Link className="btn primary" to="/review">开始复习</Link>
-            : data.learning[0]
-              ? <Link className="btn primary" to={sourceLink(data.learning[0].source_type, data.learning[0].id)}>继续学习</Link>
-              : <Link className="btn primary" to="/library">{k.books ? '选择一个知识点开始' : '导入书籍'}</Link>}
+      <section className="today-hero">
+        <p className="today-date">{new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })}</p>
+        <h1 className="today-title">{headline(k)}</h1>
+        <div className="today-queue">
+          <Link className={`queue-card q-review${k.due_today ? ' hot' : ''}`} to="/review">
+            <span className="queue-icon">{Icon.review}</span>
+            <span className="queue-label">复习</span>
+            <b className="num">{k.due_today ? `${k.due_today} 个到期` : '今天没有到期'}</b>
+            <span className="faint">{k.due_today ? '按遗忘曲线排好了，约 10 分钟' : '做过练习的知识点会自动安排'}</span>
+          </Link>
+          {listening
+            ? <Link className="queue-card q-listen" to={sourceLink(listening.kind, listening.id)}>
+                <span className="queue-icon">{Icon.media}</span>
+                <span className="queue-label">继续收听</span>
+                <b className="clamp2">{listening.title}</b>
+                <span className="resume-bar"><i style={{ width: `${Math.round((listening.listened ?? 0) * 100)}%` }} /></span>
+              </Link>
+            : <Link className="queue-card q-listen" to="/media">
+                <span className="queue-icon">{Icon.media}</span>
+                <span className="queue-label">听看</span>
+                <b>挑一集来听</b><span className="faint">边听边记想法</span>
+              </Link>}
+          <Link className="queue-card q-learn" to={data.learning[0] ? sourceLink(data.learning[0].source_type, data.learning[0].id) : '/library'}>
+            <span className="queue-icon">{Icon.library}</span>
+            <span className="queue-label">继续学习</span>
+            <b className="clamp2">{data.learning[0]?.title ?? (k.books ? '选一本书开始' : '导入第一本书')}</b>
+            <span className="faint">{data.learning[0] ? `${data.learning[0].mastered} / ${data.learning[0].concepts} 已掌握` : '讲解、练习、进复习'}</span>
+          </Link>
         </div>
-        <div className="figures">
-          <div className="figure"><b className="num">{k.mastered}<span className="faint"> / {k.concepts}</span></b><span className="faint">已掌握的知识点</span></div>
+        <div className="figures strip">
+          <div className="figure"><b className="num">{k.mastered}<span className="faint"> / {k.concepts}</span></b><span className="faint">已掌握</span></div>
           <div className="figure"><b className="num">{pct(k.mastery_rate)}</b><span className="faint">
             掌握率{k.mastered_change != null && k.mastered_change !== 0 ? `，近 7 天 ${k.mastered_change > 0 ? '+' : ''}${k.mastered_change}` : ''}</span></div>
-          <div className="figure"><b className="num">{k.due_today}</b><span className="faint">今日待复习</span></div>
-          <div className="figure"><b className="num">{k.books}</b><span className="faint">知识库中的书，{k.books_learning} 本在学</span></div>
+          <div className="figure"><b className="num">{k.with_evidence}</b><span className="faint">测过的知识点</span></div>
+          <div className="figure"><b className="num">{k.books}</b><span className="faint">本书，{k.books_learning} 本在学</span></div>
         </div>
       </section>
 
@@ -73,7 +89,7 @@ export default function Overview() {
             <div className="panel-head">
               <div>
                 <h2>知识掌握地图</h2>
-                <p className="faint" style={{ marginTop: 2 }}>每个点是一个知识点，按书和章节排列。复习过的知识点会随遗忘逐渐变淡。点击进入学习。</p>
+                <p className="faint mt-1">每个点是一个知识点，按书和章节排列。复习过的知识点会随遗忘逐渐变淡。点击进入学习。</p>
               </div>
             </div>
             <StatusMeter counts={data.status_counts} total={k.concepts} />
@@ -143,13 +159,13 @@ export default function Overview() {
                 </span>
               </Link>
             ))}
-            {!data.books.length && <div className="empty">知识库是空的。<Link to="/library" style={{ color: 'var(--iris)' }}>导入第一本书</Link></div>}
+            {!data.books.length && <div className="empty">知识库是空的。<Link to="/library" style={{ color: 'var(--accent)' }}>导入第一本书</Link></div>}
           </section>
 
           <section className="panel">
             <div className="panel-head"><h2>模型用量</h2></div>
             <p className="num"><b style={{ fontSize: 22 }}>${data.usage.usd.toFixed(2)}</b> <span className="faint">累计 {data.usage.calls} 次调用</span></p>
-            <p className="faint" style={{ marginTop: 4 }}>按 Claude 官方价格估算，每本书的花费在书籍详情里。</p>
+            <p className="faint mt-1">按 Claude 官方价格估算，每本书的花费在书籍详情里。</p>
           </section>
         </div>
       </div>

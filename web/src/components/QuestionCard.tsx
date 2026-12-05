@@ -44,13 +44,13 @@ export function QuestionCard({ q, onGraded }: { q: Question; onGraded: (g: Grade
       )}
       {!res && (
         <>
-          <div className="row conf" style={{ marginTop: 10 }} role="radiogroup" aria-label="你有多大把握">
+          <div className="row conf mt-3" role="radiogroup" aria-label="你有多大把握">
             <span className="faint">把握：</span>
             {CONFIDENCE.map(([v, label]) => (
               <button key={v} className="chip" role="radio" aria-checked={conf === v} aria-pressed={conf === v} onClick={() => setConf(conf === v ? null : v)}>{label}</button>
             ))}
           </div>
-          <div className="row" style={{ marginTop: 10 }}>
+          <div className="row mt-3">
             <button className="btn primary small" disabled={busy || !resp.trim()} onClick={submit}>{busy ? '判分中……' : '提交回答'}</button>
           </div>
         </>
@@ -60,8 +60,8 @@ export function QuestionCard({ q, onGraded }: { q: Question; onGraded: (g: Grade
         <div className="feedback fade-in">
           <p><b className="num" style={{ color: res.score >= 0.7 ? 'var(--m-mastered)' : 'var(--m-relearn)' }}>{pct(res.score)}</b>
             {res.error_type !== 'none' && <span className="muted">　错因：{ERR_LABEL[res.error_type] ?? res.error_type}</span>}</p>
-          <div style={{ marginTop: 6 }}><Markdown text={res.feedback} /></div>
-          <p className="faint" style={{ marginTop: 6 }}>
+          <div className="mt-2"><Markdown text={res.feedback} /></div>
+          <p className="faint mt-2">
             {LEVEL_LABEL[res.dim]}现在 {after ? Math.round(after.shown) : '—'} 分，整体状态：{STATUS_LABEL[res.status.status]}。
             {res.counted ? `${LEVEL_LABEL[res.dim]}下次复习 ${res.next_review.slice(0, 10)}。` : '今天已经复习过这个维度，这次只计入分数，不重复安排复习。'}
           </p>

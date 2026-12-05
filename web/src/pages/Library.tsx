@@ -44,7 +44,7 @@ function BookCard({ b, onAccept }: { b: BookSummary; onAccept: (b: BookSummary, 
       </div>
       <div>
         <StatusMeter counts={{ mastered: b.mastered }} total={b.concepts} />
-        <p className="faint" style={{ marginTop: 6 }}>
+        <p className="faint mt-2">
           {b.started ? `已测试 ${b.started} 个知识点，${b.weak} 个薄弱` : '还没有开始测试'}
         </p>
       </div>
@@ -155,7 +155,7 @@ export default function Library() {
               </div>
             </section>
           ))}
-          <div className="grid books" style={{ marginTop: 24 }}>
+          <div className="grid books mt-5">
             <Upload onDone={(id, dup, coll) => {
               if (dup) setToast('这本书已经在知识库里了')
               else if (coll) setToast('已追加到合集，新文章会作为新章节出现')
