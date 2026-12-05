@@ -51,7 +51,20 @@ export interface EpisodeSummary {
   duration_sec: number | null; transcript_status: 'ready' | 'pending' | 'importing' | null; media_note: string | null
   external_url: string | null; position_sec: number | null; completed_at: string | null; listened_at: string | null
   listened: number | null; concepts: number; concepts_started: number; chapters: number; chapters_mapped: number
+  suggestion: CategorySuggestion | null
 }
+
+/** 分类: the learner's own names; name null is the 未分类 row. Counts per kind. */
+export interface Category { name: string | null; podcast: number; video: number }
+export interface CategorySuggestion { category: string; new: boolean; reason: string }
+export interface SuggestionRow extends CategorySuggestion { book_id: number; title: string; source_type: SourceType; current: string | null; error?: string }
+export interface CategoryInfo { categories: Category[]; to_sort: number; estimate_usd: number; batch: number; suggestions: SuggestionRow[] }
+export interface PlaylistSummary { id: number; name: string; count: number; duration_sec: number; done: number; updated_at: string }
+export interface PlaylistItem {
+  id: number; title: string; source_type: SourceType; series: string | null; published_at: string | null
+  duration_sec: number | null; transcript_status: string | null; position_sec: number | null; completed_at: string | null; listened: number | null
+}
+export interface Playlist { id: number; name: string; items: PlaylistItem[] }
 
 export interface Cite { page: number; t: number | null }
 export type EpisodeConcept = Concept & { cites: Cite[] }
@@ -67,6 +80,7 @@ export interface EpisodeDetail {
     id: number; title: string; source_type: SourceType; series: string | null; tier: string | null; published_at: string | null
     duration_sec: number | null; external_url: string | null; transcript_status: string | null; media_note: string | null
     media_mime: string | null; media_url: string | null; embed: { kind: 'youtube' | 'bilibili'; id: string } | null
+    suggestion: CategorySuggestion | null; playlists: number[]
   }
   transcribe: { available: boolean; estimate_usd: number | null; status: 'running' | 'done' | 'failed' | null; error: string | null } | null
   notes: Note[]

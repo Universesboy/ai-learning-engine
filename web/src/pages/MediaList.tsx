@@ -6,6 +6,7 @@ import { ErrorBox, Skeleton, Toast } from '../components/ui'
 import { AddMedia, UploadQueue } from '../components/AddMedia'
 import { Ep, EpisodeSummary, SearchHit, SourceType, fmtDuration, fmtTime, inProgress, mergeEpisodes, sourceLink } from '../media'
 import { EpTile, ResumeCard, Ring } from '../components/MediaBits'
+import { CategoryBar, UNSORTED } from '../components/Organize'
 
 type Listen = 'all' | 'new' | 'listening' | 'done' | 'pending'
 const LISTEN: [Listen, string][] = [['all', '全部'], ['new', '未听'], ['listening', '在听'], ['done', '听完'], ['pending', '待转录']]
@@ -96,9 +97,8 @@ export default function MediaList() {
   useEffect(() => { setSeries('全部'); setTier('全部'); setListen('all') }, [kind])
 
   const eps = data?.episodes ?? []
-  const seriesList = useMemo(() => ['全部', ...Array.from(new Set(eps.map(e => e.series).filter(Boolean) as string[]))], [eps])
   const tiers = useMemo(() => ['全部', ...Array.from(new Set(eps.map(e => e.tier).filter(Boolean) as string[]))], [eps])
-  const shown = eps.filter(e => (series === '全部' || e.series === series) && (tier === '全部' || e.tier === tier)
+  const shown = eps.filter(e => (series === '全部' || (series === UNSORTED ? !e.series : e.series === series)) && (tier === '全部' || e.tier === tier)
     && (listen === 'all' || (listen === 'pending' ? e.transcript_status !== 'ready' : listenState(e) === listen)))
   const resuming = inProgress(eps).slice(0, 4)
   const groups: [string, Ep[]][] = []
@@ -128,6 +128,7 @@ export default function MediaList() {
         <div className="row">
           <input ref={file} type="file" accept=".zip" hidden onChange={e => { const f = e.target.files?.[0]; if (f) importBundle(f); e.target.value = '' }} />
           <button className="btn small ghost" disabled={importing} onClick={() => file.current?.click()} title="scripts/import_podcasts.py --bundle 生成的导入包（批量导入目录和字幕）">{importing ? '导入中……' : '导入包'}</button>
+          <Link className="btn small" to="/playlists">播放列表</Link>
           <AddMedia type={type} onAdded={reload} />
         </div>
       </div>
@@ -145,7 +146,7 @@ export default function MediaList() {
             </section>
           )}
           <div className="filters">
-            {seriesList.length > 2 && <div className="chips" role="group" aria-label="分类">{seriesList.map(s => <button key={s} className={`chip${s === series ? ' on' : ''}`} onClick={() => setSeries(s)}>{s === '全部' ? '全部分类' : s}</button>)}</div>}
+            <CategoryBar type={kind} value={series} onChange={setSeries} onChanged={reload} />
             <div className="filter-selects">
               <select className="select small" value={listen} onChange={e => setListen(e.target.value as Listen)} aria-label="收听进度">
                 {LISTEN.map(([k, l]) => <option key={k} value={k}>{k === 'all' ? '全部进度' : l}</option>)}

@@ -15,13 +15,14 @@ const Growth = lazy(() => import('./pages/Growth'))
 const MediaList = lazy(() => import('./pages/MediaList'))
 const Episode = lazy(() => import('./pages/Episode'))
 const NotesPage = lazy(() => import('./pages/Notes'))
+const Playlists = lazy(() => import('./pages/Playlists'))
 
 interface NavItem { to: string; label: string; icon: JSX.Element; end?: boolean; match?: string[] }
 const NAV: { group: string; items: NavItem[] }[] = [
   { group: '学习', items: [
     { to: '/', label: '今天', icon: Icon.overview, end: true },
     { to: '/library', label: '知识库', icon: Icon.library, match: ['/concept'] },
-    { to: '/media', label: '听看', icon: Icon.media, match: ['/podcasts', '/videos'] },
+    { to: '/media', label: '听看', icon: Icon.media, match: ['/podcasts', '/videos', '/playlists'] },
     { to: '/review', label: '复习', icon: Icon.review },
   ] },
   { group: '思考', items: [
@@ -118,6 +119,8 @@ export default function App() {
             <Route path="/videos" element={<LegacyEpisode type="video" />} />
             <Route path="/videos/:id" element={<Episode type="video" />} />
             <Route path="/notes" element={<NotesPage />} />
+            <Route path="/playlists" element={<Playlists />} />
+            <Route path="/playlists/:id" element={<Playlists />} />
             <Route path="/concept/:id" element={<ConceptPage />} />
             <Route path="/review" element={<Review />} />
             <Route path="/graph" element={<GraphPage />} />

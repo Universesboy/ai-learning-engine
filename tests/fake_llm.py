@@ -65,6 +65,14 @@ class FakeLLM:
             return json.dumps({"by_book": [{"book": "Econ", "views": [{"text": "作者认为需求向下倾斜", "cites": [first], "quote": ps[first].strip()[:20]}]}],
                                "synthesis": [{"text": "两本书一致", "cites": [first], "quote": "这句不在原文里面"}], "gaps": ""})
         if purpose == "category":
+            if "id=" in user:   # episodes, a batch: 美股 titles get a new name, the rest an existing one, one is skipped
+                items = []
+                for i, title in re.findall(r"- id=(\d+) \[[^\]]*\] ([^\n]+)", user):
+                    if "跳过" in title:
+                        continue
+                    cat = "美股投资" if "美股" in title else "会员播客" if "格式" in title else "人物背景"
+                    items.append({"id": int(i), "category": cat, "new": cat == "美股投资", "reason": f"标题讲{cat}"})
+                return json.dumps({"items": items})
             return json.dumps({"category": "经济", "reason": "讲需求与供给的经济学教材"})
         raise AssertionError(purpose)
 
