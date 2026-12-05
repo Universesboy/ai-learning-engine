@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import shutil
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -150,14 +151,22 @@ async def upload(file: UploadFile, title: str | None = None, domain: str = "gene
         raise HTTPException(404, "合集不存在")
     if category and category not in shelf.CATEGORIES:
         raise HTTPException(422, f"分类只能是：{'、'.join(shelf.CATEGORIES)}")
-    dest = DATA / "books" / Path(file.filename).name
+    name = Path((file.filename or "").replace("\\", "/")).name
+    if not name.strip(". "):  # "", ".", "..": would land on (or replace) the books folder itself
+        raise HTTPException(422, "文件名无效")
+    dest = DATA / "books" / name
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_suffix(dest.suffix + ".part")
+    # One temp file per upload: two uploads of the same name at once must not write into each other.
+    tmp = dest.with_name(f".{name}.{uuid.uuid4().hex[:12]}.part")
     h = hashlib.sha256()
-    with tmp.open("wb") as f:
-        while chunk := await file.read(1 << 20):
-            h.update(chunk)
-            f.write(chunk)
+    try:
+        with tmp.open("wb") as f:
+            while chunk := await file.read(1 << 20):
+                h.update(chunk)
+                f.write(chunk)
+    except BaseException:  # upload cut off: leave no half file behind
+        tmp.unlink(missing_ok=True)
+        raise
     sha = h.hexdigest()
     dup = con.execute("SELECT id FROM books WHERE file_sha256=?", (sha,)).fetchone()
     merged = None if dup else con.execute("SELECT m.book_id id FROM merged_files m JOIN books b ON b.id=m.book_id "
