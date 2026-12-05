@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import { useApi } from '../hooks'
@@ -84,10 +84,12 @@ export default function MediaList() {
   const pods = useApi<{ episodes: EpisodeSummary[]; series: string[] }>('/media?type=podcast')
   const vids = useApi<{ episodes: EpisodeSummary[]; series: string[] }>('/media?type=video')
   const error = pods.error || vids.error
-  const reload = () => { pods.reload(); vids.reload() }
-  const merged = mergeEpisodes(pods.data?.episodes, vids.data?.episodes)
-  const data = merged ? { episodes: merged.filter(e => kind === 'all' || e.kind === kind) } : null
-  const type: SourceType = kind === 'video' ? 'video' : 'podcast'
+  const { reload: reloadPods } = pods, { reload: reloadVids } = vids
+  const reload = useCallback(() => { reloadPods(); reloadVids() }, [reloadPods, reloadVids])
+  const data = useMemo(() => {
+    const merged = mergeEpisodes(pods.data?.episodes, vids.data?.episodes)
+    return merged ? { episodes: merged.filter(e => kind === 'all' || e.kind === kind) } : null
+  }, [pods.data, vids.data, kind])
   const [series, setSeries] = useState('全部')
   const [tier, setTier] = useState('全部')
   const [listen, setListen] = useState<Listen>('all')
@@ -96,7 +98,7 @@ export default function MediaList() {
   const file = useRef<HTMLInputElement>(null)
   useEffect(() => { setSeries('全部'); setTier('全部'); setListen('all') }, [kind])
 
-  const eps = data?.episodes ?? []
+  const eps = useMemo(() => data?.episodes ?? [], [data])
   const tiers = useMemo(() => ['全部', ...Array.from(new Set(eps.map(e => e.tier).filter(Boolean) as string[]))], [eps])
   const shown = eps.filter(e => (series === '全部' || (series === UNSORTED ? !e.series : e.series === series)) && (tier === '全部' || e.tier === tier)
     && (listen === 'all' || (listen === 'pending' ? e.transcript_status !== 'ready' : listenState(e) === listen)))
@@ -129,13 +131,13 @@ export default function MediaList() {
           <input ref={file} type="file" accept=".zip" hidden onChange={e => { const f = e.target.files?.[0]; if (f) importBundle(f); e.target.value = '' }} />
           <button className="btn small ghost" disabled={importing} onClick={() => file.current?.click()} title="scripts/import_podcasts.py --bundle 生成的导入包（批量导入目录和字幕）">{importing ? '导入中……' : '导入包'}</button>
           <Link className="btn small" to="/playlists">播放列表</Link>
-          <AddMedia type={type} onAdded={reload} />
+          <AddMedia type={kind} onAdded={reload} />
         </div>
       </div>
       <div className="seg kinds" role="group" aria-label="类型">
         {KINDS.map(([k, l]) => <button key={k} className={`seg-item${k === kind ? ' on' : ''}`} aria-pressed={k === kind} onClick={() => setParams(k === 'all' ? {} : { type: k }, { replace: true })}>{l}</button>)}
       </div>
-      <UploadQueue type={type} />
+      <UploadQueue />
       {!data ? <Skeleton h={300} /> : (
         <div className="stack">
           <Search type={kind === 'all' ? null : kind} />

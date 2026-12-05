@@ -584,6 +584,7 @@ a.ep-row:hover .ep-row-title { color: var(--accent); }
 .cue-note { flex: none; margin-left: auto; color: var(--accent); font-size: 13px; padding-top: 2px; }
 @media (max-width: 760px) {
   .note-fab { bottom: calc(74px + env(safe-area-inset-bottom)); right: 14px; height: 46px; }
+  .toast { left: 16px; right: 16px; bottom: calc(74px + env(safe-area-inset-bottom)); }
   .nc-hint { flex-basis: 100%; order: 3; }
   .uq-row { align-items: flex-start; }
 }

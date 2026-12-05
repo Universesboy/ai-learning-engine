@@ -16,15 +16,15 @@ const label = (n: string | null) => n ?? '未分类'
 export function CategoryBar({ type: kind, value, onChange, onChanged }: {
   type: SourceType | 'all'; value: string; onChange: (v: string) => void; onChanged: () => void
 }) {
-  // 全部 (podcasts and videos together) counts both; managing and AI sorting work on podcasts there
-  const type: SourceType = kind === 'video' ? 'video' : 'podcast'
+  // 全部 (podcasts and videos together): counts, AI sorting and suggestions cover both kinds
+  const type: SourceType | null = kind === 'all' ? null : kind
   const n = (c: Category) => kind === 'all' ? c.podcast + c.video : c[kind]
   const [info, setInfo] = useState<CategoryInfo | null>(null)
   const [open, setOpen] = useState(false)
   const [everything, setEverything] = useState(false)
   const load = async () => {
     try {
-      const r = await api<CategoryInfo>(`/media/categories?type=${type}${everything ? '&everything=true' : ''}`)
+      const r = await api<CategoryInfo>(`/media/categories?${type ? `type=${type}&` : ''}everything=${everything}`)
       setInfo(r)
       // the filtered category was renamed, merged or deleted: show everything rather than an empty list
       if (value !== '全部' && value !== UNSORTED && !r.categories.some(c => c.name === value)) onChange('全部')
@@ -55,7 +55,7 @@ export function CategoryBar({ type: kind, value, onChange, onChanged }: {
 }
 
 function CategoryPanel({ type, info, onChanged, onFilter, everything, setEverything }: {
-  type: SourceType; info: CategoryInfo; onChanged: () => void; onFilter: (v: string) => void
+  type: SourceType | null; info: CategoryInfo; onChanged: () => void; onFilter: (v: string) => void
   everything: boolean; setEverything: (v: boolean) => void
 }) {
   const [name, setName] = useState('')
@@ -86,13 +86,14 @@ function CategoryPanel({ type, info, onChanged, onFilter, everything, setEveryth
 }
 
 function CategoryRow({ c, type, first, last, busy, onRun, onFilter, order }: {
-  c: Category & { name: string }; type: SourceType; first: boolean; last: boolean; busy: boolean
+  c: Category & { name: string }; type: SourceType | null; first: boolean; last: boolean; busy: boolean
   onRun: (f: () => Promise<unknown>, ok?: string) => Promise<void>; onFilter: (v: string) => void; order: string[]
 }) {
   const [editing, setEditing] = useState(false)
   const [val, setVal] = useState(c.name)
   const [ask, setAsk] = useState<string | null>(null)
-  const other = type === 'podcast' ? c.video : c.podcast
+  const other = type === 'podcast' ? c.video : type === 'video' ? c.podcast : 0
+  const count = type ? c[type] : c.podcast + c.video
   const move = (d: -1 | 1) => {
     const i = order.indexOf(c.name); const n = [...order]; [n[i], n[i + d]] = [n[i + d], n[i]]
     onRun(() => post('/media/categories/order', { names: n }))
@@ -117,7 +118,7 @@ function CategoryRow({ c, type, first, last, busy, onRun, onFilter, order }: {
       ) : (
         <>
           <button className="link-btn grow cat-name" onClick={() => onFilter(c.name)}>{c.name}</button>
-          <span className="faint num">{c[type]} 集{other ? `（另有 ${other} 个${type === 'podcast' ? '视频' : '播客'}）` : ''}</span>
+          <span className="faint num">{count} 集{other ? `（另有 ${other} 个${type === 'podcast' ? '视频' : '播客'}）` : ''}</span>
           <span className="cat-actions">
             <button className="icon-btn" disabled={busy || first} onClick={() => move(-1)} aria-label="上移">↑</button>
             <button className="icon-btn" disabled={busy || last} onClick={() => move(1)} aria-label="下移">↓</button>
@@ -137,7 +138,7 @@ function CategoryRow({ c, type, first, last, busy, onRun, onFilter, order }: {
 
 /** AI 整理分类: estimate → confirm → batches (progress, a failed batch can be retried) → review. */
 function AiSort({ type, info, onChanged, everything, setEverything }: {
-  type: SourceType; info: CategoryInfo; onChanged: () => void; everything: boolean; setEverything: (v: boolean) => void
+  type: SourceType | null; info: CategoryInfo; onChanged: () => void; everything: boolean; setEverything: (v: boolean) => void
 }) {
   const [state, setState] = useState<'idle' | 'running'>('idle')
   const [done, setDone] = useState(0)
@@ -156,7 +157,7 @@ function AiSort({ type, info, onChanged, everything, setEverything }: {
       }
     } catch (e: any) { setErr(`${e.message}。已生成的建议都保留了，可以再点一次继续。`) } finally { setState('idle'); onChanged() }
   }
-  const rows = info.suggestions.filter(s => s.source_type === type)
+  const rows = info.suggestions.filter(s => !type || s.source_type === type)
   return (
     <div className="cat-ai">
       <div className="row cat-ai-head">
@@ -179,7 +180,7 @@ function AiSort({ type, info, onChanged, everything, setEverything }: {
   )
 }
 
-function Suggestions({ rows, type, onChanged }: { rows: SuggestionRow[]; type: SourceType; onChanged: () => void }) {
+function Suggestions({ rows, type, onChanged }: { rows: SuggestionRow[]; type: SourceType | null; onChanged: () => void }) {
   const [busy, setBusy] = useState(false)
   const act = async (f: () => Promise<unknown>) => { setBusy(true); try { await f() } finally { setBusy(false); onChanged() } }
   const fresh = Array.from(new Set(rows.filter(r => r.new).map(r => r.category)))

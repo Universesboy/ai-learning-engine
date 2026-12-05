@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
-import { Navigate, NavLink, Route, Routes, useLocation, useParams } from 'react-router-dom'
+import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom'
 import { BrandMark, Icon, Skeleton } from './components/ui'
 import { ThemePref, useTheme } from './hooks'
 import Overview from './pages/Overview'
@@ -58,6 +58,12 @@ function TabBar() {
   const { pathname } = useLocation()
   const [open, setOpen] = useState(false)
   useEffect(() => setOpen(false), [pathname])
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open])
   const moreOn = SECONDARY.some(n => isOn(n, pathname))
   return (
     <>
@@ -74,7 +80,7 @@ function TabBar() {
             {NAV.slice(1).map(g => (
               <div key={g.group} className="sheet-group">
                 <p className="nav-group">{g.group}</p>
-                {g.items.map(n => <NavLink key={n.to} to={n.to} className={`nav-link${isOn(n, pathname) ? ' active' : ''}`}>{n.icon}<span>{n.label}</span></NavLink>)}
+                {g.items.map(n => <NavLink key={n.to} to={n.to} onClick={() => setOpen(false)} className={`nav-link${isOn(n, pathname) ? ' active' : ''}`}>{n.icon}<span>{n.label}</span></NavLink>)}
               </div>
             ))}
             <div className="sheet-group"><p className="nav-group">外观</p><ThemeSwitch /></div>
@@ -85,9 +91,9 @@ function TabBar() {
   )
 }
 
-function LegacyEpisode({ type }: { type: 'podcast' | 'video' }) {
-  const { id } = useParams()
-  return <Navigate replace to={`/media?type=${type}`} state={{ id }} />
+/** The old 播客 and 视频 list pages are one page now; their links keep working. Episode links are unchanged. */
+function OldListRedirect({ type }: { type: 'podcast' | 'video' }) {
+  return <Navigate replace to={`/media?type=${type}`} />
 }
 
 export default function App() {
@@ -114,9 +120,9 @@ export default function App() {
             <Route path="/library" element={<Library />} />
             <Route path="/library/:id" element={<BookDetail />} />
             <Route path="/media" element={<MediaList />} />
-            <Route path="/podcasts" element={<LegacyEpisode type="podcast" />} />
+            <Route path="/podcasts" element={<OldListRedirect type="podcast" />} />
             <Route path="/podcasts/:id" element={<Episode type="podcast" />} />
-            <Route path="/videos" element={<LegacyEpisode type="video" />} />
+            <Route path="/videos" element={<OldListRedirect type="video" />} />
             <Route path="/videos/:id" element={<Episode type="video" />} />
             <Route path="/notes" element={<NotesPage />} />
             <Route path="/playlists" element={<Playlists />} />
