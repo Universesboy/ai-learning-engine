@@ -16,8 +16,9 @@ export type UploadStatus = 'queued' | 'uploading' | 'registering' | 'subtitles' 
 export interface UploadItem {
   id: string; name: string; size: number; sourceType: SourceType; status: UploadStatus
   sent: number; error?: string; bookId?: number; subtitle?: File; file: File
+  cancelled?: boolean; xhr?: XMLHttpRequest
 }
-interface Saved { key: string; uploadId: string; partSize: number; parts: { partNumber: number; etag: string }[] }
+interface Saved { key: string; uploadId: string; partSize: number; parts: { partNumber: number; etag: string }[]; completed?: boolean }
 
 const MEDIA_RE = /\.(m4a|mp3|aac|ogg|opus|wav|mp4|m4v|webm|mov)$/i
 const SUB_RE = /\.(vtt|srt)$/i
@@ -54,7 +55,10 @@ export function addFiles(files: File[], sourceType: SourceType): string[] {
   const used = new Set<File>()
   for (const f of media) {
     if (items.some(i => i.file === f || (i.name === f.name && i.size === f.size && !['failed', 'done', 'exists'].includes(i.status)))) continue
-    const sub = subs.find(s => stem(s.name) === stem(f.name) || stem(s.name).startsWith(stem(f.name)))
+    // exact name first; a looser prefix match only when nothing matches exactly (ep1 must not take ep10's)
+    const free = subs.filter(s => !used.has(s))
+    const sub = free.find(s => stem(s.name) === stem(f.name))
+      ?? free.find(s => stem(s.name).startsWith(stem(f.name) + '.') && !media.some(m => m !== f && stem(s.name) === stem(m.name)))
     if (sub) used.add(sub)
     items.push({ id: Math.random().toString(36).slice(2), name: f.name, size: f.size, file: f, subtitle: sub,
       sourceType: VIDEO_RE.test(f.name) && sourceType === 'podcast' && f.type.startsWith('video') ? 'video' : sourceType,
@@ -74,6 +78,8 @@ export function retry(id: string) {
 export async function cancel(id: string) {
   const it = items.find(i => i.id === id)
   if (!it) return
+  it.cancelled = true
+  it.xhr?.abort()
   const s = loadSaved(it.file)
   if (s) { storeSaved(it.file, null); post('/upload/abort', { key: s.key, uploadId: s.uploadId }).catch(() => {}) }
   items = items.filter(i => i !== it)
@@ -94,9 +100,10 @@ function probeDuration(f: File): Promise<number | null> {
   })
 }
 
-function putPart(url: string, blob: Blob, onProgress: (n: number) => void): Promise<{ partNumber: number; etag: string }> {
+function putPart(it: UploadItem, url: string, blob: Blob, onProgress: (n: number) => void): Promise<{ partNumber: number; etag: string }> {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest()
+    it.xhr = x
     x.open('PUT', url)
     x.timeout = 10 * 60_000
     x.upload.onprogress = e => onProgress(e.loaded)
@@ -107,44 +114,59 @@ function putPart(url: string, blob: Blob, onProgress: (n: number) => void): Prom
       else reject(Object.assign(new Error(j?.detail || `分片上传失败（${x.status}）`), { status: x.status }))
     }
     x.onerror = () => reject(new Error('网络中断'))
+    x.onabort = () => reject(new Cancelled())
     x.ontimeout = () => reject(new Error('上传超时'))
     x.send(blob)
   })
 }
 
+class Cancelled extends Error { constructor() { super('已取消') } }
+class StaleSession extends Error {}
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
 
-async function uploadOne(it: UploadItem) {
+async function uploadOne(it: UploadItem, fresh = false) {
   const f = it.file
+  const check = () => { if (it.cancelled) throw new Cancelled() }
   set(it, { status: 'uploading', error: undefined })
   const found = await api<{ episode: { id: number } | null }>(`/media/uploaded/find?name=${encodeURIComponent(f.name)}&size=${f.size}`)
   if (found.episode) { storeSaved(f, null); set(it, { status: 'exists', bookId: found.episode.id }); return }
   const duration = await probeDuration(f)
-  let s = loadSaved(f)
+  let s = fresh ? null : loadSaved(f)
+  check()
   if (!s) {
     const c = await post<{ key: string; uploadId: string; partSize: number }>('/upload/create', { name: f.name, size: f.size, type: f.type || null })
     s = { ...c, parts: [] }
     storeSaved(f, s)
   }
-  const total = Math.max(1, Math.ceil(f.size / s.partSize))
-  for (let n = s.parts.length + 1; n <= total; n++) {
-    const blob = f.slice((n - 1) * s.partSize, Math.min(f.size, n * s.partSize))
-    const base = (n - 1) * s.partSize
-    for (let attempt = 0; ; attempt++) {
-      try {
-        const p = await putPart(`/api/upload/part?key=${encodeURIComponent(s.key)}&uploadId=${encodeURIComponent(s.uploadId)}&part=${n}`,
-          blob, loaded => set(it, { sent: base + loaded }))
-        s.parts.push(p)
-        storeSaved(f, s)
-        break
-      } catch (e: any) {
-        if (e.status === 409 && attempt === 0 && n === 1) { storeSaved(f, null); throw new Error('上传会话已失效，请重试') }
-        if (attempt >= 4) throw e
-        await sleep(1500 * 2 ** attempt)   // a lock screen or a network switch: wait and try the part again
+  if (!s.completed) {
+    const total = Math.max(1, Math.ceil(f.size / s.partSize))
+    for (let n = s.parts.length + 1; n <= total; n++) {
+      const blob = f.slice((n - 1) * s.partSize, Math.min(f.size, n * s.partSize))
+      const base = (n - 1) * s.partSize
+      for (let attempt = 0; ; attempt++) {
+        check()
+        try {
+          const p = await putPart(it, `/api/upload/part?key=${encodeURIComponent(s.key)}&uploadId=${encodeURIComponent(s.uploadId)}&part=${n}`,
+            blob, loaded => set(it, { sent: base + loaded }))
+          check()
+          s.parts.push(p)
+          storeSaved(f, s)
+          break
+        } catch (e: any) {
+          if (e instanceof Cancelled) throw e
+          // the server no longer knows this upload (expired or aborted): start it again from the beginning
+          if (e.status === 404 || e.status === 409) throw new StaleSession()
+          if (attempt >= 4) throw e
+          await sleep(1500 * 2 ** attempt)   // a lock screen or a network switch: wait and try the part again
+        }
       }
     }
+    check()
+    await post('/upload/complete', { key: s.key, uploadId: s.uploadId, parts: s.parts })
+    s.completed = true
+    storeSaved(f, s)   // a failure after this point only needs the registration below again
   }
-  await post('/upload/complete', { key: s.key, uploadId: s.uploadId, parts: s.parts })
+  check()
   set(it, { status: 'registering', sent: f.size })
   const reg = await post<{ status: string; book_id: number }>('/media/uploaded', {
     source_type: it.sourceType, key: s.key, name: f.name, size: f.size, mime: f.type || null, duration })
@@ -167,8 +189,15 @@ async function run() {
   try { lock = await (navigator as any).wakeLock?.request('screen') } catch { /* not supported or denied */ }
   try {
     for (let it = items.find(i => i.status === 'queued'); it; it = items.find(i => i.status === 'queued')) {
-      try { await uploadOne(it) } catch (e: any) {
-        set(it, { status: navigator.onLine ? 'failed' : 'waiting', error: e.message || String(e) })
+      try {
+        try { await uploadOne(it) } catch (e) {
+          if (!(e instanceof StaleSession)) throw e
+          storeSaved(it.file, null)
+          await uploadOne(it, true)
+        }
+      } catch (e: any) {
+        if (e instanceof Cancelled || it.cancelled) continue
+        set(it, { status: navigator.onLine ? 'failed' : 'waiting', error: e instanceof StaleSession ? '上传会话失效，请重试' : e.message || String(e) })
       }
     }
   } finally {

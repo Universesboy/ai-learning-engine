@@ -39,6 +39,10 @@ def busy() -> bool:
     return bool(_running)
 
 
+def is_running(book_id: int) -> bool:
+    return book_id in _running
+
+
 def fetch_audio(ep: dict, dest: Path) -> Path:
     if ep.get("media_path") and Path(ep["media_path"]).is_file():
         return Path(ep["media_path"])
@@ -118,6 +122,11 @@ def run(con, book_id: int, *, fetch=fetch_audio, splitter=split, whisper=whisper
         cues = cues_from_pieces(results)
         if not cues:
             raise RuntimeError("转写结果是空的")
+        if con.execute("SELECT transcript_status FROM books WHERE id=?", (book_id,)).fetchone()[0] == "ready":
+            # subtitles were uploaded meanwhile: they win, and are not labelled as AI output
+            con.execute("UPDATE books SET transcribe_status='done' WHERE id=?", (book_id,))
+            con.commit()
+            return {"status": "skipped", "book_id": book_id, "warnings": []}
         r = media.add_subtitles_cues(con, book_id, cues)
         con.execute("UPDATE books SET transcribe_status='done', media_note=? WHERE id=?",
                     ("字幕由 AI 语音识别生成，可能有错字" + ("；" + "；".join(r["warnings"]) if r["warnings"] else ""), book_id))

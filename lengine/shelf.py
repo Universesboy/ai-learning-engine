@@ -150,6 +150,7 @@ def merge_books(con: sqlite3.Connection, target_id: int, source_ids: list[int], 
         con.execute("UPDATE chapters SET book_id=?, ord=ord+?, page_start=page_start+?, page_end=page_end+?, "
                     "part=coalesce(part, ?) WHERE book_id=?", (target_id, ord_off, page_off, page_off, title, sid))
         con.execute("UPDATE llm_usage SET book_id=? WHERE book_id=?", (target_id, sid))
+        con.execute("UPDATE notes SET book_id=? WHERE book_id=?", (target_id, sid))   # 我的想法 follow the pages
         # the file stays known, so uploading it again is still recognised as a duplicate
         con.execute("INSERT OR REPLACE INTO merged_files(file_sha256, book_id, title, source_path) "
                     "SELECT file_sha256, ?, title, source_path FROM books "

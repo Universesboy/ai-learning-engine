@@ -47,7 +47,9 @@ export function NoteComposer({ ctx, onSaved, onClose }: { ctx: NoteContext; onSa
     if (time.trim() && t == null) { setErr('时间格式是 12:34 或 1:02:03'); return }
     setBusy(true); setErr(null)
     try {
-      const n = await post<Note>('/notes', { body, book_id: ctx.bookId, t_start: ctx.bookId ? t : null, quote: ctx.quote,
+      const n = await post<Note>('/notes', { body, book_id: ctx.bookId, t_start: ctx.bookId ? t : null,
+        // a corrected time gets the line playing at that time (the server looks it up), not the one at opening
+        quote: ctx.t != null && time.trim() === fmtTime(ctx.t) ? ctx.quote : null,
         stance, tags: parseTags(tags), origin, voice_key: voiceKey })
       try { localStorage.removeItem(draftKey) } catch { /* ignore */ }
       onSaved(n)

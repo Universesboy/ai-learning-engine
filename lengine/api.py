@@ -705,9 +705,11 @@ def media_detail(book_id: int):
     book["embed"] = {"kind": ep["embed_kind"], "id": ep["embed_id"]} if ep.get("embed_kind") else None
     tr = None
     if ep["transcript_status"] != "ready":
+        status, err = ep.get("transcribe_status"), ep.get("transcribe_error")
+        if status == "running" and not transcribe.is_running(book_id):   # cut off by a restart or redeploy
+            status, err = "failed", "上次生成被中断（服务重启），可以重新开始"
         tr = {"available": _transcribe_available() and bool(ep.get("media_key") or ep.get("media_path")),
-              "estimate_usd": transcribe.estimate_usd(ep["duration_sec"]), "status": ep.get("transcribe_status"),
-              "error": ep.get("transcribe_error")}
+              "estimate_usd": transcribe.estimate_usd(ep["duration_sec"]), "status": status, "error": err}
     return {"episode": book, "transcribe": tr, "notes": notes.for_book(con, book_id), "cues": media.cues(con, book_id), "chapters": chapters, "concepts": d["concepts"],
             "summary": d["summary"], "playback": dict(pb) if pb else None, "estimate": est,
             "job": pipeline.job_view(con, job["id"]) if job else None,
@@ -812,6 +814,8 @@ def media_link(body: Link):
 @app.post("/api/media/{book_id}/subtitles")
 async def media_subtitles(book_id: int, file: UploadFile):
     _episode_or_404(book_id)
+    if transcribe.is_running(book_id):
+        raise HTTPException(409, "AI 正在生成这一集的字幕，等它结束后再上传")
     blob = await file.read(10 * 1024 * 1024 + 1)
     if len(blob) > 10 * 1024 * 1024:
         raise HTTPException(413, "字幕文件太大（上限 10 MB）")
@@ -879,14 +883,17 @@ def upload_create(body: UploadStart):
     if ext not in _MEDIA_EXT:
         raise HTTPException(422, f"不支持的文件类型 {ext or '（无扩展名）'}")
     uid = uuid.uuid4().hex
-    _upload_dir(uid).mkdir(parents=True)
-    return {"key": f"{media.UPLOAD_PREFIX}{uuid.uuid4().hex}{ext}", "uploadId": uid, "partSize": PART_SIZE}
+    key = f"{media.UPLOAD_PREFIX}{uuid.uuid4().hex}{ext}"
+    d = _upload_dir(uid)
+    d.mkdir(parents=True)
+    (d / "key").write_text(key)   # complete must use the key issued here
+    return {"key": key, "uploadId": uid, "partSize": PART_SIZE}
 
 
 @app.put("/api/upload/part")
 async def upload_part(request: Request, key: str, uploadId: str, part: int):
     d = _upload_dir(uploadId)
-    if not d.is_dir() or not 1 <= part <= 10000:
+    if not (d / "key").is_file() or (d / "key").read_text() != key or not 1 <= part <= 10000:
         raise HTTPException(404, "没有这个上传")
     tmp = d / f"{part}.tmp"
     n = 0
@@ -903,9 +910,9 @@ async def upload_part(request: Request, key: str, uploadId: str, part: int):
 @app.post("/api/upload/complete")
 def upload_complete(body: UploadRef):
     d = _upload_dir(body.uploadId)
-    key = media.safe_key(body.key)
-    if not key.startswith(media.UPLOAD_PREFIX) or not d.is_dir():
+    if not (d / "key").is_file() or (d / "key").read_text() != body.key:
         raise HTTPException(404, "没有这个上传")
+    key = body.key
     nums = sorted(int(p["partNumber"]) for p in body.parts or [])
     if not nums or nums != list(range(1, len(nums) + 1)) or any(not (d / f"{i}.part").is_file() for i in nums):
         raise HTTPException(409, "分片不完整")

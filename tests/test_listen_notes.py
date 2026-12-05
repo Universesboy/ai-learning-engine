@@ -174,3 +174,20 @@ def test_auto_subtitles_from_speech_to_text_pieces(tmp_path, monkeypatch):
                        whisper=whisper, duration=lambda p: 1.0)
     tr = c.get(f"/api/media/{bid2}").json()["transcribe"]
     assert tr["status"] == "failed" and "没有可转写" in tr["error"]
+
+
+def test_interrupted_transcription_can_be_restarted_and_upload_keys_are_bound(tmp_path, monkeypatch):
+    api, c = _app(tmp_path, monkeypatch, FakeLLM())
+    bid = media.import_episode(api.con, {"source_type": "podcast", "external_id": "s1", "title": "断了", "media_key": "upload/s1.m4a"}, None)["book_id"]
+    api.con.execute("UPDATE books SET transcribe_status='running' WHERE id=?", (bid,))   # the container restarted mid-way
+    api.con.commit()
+    tr = c.get(f"/api/media/{bid}").json()["transcribe"]
+    assert tr["status"] == "failed" and "中断" in tr["error"]
+    # complete only accepts the key that create issued for this upload
+    a = c.post("/api/upload/create", json={"name": "a.mp3", "size": 3}).json()
+    b = c.post("/api/upload/create", json={"name": "b.mp3", "size": 3}).json()
+    c.put(f"/api/upload/part?key={b['key']}&uploadId={b['uploadId']}&part=1", content=b"abc")
+    assert c.put(f"/api/upload/part?key={a['key']}&uploadId={b['uploadId']}&part=1", content=b"x").status_code == 404
+    r = c.post("/api/upload/complete", json={"key": a["key"], "uploadId": b["uploadId"], "parts": [{"partNumber": 1}]})
+    assert r.status_code == 404
+    assert c.post("/api/upload/complete", json={"key": b["key"], "uploadId": b["uploadId"], "parts": [{"partNumber": 1}]}).json()["size"] == 3
