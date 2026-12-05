@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { patch, post } from '../api'
 import { useApi } from '../hooks'
 import { Dot, ErrorBox, Skeleton } from '../components/ui'
 import { JobPanel } from '../components/JobPanel'
 import { MediaPlayer, PlayerHandle } from '../components/MediaPlayer'
 import { EmbedPlayer } from '../components/EmbedPlayer'
+import { CategoryPicker, NextUp, PlaylistMenu, playlistLink, useNextUp } from '../components/Organize'
 import { NoteComposer, NoteContext, NoteItem } from '../components/Notes'
 import { EpisodeDetail, SourceType, SOURCE_LABEL, fmtDuration, fmtTime, sourceBase } from '../media'
 
@@ -189,7 +190,7 @@ const PAUSE_KEY = 'note-pause'
 
 export default function Episode({ type }: { type: SourceType }) {
   const { id } = useParams()
-  const [params] = useSearchParams()
+  const [params, setParams] = useSearchParams()
   const { data: d, error, reload } = useApi<EpisodeDetail>(`/media/${id}`)
   const player = useRef<PlayerHandle>(null)
   const [current, setCurrent] = useState(-1)   // index of the cue playing; changes a few times a minute, not 4x a second
@@ -199,6 +200,17 @@ export default function Episode({ type }: { type: SourceType }) {
   const [editing, setEditing] = useState(false)
   const [pauseOnNote, setPauseOnNote] = useState(() => { try { return localStorage.getItem(PAUSE_KEY) !== 'no' } catch { return true } })
   const resumeAfter = useRef(false)
+  const up = useNextUp(params.get('list'), d?.episode.id)
+  // read once per episode, then dropped from the address: a reload or going back must not start playing again
+  const autoPlay = useMemo(() => params.get('autoplay') === '1', [id]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (params.get('autoplay') == null) return
+    const p = new URLSearchParams(params); p.delete('autoplay'); setParams(p, { replace: true })
+  }, [id]) // eslint-disable-line react-hooks/exhaustive-deps
+  const nav = useNavigate()
+  const [autoNext, setAutoNext] = useState(() => { try { return localStorage.getItem('auto-next') !== 'no' } catch { return true } })
+  useEffect(() => { try { localStorage.setItem('auto-next', autoNext ? 'yes' : 'no') } catch { /* private mode */ } }, [autoNext])
+  const onEnded = () => { if (up?.next && autoNext) nav(playlistLink(up.list.id, up.next, true)) }
   useEffect(() => { try { localStorage.setItem('cue-script', simplified ? 'simp' : 'orig') } catch { /* private mode */ } }, [simplified])
   useEffect(() => { try { localStorage.setItem(PAUSE_KEY, pauseOnNote ? 'yes' : 'no') } catch { /* private mode */ } }, [pauseOnNote])
   const tParam = params.get('t')
@@ -262,15 +274,21 @@ export default function Episode({ type }: { type: SourceType }) {
         <span>{fmtDuration(ep.duration_sec)}</span>
         {ep.external_url && <a href={ep.external_url} target="_blank" rel="noreferrer">{ep.embed ? (ep.embed.kind === 'youtube' ? '在 YouTube 打开' : '在 B 站打开') : '原帖'}</a>}
       </p>
+      <div className="row ep-organize">
+        <CategoryPicker id={ep.id} value={ep.series} suggestion={ep.suggestion} onChanged={reload} />
+        <PlaylistMenu bookId={ep.id} inLists={ep.playlists} onChanged={reload} />
+      </div>
       {ep.media_note && <p className="faint warn-note">{ep.media_note}</p>}
       <div className="player-sticky">
         {ep.embed
-          ? <EmbedPlayer key={ep.id} ref={player} episodeId={ep.id} embed={ep.embed} startAt={startAt} onTime={t => setCurrent(cueAt(d.cues, t))} />
+          ? <EmbedPlayer key={ep.id} ref={player} episodeId={ep.id} embed={ep.embed} startAt={startAt} onTime={t => setCurrent(cueAt(d.cues, t))} onEnded={onEnded} autoPlay={autoPlay} />
           : ep.media_url
           ? <MediaPlayer key={ep.id} ref={player} episodeId={ep.id} src={ep.media_url} kind={type === 'video' ? 'video' : 'audio'} title={ep.title}
-              artist={ep.series || SOURCE_LABEL[type]} startAt={startAt} durationHint={ep.duration_sec} onTime={t => setCurrent(cueAt(d.cues, t))} />
+              artist={ep.series || SOURCE_LABEL[type]} startAt={startAt} durationHint={ep.duration_sec} onTime={t => setCurrent(cueAt(d.cues, t))}
+              onEnded={onEnded} autoPlay={autoPlay} />
           : <div className="empty">这一集没有登记媒体文件。</div>}
       </div>
+      {up && <NextUp up={up} autoNext={autoNext} setAutoNext={setAutoNext} />}
       {composer && <NoteComposer ctx={composer} onSaved={() => closeNote(true)} onClose={() => closeNote(false)} />}
       <div className="ep-grid">
         <section className="panel ep-script">

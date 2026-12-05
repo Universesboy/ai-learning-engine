@@ -295,8 +295,36 @@ def _m8_notes_and_uploads(con) -> None:
         con.execute(f"CREATE TRIGGER IF NOT EXISTS {name} BEFORE {event} ON {table} BEGIN SELECT RAISE(ABORT, '{msg}'); END")
 
 
+def _m9_media_categories_playlists(con) -> None:
+    """Episode categories and playlists. The category stays in books.series (what import rules already set);
+    media_categories is the learner's list of names, so a new or emptied category still shows, in their order.
+    series_suggestion is the model's proposal, applied only when accepted. playlist_items is ordered and an
+    episode may be in several lists; removing a list or an episode never touches the other."""
+    _add_column(con, "books", "series_suggestion", "TEXT")
+    _script(con, """
+    CREATE TABLE IF NOT EXISTS media_categories (
+      id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, ord INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS playlists (
+      id INTEGER PRIMARY KEY, name TEXT NOT NULL,
+      created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS playlist_items (
+      playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+      book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+      ord INTEGER NOT NULL, added_at TEXT DEFAULT (datetime('now')),
+      PRIMARY KEY (playlist_id, book_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_playlist_items_book ON playlist_items(book_id)
+    """)
+    con.execute("INSERT OR IGNORE INTO media_categories(name, ord) SELECT series, min(id) FROM books "
+                "WHERE source_type IN ('podcast','video') AND series IS NOT NULL AND trim(series)<>'' GROUP BY series")
+
+
 MIGRATIONS = [_m1_book_metadata_and_chapter_scoped_keys, _m2_processing_pipeline, _m3_knowledge_links,
-              _m4_mastery_dimensions, _m5_tutor_and_profile, _m6_shelf, _m7_media_sources, _m8_notes_and_uploads]
+              _m4_mastery_dimensions, _m5_tutor_and_profile, _m6_shelf, _m7_media_sources, _m8_notes_and_uploads,
+              _m9_media_categories_playlists]
 SCHEMA_VERSION = len(MIGRATIONS)
 
 

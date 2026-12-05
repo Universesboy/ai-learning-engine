@@ -74,7 +74,7 @@ def test_video_links_youtube_and_bilibili(tmp_path, monkeypatch):
     assert r["status"] == "created" and r["start"] == 95
     ep = c.get(f"/api/media/{r['book_id']}").json()["episode"]
     assert ep["embed"] == {"kind": "youtube", "id": "dQw4w9WgXcQ"} and ep["source_type"] == "video"
-    assert ep["title"] == "标题 dQw4w9WgXcQ" and ep["media_url"] is None and ep["series"] == "作者"
+    assert ep["title"] == "标题 dQw4w9WgXcQ" and ep["media_url"] is None and ep["series"] is None
     same = c.post("/api/media/link", json={"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=x"}).json()
     assert same["status"] == "exists" and same["book_id"] == r["book_id"]
     b = c.post("/api/media/link", json={"url": "【某视频】 https://www.bilibili.com/video/BV1xx411c7mD/?p=2"}).json()

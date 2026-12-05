@@ -15,6 +15,7 @@ const Growth = lazy(() => import('./pages/Growth'))
 const MediaList = lazy(() => import('./pages/MediaList'))
 const Episode = lazy(() => import('./pages/Episode'))
 const NotesPage = lazy(() => import('./pages/Notes'))
+const Playlists = lazy(() => import('./pages/Playlists'))
 
 const NAV = [
   { to: '/', label: '总览', icon: Icon.overview, end: true },
@@ -62,6 +63,8 @@ export default function App() {
             <Route path="/videos" element={<MediaList type="video" />} />
             <Route path="/videos/:id" element={<Episode type="video" />} />
             <Route path="/notes" element={<NotesPage />} />
+            <Route path="/playlists" element={<Playlists />} />
+            <Route path="/playlists/:id" element={<Playlists />} />
             <Route path="/concept/:id" element={<ConceptPage />} />
             <Route path="/review" element={<Review />} />
             <Route path="/graph" element={<GraphPage />} />

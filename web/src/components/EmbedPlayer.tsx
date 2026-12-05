@@ -7,6 +7,10 @@ interface Props {
   embed: { kind: 'youtube' | 'bilibili'; id: string }
   startAt: number | null
   onTime?: (t: number) => void
+  /** YouTube reports the end (state 0); a Bilibili embed tells nothing, so a playlist waits for a tap there */
+  onEnded?: () => void
+  /** the next episode of a playlist starts by itself (the browser may still ask for a tap) */
+  autoPlay?: boolean
 }
 
 const YT = 'https://www.youtube.com'
@@ -22,13 +26,15 @@ const YT = 'https://www.youtube.com'
  * Bilibili's embed (player.bilibili.com/player.html) has no public API for reading the time, so a note asks
  * for the time by hand, and jumping reloads the player at ?t=.
  */
-export const EmbedPlayer = forwardRef<PlayerHandle, Props>(function EmbedPlayer({ episodeId, embed, startAt, onTime }, ref) {
+export const EmbedPlayer = forwardRef<PlayerHandle, Props>(function EmbedPlayer({ episodeId, embed, startAt, onTime, onEnded, autoPlay }, ref) {
+  const endedCb = useRef(onEnded)
+  endedCb.current = onEnded
   const frame = useRef<HTMLIFrameElement>(null)
   const time = useRef(startAt ?? 0)
   const playing = useRef(false)
   const lastSaved = useRef(0)
   const [biliStart, setBiliStart] = useState(startAt ?? 0)
-  const [biliAuto, setBiliAuto] = useState(false)
+  const [biliAuto, setBiliAuto] = useState(!!autoPlay)
   const yt = embed.kind === 'youtube'
 
   const send = (func: string, args: unknown[] = []) =>
@@ -53,6 +59,7 @@ export const EmbedPlayer = forwardRef<PlayerHandle, Props>(function EmbedPlayer(
           const was = playing.current
           playing.current = info.playerState === 1
           if (was && !playing.current) save()
+          if (was && info.playerState === 0) endedCb.current?.()
         }
         if (playing.current && Date.now() - lastSaved.current > 10_000) save()
       }
@@ -88,7 +95,7 @@ export const EmbedPlayer = forwardRef<PlayerHandle, Props>(function EmbedPlayer(
 
   const [bv, page] = embed.id.split('?p=')
   const src = yt
-    ? `${YT}/embed/${encodeURIComponent(embed.id)}?enablejsapi=1&playsinline=1&rel=0&origin=${encodeURIComponent(location.origin)}${startAt ? `&start=${Math.floor(startAt)}` : ''}`
+    ? `${YT}/embed/${encodeURIComponent(embed.id)}?enablejsapi=1&playsinline=1&rel=0&origin=${encodeURIComponent(location.origin)}${startAt ? `&start=${Math.floor(startAt)}` : ''}${autoPlay ? '&autoplay=1' : ''}`
     : `https://player.bilibili.com/player.html?bvid=${encodeURIComponent(bv)}&page=${page || 1}&t=${biliStart}&autoplay=${biliAuto ? 1 : 0}&high_quality=1&danmaku=0`
   return (
     <div className="player video embed">

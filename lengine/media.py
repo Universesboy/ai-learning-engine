@@ -19,6 +19,7 @@ from where it lies on disk (`media_path`), on Cloudflare the Worker streams it f
 from __future__ import annotations
 
 import io
+import json
 import re
 import sqlite3
 from dataclasses import dataclass
@@ -147,7 +148,17 @@ SERIES_RULES = [  # first match wins; checked against the title
 ]
 
 
-def series_for(title: str, default: str = "会员播客") -> str:
+DEFAULT_SERIES = "会员播客"   # the import's catch-all when no rule matches; AI 整理分类 treats it as unsorted
+
+
+def rule_series(title: str) -> str | None:
+    for name, rx in SERIES_RULES:
+        if rx.search(title or ""):
+            return name
+    return None
+
+
+def series_for(title: str, default: str = DEFAULT_SERIES) -> str:
     for name, rx in SERIES_RULES:
         if rx.search(title or ""):
             return name
@@ -234,6 +245,11 @@ def import_episode(con: sqlite3.Connection, entry: dict, cues: list[Cue] | None)
             "published_at": entry.get("published_at"), "duration_sec": duration, "media_key": key,
             "media_mime": entry.get("media_mime") or MIME.get(Path(key or "").suffix.lower()),
             "media_note": "；".join(warnings) or None}
+    if old:
+        # 分类 is the learner's once the episode exists: subtitles, AI transcripts and catalogue re-imports never
+        # move it, and the import rules' default never refiles an unsorted upload into 会员播客; a catalogue that
+        # names a series may still fill an empty one
+        meta["series"] = entry.get("series") if not old.get("series") else None
     if old and (old["transcript_status"] == "ready" or (old["transcript_status"] == "pending" and not usable)):
         # the transcript (and so every concept's citations) stays as it is; catalogue fields are refreshed
         # only fields the catalogue gives: a missing one never erases what is stored (e.g. a duration the player learned)
@@ -319,7 +335,7 @@ def media_url(book: dict) -> str | None:
 def episodes(con, source_type: str) -> list[dict]:
     """The list page: every episode with listening and learning progress (fixed number of queries)."""
     eps = rows(con.execute(
-        "SELECT b.id, b.title, b.series, b.tier, b.published_at, b.duration_sec, b.transcript_status, b.media_note, "
+        "SELECT b.id, b.title, b.series, b.series_suggestion, b.tier, b.published_at, b.duration_sec, b.transcript_status, b.media_note, "
         "b.external_url, p.position_sec, p.completed_at, p.updated_at listened_at FROM books b "
         "LEFT JOIN playback p ON p.book_id=b.id WHERE b.source_type=? ORDER BY b.published_at DESC, b.id DESC",
         (source_type,)))
@@ -331,6 +347,11 @@ def episodes(con, source_type: str) -> list[dict]:
         "SELECT ch.book_id, sum(ch.map_status='done') done, count(*) total FROM chapters ch "
         "JOIN books b ON b.id=ch.book_id AND b.source_type=? GROUP BY ch.book_id", (source_type,))}
     for e in eps:
+        raw = e.pop("series_suggestion")
+        try:
+            e["suggestion"] = json.loads(raw) if raw else None
+        except ValueError:
+            e["suggestion"] = None
         c = concepts.get(e["id"])
         e["concepts"] = c["n"] if c else 0
         e["concepts_started"] = c["started"] if c else 0
@@ -496,7 +517,9 @@ def register_upload(con, *, source_type: str, key: str, name: str, size: int, mi
     if existing:
         return {"status": "exists", "book_id": existing["id"]}
     r = import_episode(con, entry, None)
-    con.execute("UPDATE books SET media_size=? WHERE id=?", (int(size), r["book_id"]))
+    # an upload has no catalogue: a title rule may place it, otherwise it waits uncategorized for the learner or AI
+    con.execute("UPDATE books SET media_size=?, series=? WHERE id=?",
+                (int(size), rule_series(entry["title"]) if source_type == "podcast" else None, r["book_id"]))
     con.commit()
     return {"status": "created", "book_id": r["book_id"]}
 
@@ -621,7 +644,7 @@ def register_link(con, url: str, title: str | None = None, resolve=resolve_short
     meta = fetch_meta(link) or {}
     entry = {"source_type": "video", "external_id": ext, "title": (title or "").strip() or meta.get("title") or link["url"],
              "published_at": meta.get("published_at"), "duration_sec": meta.get("duration"),
-             "external_url": link["url"], "series": meta.get("author")}
+             "external_url": link["url"], "series": None}   # a channel is not a topic: 分类 is left to the learner or AI
     r = import_episode(con, entry, None)
     con.execute("UPDATE books SET embed_kind=?, embed_id=? WHERE id=?",
                 (link["kind"], link["id"] + (f"?p={link['page']}" if link["page"] else ""), r["book_id"]))
@@ -632,12 +655,17 @@ def register_link(con, url: str, title: str | None = None, resolve=resolve_short
 EDITABLE = ("title", "series", "published_at", "tier")
 
 
-def edit_episode(con, book_id: int, fields: dict) -> None:
+def check_edit(fields: dict) -> dict:
     upd = {k: (str(v).strip() or None) if v is not None else None for k, v in fields.items() if k in EDITABLE}
     if "title" in upd and not upd["title"]:
         raise ValueError("标题不能是空的")
     if upd.get("published_at") and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", upd["published_at"]):
         raise ValueError("日期格式是 2026-11-12")
+    return upd
+
+
+def edit_episode(con, book_id: int, fields: dict) -> None:
+    upd = check_edit(fields)
     if upd:
         con.execute(f"UPDATE books SET {', '.join(f'{k}=?' for k in upd)}, updated_at=datetime('now') WHERE id=?",
                     (*upd.values(), book_id))
