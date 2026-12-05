@@ -32,7 +32,7 @@ export function ResumeCard({ e }: { e: Ep }) {
       <EpTile e={e} size={56} />
       <span className="resume-text">
         <b>{e.title}</b>
-        <span className="faint num">{e.duration_sec ? left < 60 ? '不到 1 分钟' : `还剩 ${Math.round(left / 60)} 分钟` : `听到 ${fmtTime(e.position_sec)}`}</span>
+        <span className="faint num">{!e.duration_sec ? `听到 ${fmtTime(e.position_sec)}` : left <= 0 ? '快听完了' : left < 60 ? '不到 1 分钟' : `还剩 ${Math.round(left / 60)} 分钟`}</span>
         <span className="resume-bar"><i style={{ width: `${Math.round((e.listened ?? 0) * 100)}%` }} /></span>
       </span>
     </Link>

@@ -58,7 +58,7 @@ export function AddMedia({ type, onAdded }: { type: SourceType | 'all'; onAdded:
 
   const pick = (fs: FileList | null) => {
     if (!fs?.length) return
-    const problems = addFiles(Array.from(fs), type === 'video' ? 'video' : 'podcast')
+    const problems = addFiles(Array.from(fs), type === 'all' ? 'auto' : type)
     setMsg(problems.length ? problems.join('\n') : null)
     if (!problems.length) setOpen(false)
   }

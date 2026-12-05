@@ -166,7 +166,9 @@ export default function MediaList() {
                 <div className="ep-list">{list.map(e => <Row key={e.id} e={e} showType={kind === 'all'} />)}</div>
               </section>
             ))
-            : <div className="empty">{eps.length ? '没有符合筛选条件的一集。' : kind === 'video'
+            : <div className="empty">{eps.length ? '没有符合筛选条件的一集。' : kind === 'all'
+              ? <>这里还是空的。点右上角「添加」：选音频或视频文件（可以一次选多个），或者贴一个 YouTube、B 站链接。</>
+              : kind === 'video'
               ? <>还没有视频。点右上角「添加」，贴一个 YouTube 或 B 站链接，或者上传视频文件。</>
               : <>还没有播客。点右上角「添加」，直接选鲁学的音频文件（可以一次选多个，带同名字幕更好）。</>}</div>}
         </div>

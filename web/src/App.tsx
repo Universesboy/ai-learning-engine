@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom'
 import { BrandMark, Icon, Skeleton } from './components/ui'
 import { ThemePref, useTheme } from './hooks'
@@ -57,10 +57,11 @@ function ThemeSwitch() {
 function TabBar() {
   const { pathname } = useLocation()
   const [open, setOpen] = useState(false)
+  const moreBtn = useRef<HTMLButtonElement>(null)
   useEffect(() => setOpen(false), [pathname])
   useEffect(() => {
     if (!open) return
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { setOpen(false); moreBtn.current?.focus() } }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [open])
@@ -71,7 +72,7 @@ function TabBar() {
         {PRIMARY.map(n => (
           <NavLink key={n.to} to={n.to} className={`tab-link${isOn(n, pathname) ? ' active' : ''}`}>{n.icon}<span>{n.label}</span></NavLink>
         ))}
-        <button className={`tab-link${moreOn || open ? ' active' : ''}`} aria-expanded={open} onClick={() => setOpen(o => !o)}>{Icon.more}<span>更多</span></button>
+        <button ref={moreBtn} className={`tab-link${moreOn || open ? ' active' : ''}`} aria-expanded={open} onClick={() => setOpen(o => !o)}>{Icon.more}<span>更多</span></button>
       </nav>
       {open && (
         <div className="sheet-wrap" onClick={() => setOpen(false)}>

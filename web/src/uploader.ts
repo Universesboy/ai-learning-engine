@@ -48,7 +48,15 @@ function loadSaved(f: File): Saved | null { try { return JSON.parse(localStorage
 function storeSaved(f: File, s: Saved | null) { try { s ? localStorage.setItem(saveKey(f), JSON.stringify(s)) : localStorage.removeItem(saveKey(f)) } catch { /* private mode */ } }
 
 /** Files chosen in the picker: media files are queued, subtitles ride along with the media file of the same name. */
-export function addFiles(files: File[], sourceType: SourceType): string[] {
+/** In 全部 the kind comes from the file: .m4v/.webm/.mov are video whatever the browser reports (it often
+ * reports nothing for them); .mp4 is video only when the browser says so (audio-only .mp4 exists). */
+function kindOf(f: File, sourceType: SourceType | 'auto'): SourceType {
+  if (sourceType === 'video') return 'video'
+  if (sourceType === 'auto' && /\.(m4v|webm|mov)$/i.test(f.name)) return 'video'
+  return VIDEO_RE.test(f.name) && f.type.startsWith('video') ? 'video' : 'podcast'
+}
+
+export function addFiles(files: File[], sourceType: SourceType | 'auto'): string[] {
   const subs = files.filter(f => SUB_RE.test(f.name))
   const media = files.filter(f => MEDIA_RE.test(f.name))
   const problems: string[] = files.filter(f => !SUB_RE.test(f.name) && !MEDIA_RE.test(f.name)).map(f => `${f.name}：不支持的文件类型`)
@@ -62,7 +70,7 @@ export function addFiles(files: File[], sourceType: SourceType): string[] {
         && !media.some(m => m !== f && stem(m.name).length > stem(f.name).length && stem(s.name).startsWith(stem(m.name))))
     if (sub) used.add(sub)
     items.push({ id: Math.random().toString(36).slice(2), name: f.name, size: f.size, file: f, subtitle: sub,
-      sourceType: VIDEO_RE.test(f.name) && sourceType === 'podcast' && f.type.startsWith('video') ? 'video' : sourceType,
+      sourceType: kindOf(f, sourceType),
       status: 'queued', sent: loadSaved(f)?.parts.length ? (loadSaved(f)!.parts.length * loadSaved(f)!.partSize) : 0 })
   }
   for (const s of subs) if (!used.has(s)) problems.push(`${s.name}：没有同名的音频一起选，字幕可以在那一集的页面里单独上传`)
