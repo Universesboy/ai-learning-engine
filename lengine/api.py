@@ -10,15 +10,15 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi import FastAPI, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
-from . import (crossbook, daily, dashboard, db, growth, ingest, insights, knowledge, maintenance, mastery, media, pipeline,
-               practice, profile, relations, shelf, teacher, visuals)
+from . import (crossbook, daily, dashboard, db, growth, ingest, insights, knowledge, maintenance, mastery, media, notes, pipeline,
+               practice, profile, relations, shelf, teacher, transcribe, visuals)
 from .llm import cost_usd, make_llm
 
 DATA = Path(os.environ.get("ENGINE_DATA", "data"))
@@ -211,7 +211,7 @@ def busy():
     """Whether background work is still running. The Cloudflare host asks before letting the container sleep,
     because sleeping wipes the disk and would cut a book's processing short."""
     job = con.execute("SELECT 1 FROM jobs WHERE status IN ('queued','running') LIMIT 1").fetchone()
-    return {"busy": bool(job) or maintenance._state["running"]}
+    return {"busy": bool(job) or maintenance._state["running"] or transcribe.busy()}
 
 
 @app.get("/api/jobs/{job_id}")
@@ -702,7 +702,15 @@ def media_detail(book_id: int):
     book = {k: ep[k] for k in ("id", "title", "source_type", "series", "tier", "published_at", "duration_sec",
                                "external_url", "transcript_status", "media_note", "media_mime")}
     book["media_url"] = media.media_url(ep)
-    return {"episode": book, "cues": media.cues(con, book_id), "chapters": chapters, "concepts": d["concepts"],
+    book["embed"] = {"kind": ep["embed_kind"], "id": ep["embed_id"]} if ep.get("embed_kind") else None
+    tr = None
+    if ep["transcript_status"] != "ready":
+        status, err = ep.get("transcribe_status"), ep.get("transcribe_error")
+        if status == "running" and not transcribe.is_running(book_id):   # cut off by a restart or redeploy
+            status, err = "failed", "上次生成被中断（服务重启），可以重新开始"
+        tr = {"available": _transcribe_available() and bool(ep.get("media_key") or ep.get("media_path")),
+              "estimate_usd": transcribe.estimate_usd(ep["duration_sec"]), "status": status, "error": err}
+    return {"episode": book, "transcribe": tr, "notes": notes.for_book(con, book_id), "cues": media.cues(con, book_id), "chapters": chapters, "concepts": d["concepts"],
             "summary": d["summary"], "playback": dict(pb) if pb else None, "estimate": est,
             "job": pipeline.job_view(con, job["id"]) if job else None,
             "path": [{"id": c["id"], "name": c["name"], "chapter_id": c["chapter_id"]} for c in knowledge.learning_path(con, book_id)]}
@@ -742,6 +750,283 @@ async def media_import(file: UploadFile):
     except ValueError as e:
         raise HTTPException(400, str(e))
     return {k: (len(v) if k in ("imported", "transcript_added", "updated", "skipped") else v) for k, v in report.items()}
+
+
+class EpisodeEdit(BaseModel):
+    title: str | None = None
+    series: str | None = None
+    published_at: str | None = None
+    tier: str | None = None
+
+
+@app.patch("/api/media/{book_id}")
+def media_edit(book_id: int, body: EpisodeEdit):
+    _episode_or_404(book_id)
+    try:
+        media.edit_episode(con, book_id, body.model_dump(exclude_unset=True))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return {"ok": True}
+
+
+class Uploaded(BaseModel):
+    source_type: str = "podcast"
+    key: str
+    name: str
+    size: int
+    mime: str | None = None
+    duration: float | None = None
+    title: str | None = None
+
+
+@app.get("/api/media/uploaded/find")
+def media_upload_find(name: str, size: int):
+    """Before uploading: is this file (same name and size) already an episode?"""
+    return {"episode": media.find_upload(con, name, size)}
+
+
+@app.post("/api/media/uploaded")
+def media_uploaded(body: Uploaded):
+    """Registers a file the browser has finished uploading (to R2 online, to this computer locally)."""
+    local = (UPLOADS / body.key[len(media.UPLOAD_PREFIX):]) if body.key.startswith(media.UPLOAD_PREFIX) else None
+    try:
+        return media.register_upload(con, source_type=body.source_type, key=body.key, name=body.name, size=body.size,
+                                     mime=body.mime, duration=body.duration, title=body.title,
+                                     media_path=str(local) if local and local.is_file() else None)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+
+class Link(BaseModel):
+    url: str
+    title: str | None = None
+
+
+@app.post("/api/media/link")
+def media_link(body: Link):
+    """A YouTube or Bilibili link becomes a video episode that plays embedded."""
+    try:
+        return media.register_link(con, body.url, body.title)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+
+@app.post("/api/media/{book_id}/subtitles")
+async def media_subtitles(book_id: int, file: UploadFile):
+    _episode_or_404(book_id)
+    if transcribe.is_running(book_id):
+        raise HTTPException(409, "AI 正在生成这一集的字幕，等它结束后再上传")
+    blob = await file.read(10 * 1024 * 1024 + 1)
+    if len(blob) > 10 * 1024 * 1024:
+        raise HTTPException(413, "字幕文件太大（上限 10 MB）")
+    if transcribe.is_running(book_id):   # started while the file was arriving
+        raise HTTPException(409, "AI 正在生成这一集的字幕，等它结束后再上传")
+    try:
+        text = blob.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise HTTPException(422, "字幕文件要是 UTF-8 编码的 .vtt 或 .srt")
+    try:
+        r = await run_in_threadpool(media.add_subtitles, con, book_id, text)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return {"ok": True, "warnings": r["warnings"]}
+
+
+def _transcribe_available() -> bool:
+    return bool(shutil.which("ffmpeg")) and bool(os.environ.get("R2_BUCKET") or os.environ.get("TRANSCRIBE_URL"))
+
+
+@app.post("/api/media/{book_id}/transcribe")
+def media_transcribe(book_id: int):
+    """自动字幕 (Workers AI Whisper), started by the learner after seeing the estimate."""
+    ep = _episode_or_404(book_id)
+    if ep["transcript_status"] == "ready":
+        raise HTTPException(409, "这一集已经有字幕了")
+    if not _transcribe_available():
+        raise HTTPException(503, "这里没有配置语音转写（只在线上可用）")
+    transcribe.start(con, book_id)
+    return {"ok": True}
+
+
+# ---- uploads on this computer (online the Worker answers these paths and writes to R2 instead) ---------
+UPLOADS = DATA / "media" / "upload"
+PART_SIZE = 20 * 1024 * 1024
+
+
+class UploadStart(BaseModel):
+    name: str
+    size: int
+    type: str | None = None
+
+
+class UploadRef(BaseModel):
+    key: str
+    uploadId: str
+    parts: list[dict] | None = None
+
+
+_MEDIA_EXT = {".m4a", ".mp3", ".aac", ".ogg", ".opus", ".wav", ".mp4", ".m4v", ".webm", ".mov"}
+
+
+def _upload_dir(upload_id: str) -> Path:
+    if not upload_id.isalnum() or len(upload_id) != 32:
+        raise HTTPException(404, "没有这个上传")
+    return DATA / "media" / "parts" / upload_id
+
+
+@app.get("/api/upload/config")
+def upload_config():
+    return {"backend": "local", "voice": False, "partSize": PART_SIZE}
+
+
+@app.post("/api/upload/create")
+def upload_create(body: UploadStart):
+    ext = Path(body.name).suffix.lower()
+    if ext not in _MEDIA_EXT:
+        raise HTTPException(422, f"不支持的文件类型 {ext or '（无扩展名）'}")
+    uid = uuid.uuid4().hex
+    key = f"{media.UPLOAD_PREFIX}{uuid.uuid4().hex}{ext}"
+    d = _upload_dir(uid)
+    d.mkdir(parents=True)
+    (d / "key").write_text(key)   # complete must use the key issued here
+    return {"key": key, "uploadId": uid, "partSize": PART_SIZE}
+
+
+@app.put("/api/upload/part")
+async def upload_part(request: Request, key: str, uploadId: str, part: int):
+    d = _upload_dir(uploadId)
+    if not (d / "key").is_file() or (d / "key").read_text() != key or not 1 <= part <= 10000:
+        raise HTTPException(404, "没有这个上传")
+    tmp = d / f"{part}.tmp"
+    n = 0
+    with tmp.open("wb") as f:
+        async for chunk in request.stream():
+            n += len(chunk)
+            if n > PART_SIZE * 2:
+                raise HTTPException(413, "分片太大")
+            f.write(chunk)
+    try:
+        tmp.replace(d / f"{part}.part")
+    except FileNotFoundError:   # aborted while this part was arriving
+        raise HTTPException(404, "没有这个上传")
+    return {"partNumber": part, "etag": f"{part}-{n}"}
+
+
+@app.post("/api/upload/complete")
+def upload_complete(body: UploadRef):
+    d = _upload_dir(body.uploadId)
+    if not (d / "key").is_file() or (d / "key").read_text() != body.key:
+        raise HTTPException(404, "没有这个上传")
+    key = body.key
+    nums = sorted(int(p["partNumber"]) for p in body.parts or [])
+    if not nums or nums != list(range(1, len(nums) + 1)) or any(not (d / f"{i}.part").is_file() for i in nums):
+        raise HTTPException(409, "分片不完整")
+    UPLOADS.mkdir(parents=True, exist_ok=True)
+    out = UPLOADS / key[len(media.UPLOAD_PREFIX):]
+    with out.open("wb") as f:
+        for i in nums:
+            with (d / f"{i}.part").open("rb") as src:
+                shutil.copyfileobj(src, f)
+    shutil.rmtree(d, ignore_errors=True)
+    return {"key": key, "size": out.stat().st_size}
+
+
+@app.post("/api/upload/abort")
+def upload_abort(body: UploadRef):
+    shutil.rmtree(_upload_dir(body.uploadId), ignore_errors=True)
+    return {"ok": True}
+
+
+@app.post("/api/voice/transcribe")
+def voice_transcribe_local():
+    raise HTTPException(501, "语音转文字只在线上可用；可以用 iPhone 键盘上的麦克风或 Windows 的 Win+H 听写")
+
+
+class Text(BaseModel):
+    text: str
+
+
+@app.post("/api/voice/simplify")
+def voice_simplify(body: Text):
+    """Speech recognition sometimes answers in traditional characters; the note box shows simplified."""
+    return {"text": media.to_simplified(body.text[:20000])}
+
+
+# ---- my notes ------------------------------------------------------------------------------------------
+class NoteIn(BaseModel):
+    body: str
+    book_id: int | None = None
+    concept_id: int | None = None
+    t_start: float | None = None
+    quote: str | None = None
+    stance: str | None = None
+    tags: list[str] | None = None
+    origin: str = "typed"
+    voice_key: str | None = None
+
+
+class NoteEdit(BaseModel):
+    body: str | None = None
+    stance: str | None = None
+    tags: list[str] | None = None
+    reason: str | None = None
+
+
+def _note_or_404(note_id: int) -> dict:
+    try:
+        return notes.get(con, note_id)
+    except KeyError:
+        raise HTTPException(404, "没有这条想法")
+
+
+@app.get("/api/notes")
+def notes_list(q: str = "", book_id: int | None = None, stance: str | None = None, deleted: bool = False):
+    return notes.search(con, q, book_id, stance, deleted)
+
+
+@app.get("/api/notes/export.md", response_class=PlainTextResponse)
+def notes_export(q: str = "", book_id: int | None = None, stance: str | None = None):
+    items = notes.search(con, q, book_id, stance, False, limit=100000)
+    return PlainTextResponse(notes.to_markdown(items), media_type="text/markdown; charset=utf-8",
+                             headers={"Content-Disposition": "attachment; filename=my-notes.md"})
+
+
+@app.post("/api/notes")
+def notes_create(body: NoteIn):
+    try:
+        return notes.create(con, body.body, book_id=body.book_id, concept_id=body.concept_id, t_start=body.t_start,
+                            quote=body.quote, stance=body.stance, tags=body.tags, origin=body.origin,
+                            voice_key=media.safe_key(body.voice_key) if body.voice_key else None)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+
+@app.get("/api/notes/{note_id}")
+def notes_get(note_id: int):
+    return _note_or_404(note_id)
+
+
+@app.patch("/api/notes/{note_id}")
+def notes_edit(note_id: int, body: NoteEdit):
+    _note_or_404(note_id)
+    d = body.model_dump(exclude_unset=True)
+    try:
+        return notes.update(con, note_id, body=d.get("body"), stance=d["stance"] if "stance" in d else "__keep__",
+                            tags=d.get("tags"), reason=d.get("reason"))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+
+@app.post("/api/notes/{note_id}/delete")
+def notes_delete(note_id: int):
+    _note_or_404(note_id)
+    return notes.set_deleted(con, note_id, True)
+
+
+@app.post("/api/notes/{note_id}/restore")
+def notes_restore(note_id: int):
+    _note_or_404(note_id)
+    return notes.set_deleted(con, note_id, False)
 
 
 _MEDIA_HEADERS = {"Cache-Control": "private, max-age=86400", "Accept-Ranges": "bytes"}

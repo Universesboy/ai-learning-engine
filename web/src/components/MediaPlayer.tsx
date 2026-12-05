@@ -2,7 +2,16 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 import { post } from '../api'
 import { fmtTime } from '../media'
 
-export interface PlayerHandle { seek: (t: number, play?: boolean) => void }
+export interface PlayerHandle {
+  seek: (t: number, play?: boolean) => void
+  /** the current second, as far as the player knows it */
+  time: () => number
+  /** false for players that cannot report their position (Bilibili's embed) */
+  timeKnown: boolean
+  playing: () => boolean
+  pause: () => void
+  resume: () => void
+}
 
 interface Props {
   episodeId: number
@@ -66,7 +75,14 @@ export const MediaPlayer = forwardRef<PlayerHandle, Props>(function MediaPlayer(
     setTime(a.currentTime); lastPos.current = a.currentTime; touched.current = true
     if (play) a.play().catch(() => {})
   }, [])
-  useImperativeHandle(ref, () => ({ seek }), [seek])
+  useImperativeHandle(ref, () => ({
+    seek,
+    time: () => el.current?.currentTime ?? lastPos.current,
+    timeKnown: true,
+    playing: () => !!el.current && !el.current.paused,
+    pause: () => el.current?.pause(),
+    resume: () => { el.current?.play().catch(() => {}) },
+  }), [seek])
 
   // start position once the metadata is known
   useEffect(() => {

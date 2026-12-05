@@ -5,6 +5,9 @@
 ARG BASE=python:3.11-slim
 FROM litestream/litestream:0.5.18 AS litestream
 FROM rclone/rclone:1.76.0 AS rclone
+# Static ffmpeg (one ~80 MB file, includes libmp3lame) instead of apt's ffmpeg, which pulls ~470 MB of libraries
+# into one layer that timed out on push to registry.cloudflare.com. Copied late so the big layers above stay cached.
+FROM mwader/static-ffmpeg:9.1 AS ffmpeg
 
 FROM ${BASE}
 ENV PYTHONUTF8=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 \
@@ -20,6 +23,7 @@ RUN python -c "from fastembed import TextEmbedding; TextEmbedding('Qwen/Qwen3-Em
 RUN python -c "from rapidocr import RapidOCR; RapidOCR()" || echo "rapidocr warm-up skipped"
 COPY --from=litestream /usr/local/bin/litestream /usr/local/bin/litestream
 COPY --from=rclone /usr/local/bin/rclone /usr/local/bin/rclone
+COPY --from=ffmpeg /ffmpeg /usr/local/bin/ffmpeg
 COPY deploy/container/litestream.yml /etc/litestream.yml
 COPY deploy/container/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY lengine lengine

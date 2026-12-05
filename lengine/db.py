@@ -260,8 +260,43 @@ def _m7_media_sources(con) -> None:
     """)
 
 
+def _m8_notes_and_uploads(con) -> None:
+    """边听边记. A note is the learner's own words, kept exactly as written: every create, edit, delete and
+    restore adds a row to note_versions, which triggers make append-only; notes themselves can only be soft
+    deleted. A note may point at an episode second (t_start, with the subtitle line heard then as quote), a
+    book or a concept; if those are deleted the note stays, with the title snapshot in source_title.
+    Books gain the fields an episode uploaded from the browser or added as a video link needs."""
+    for col, decl in [("media_size", "INTEGER"), ("embed_kind", "TEXT"), ("embed_id", "TEXT"),
+                      ("transcribe_status", "TEXT"), ("transcribe_error", "TEXT")]:
+        _add_column(con, "books", col, decl)
+    _script(con, """
+    CREATE TABLE IF NOT EXISTS notes (
+      id INTEGER PRIMARY KEY,
+      book_id INTEGER REFERENCES books(id) ON DELETE SET NULL,
+      concept_id INTEGER REFERENCES concepts(id) ON DELETE SET NULL,
+      source_title TEXT, t_start REAL, quote TEXT,
+      body TEXT NOT NULL, stance TEXT, tags TEXT NOT NULL DEFAULT '[]',
+      origin TEXT NOT NULL DEFAULT 'typed', voice_key TEXT,
+      version INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')), deleted_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_notes_book ON notes(book_id, t_start);
+    CREATE INDEX IF NOT EXISTS idx_notes_created ON notes(created_at);
+    CREATE TABLE IF NOT EXISTS note_versions (
+      id INTEGER PRIMARY KEY, note_id INTEGER NOT NULL, version INTEGER NOT NULL, action TEXT NOT NULL,
+      body TEXT NOT NULL, stance TEXT, tags TEXT, reason TEXT, created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_note_versions ON note_versions(note_id, version)
+    """)
+    # a trigger body has its own ';', so these run one statement at a time
+    for name, event, table, msg in [("note_versions_no_update", "UPDATE", "note_versions", "想法的历史版本不能修改"),
+                                    ("note_versions_no_delete", "DELETE", "note_versions", "想法的历史版本不能删除"),
+                                    ("notes_no_delete", "DELETE", "notes", "想法只能软删除")]:
+        con.execute(f"CREATE TRIGGER IF NOT EXISTS {name} BEFORE {event} ON {table} BEGIN SELECT RAISE(ABORT, '{msg}'); END")
+
+
 MIGRATIONS = [_m1_book_metadata_and_chapter_scoped_keys, _m2_processing_pipeline, _m3_knowledge_links,
-              _m4_mastery_dimensions, _m5_tutor_and_profile, _m6_shelf, _m7_media_sources]
+              _m4_mastery_dimensions, _m5_tutor_and_profile, _m6_shelf, _m7_media_sources, _m8_notes_and_uploads]
 SCHEMA_VERSION = len(MIGRATIONS)
 
 

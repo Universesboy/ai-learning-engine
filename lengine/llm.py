@@ -55,9 +55,14 @@ class OpenAICompatLLM:
 
 # USD per million tokens (input, output), Claude API list prices cached 2026-11-03.
 # Haiku 5.5 uses the higher card when a prompt exceeds 100K tokens.
+WHISPER_MODEL = "@cf/openai/whisper-large-v3-turbo"
 PRICES = {
     "claude-haiku-5-5": (0.10, 0.50), "claude-haiku-5-5>100k": (0.50, 2.50),
     "claude-sonnet-5-5": (2.00, 10.00), "claude-opus-5-5": (4.00, 20.00),
+    # Speech to text on Cloudflare Workers AI is billed per audio minute ($0.000513, checked 2026-12-05,
+    # developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo). Its llm_usage rows store audio
+    # SECONDS in prompt_tokens, so the "per million" rate is 0.000513 / 60 * 1e6.
+    WHISPER_MODEL: (0.000513 / 60 * 1e6, 0.0),
 }
 # Effort per purpose: thinking tokens are billed as output, so routine steps run at low effort.
 EFFORT = {"knowledge": "medium", "visual": "medium", "crossbook": "medium", "teach": "low", "practice": "low", "grading": "low"}

@@ -22,6 +22,8 @@
   // Podcast and video files sit under media/ in the same bucket. The Worker streams them itself (with Range),
   // so the container never wakes or downloads audio; there is no public bucket URL.
   "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "learning-engine-data" }],
+  // Workers AI: speech to text for voice notes and 自动字幕 (Whisper, about $0.03 per hour of audio).
+  "ai": { "binding": "AI" },
   "durable_objects": { "bindings": [{ "name": "ENGINE", "class_name": "Engine" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Engine"] }],
   "vars": {

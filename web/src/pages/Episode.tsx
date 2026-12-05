@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
-import { post } from '../api'
+import { patch, post } from '../api'
 import { useApi } from '../hooks'
 import { Dot, ErrorBox, Skeleton } from '../components/ui'
 import { JobPanel } from '../components/JobPanel'
 import { MediaPlayer, PlayerHandle } from '../components/MediaPlayer'
+import { EmbedPlayer } from '../components/EmbedPlayer'
+import { NoteComposer, NoteContext, NoteItem } from '../components/Notes'
 import { EpisodeDetail, SourceType, SOURCE_LABEL, fmtDuration, fmtTime, sourceBase } from '../media'
 
 /** index of the cue playing at t (cues are sorted by start) */
@@ -23,7 +25,7 @@ function stickyOffset() {
   return el && getComputedStyle(el).position === 'sticky' ? el.getBoundingClientRect().height : 0
 }
 
-function Transcript({ cues, current, simplified, onPick, force }: { cues: EpisodeDetail['cues']; current: number; simplified: boolean; onPick: (t: number) => void; force: number }) {
+function Transcript({ cues, current, simplified, onPick, force, marks }: { cues: EpisodeDetail['cues']; current: number; simplified: boolean; onPick: (t: number) => void; force: number; marks: Set<number> }) {
   const box = useRef<HTMLDivElement>(null)
   const userScroll = useRef(0)
   const last = useRef(-1)
@@ -54,10 +56,57 @@ function Transcript({ cues, current, simplified, onPick, force }: { cues: Episod
     <div className="transcript" ref={box} onWheel={() => { userScroll.current = Date.now() }} onTouchMove={() => { userScroll.current = Date.now() }}>
       {cues.map((c, i) => (
         <button key={i} data-i={i} className={`cue${i === current ? ' on' : ''}`} onClick={() => { userScroll.current = 0; onPick(c[0]) }}>
-          <span className="cue-t num">{fmtTime(c[0])}</span><span className="cue-text">{simplified ? c[3] : c[2]}</span>
+          <span className="cue-t num">{fmtTime(c[0])}</span><span className="cue-text">{simplified ? c[3] : c[2]}</span>{marks.has(i) && <span className="cue-note" title="这里记过想法">✎</span>}
         </button>
       ))}
     </div>
+  )
+}
+
+/** An episode without subtitles: upload a .vtt/.srt, or let AI make them (cost shown first). */
+function Subtitles({ d, reload }: { d: EpisodeDetail; reload: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const file = useRef<HTMLInputElement>(null)
+  const tr = d.transcribe
+  const running = tr?.status === 'running'
+  useEffect(() => {
+    if (!running) return
+    const t = setInterval(reload, 8000)
+    return () => clearInterval(t)
+  }, [running, reload])
+  const upload = async (f: File) => {
+    setBusy(true); setErr(null)
+    const fd = new FormData(); fd.append('file', f)
+    try {
+      const r = await fetch(`/api/media/${d.episode.id}/subtitles`, { method: 'POST', body: fd })
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `上传失败（${r.status}）`)
+      reload()
+    } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
+  }
+  const generate = async () => {
+    setBusy(true); setErr(null)
+    try { await post(`/media/${d.episode.id}/transcribe`); reload() } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
+  }
+  return (
+    <section className="panel stack">
+      <h2>学习</h2>
+      <p className="muted"><b>还没有字幕。</b>现在就能听、能记想法；有了字幕才能搜索原话、生成知识点、出题和复习。</p>
+      {running ? <p className="muted"><span className="pulse-dot" />AI 正在听这一集并生成字幕，一小时的音频大约要几分钟，可以先离开。</p> : (
+        <div className="row wrap">
+          {tr?.available && (
+            <button className="btn primary" disabled={busy} onClick={generate}>
+              AI 生成字幕{tr.estimate_usd != null && <span className="btn-note">约 ${tr.estimate_usd < 0.01 ? tr.estimate_usd.toFixed(3) : tr.estimate_usd.toFixed(2)}</span>}
+            </button>
+          )}
+          <input ref={file} type="file" accept=".vtt,.srt,text/vtt" hidden onChange={e => { const f = e.target.files?.[0]; if (f) upload(f); e.target.value = '' }} />
+          <button className="btn" disabled={busy} onClick={() => file.current?.click()}>上传字幕文件（.vtt / .srt）</button>
+        </div>
+      )}
+      {tr?.status === 'failed' && <p className="error">上次生成失败：{tr.error}</p>}
+      {tr && !tr.available && !running && d.episode.media_url && <p className="faint">AI 生成字幕只在线上版本可用。</p>}
+      {err && <p className="error">{err}</p>}
+    </section>
   )
 }
 
@@ -65,14 +114,7 @@ function Learn({ d, reload, jump }: { d: EpisodeDetail; reload: () => void; jump
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const ep = d.episode
-  if (ep.transcript_status !== 'ready') {
-    return (
-      <section className="panel">
-        <h2>学习</h2>
-        <p className="muted" style={{ marginTop: 8 }}><b>待转录。</b>这一集还没有可用的中文字幕，可以正常收听，生成知识点、出题和复习要等字幕补上后再开始。</p>
-      </section>
-    )
-  }
+  if (ep.transcript_status !== 'ready') return <Subtitles d={d} reload={reload} />
   const start = async () => {
     setBusy(true); setErr(null)
     try { await post(`/media/${ep.id}/learn`); reload() } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
@@ -130,6 +172,21 @@ function Learn({ d, reload, jump }: { d: EpisodeDetail; reload: () => void; jump
   )
 }
 
+function EditTitle({ id, title, onDone }: { id: number; title: string; onDone: () => void }) {
+  const [v, setV] = useState(title)
+  const [err, setErr] = useState<string | null>(null)
+  return (
+    <form className="row edit-title" onSubmit={async e => { e.preventDefault(); try { await patch(`/media/${id}`, { title: v }); onDone() } catch (x: any) { setErr(x.message) } }}>
+      <input className="input grow" value={v} onChange={e => setV(e.target.value)} aria-label="标题" autoFocus />
+      <button className="btn primary small" disabled={!v.trim()}>保存</button>
+      <button type="button" className="btn small ghost" onClick={onDone}>取消</button>
+      {err && <p className="error">{err}</p>}
+    </form>
+  )
+}
+
+const PAUSE_KEY = 'note-pause'
+
 export default function Episode({ type }: { type: SourceType }) {
   const { id } = useParams()
   const [params] = useSearchParams()
@@ -138,7 +195,12 @@ export default function Episode({ type }: { type: SourceType }) {
   const [current, setCurrent] = useState(-1)   // index of the cue playing; changes a few times a minute, not 4x a second
   const [follow, setFollow] = useState(0)   // bumped by a jump: the transcript scrolls to the new line once
   const [simplified, setSimplified] = useState(() => { try { return localStorage.getItem('cue-script') !== 'orig' } catch { return true } })
+  const [composer, setComposer] = useState<NoteContext | null>(null)
+  const [editing, setEditing] = useState(false)
+  const [pauseOnNote, setPauseOnNote] = useState(() => { try { return localStorage.getItem(PAUSE_KEY) !== 'no' } catch { return true } })
+  const resumeAfter = useRef(false)
   useEffect(() => { try { localStorage.setItem('cue-script', simplified ? 'simp' : 'orig') } catch { /* private mode */ } }, [simplified])
+  useEffect(() => { try { localStorage.setItem(PAUSE_KEY, pauseOnNote ? 'yes' : 'no') } catch { /* private mode */ } }, [pauseOnNote])
   const tParam = params.get('t')
   const startAt = useMemo(() => {
     if (!d) return null
@@ -151,6 +213,33 @@ export default function Episode({ type }: { type: SourceType }) {
   }, [d?.episode.id, tParam]) // eslint-disable-line react-hooks/exhaustive-deps
   // a citation link while already on this page (?t= changes) seeks without reloading
   useEffect(() => { if (d && tParam != null) player.current?.seek(Number(tParam), false) }, [tParam]) // eslint-disable-line
+
+  const openNote = useCallback(() => {
+    if (!d) return
+    const p = player.current
+    const known = p?.timeKnown ?? false
+    const t = p && (known || p.time() > 0) ? p.time() : null
+    const i = t != null && d.cues.length ? cueAt(d.cues, t) : -1
+    resumeAfter.current = false
+    if (p?.playing() && pauseOnNote) { p.pause(); resumeAfter.current = true }
+    setComposer({ bookId: d.episode.id, t, timeKnown: known, quote: i >= 0 ? d.cues[i][3] : null })
+  }, [d, pauseOnNote])
+  const closeNote = (saved: boolean) => {
+    setComposer(null)
+    if (saved) reload()
+    if (resumeAfter.current) { resumeAfter.current = false; player.current?.resume() }
+  }
+  // N: 记一下 (not while typing somewhere)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement
+      if (e.key.toLowerCase() !== 'n' || e.metaKey || e.ctrlKey || e.altKey || el.closest('input, textarea, select, [contenteditable]')) return
+      e.preventDefault(); openNote()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [openNote])
+  const marks = useMemo(() => new Set((d?.notes ?? []).filter(n => n.t_start != null && d!.cues.length).map(n => cueAt(d!.cues, n.t_start!))), [d])
 
   if (error) return <ErrorBox message={error} retry={reload} />
   if (!d) return <Skeleton h={420} />
@@ -165,20 +254,24 @@ export default function Episode({ type }: { type: SourceType }) {
   return (
     <div className="fade-in episode">
       <p className="faint crumbs"><Link to={sourceBase(type)}>{SOURCE_LABEL[type]}</Link>{ep.series && <>，{ep.series}</>}</p>
-      <h1 className="ep-title">{ep.title}</h1>
+      {editing ? <EditTitle id={ep.id} title={ep.title} onDone={() => { setEditing(false); reload() }} />
+        : <h1 className="ep-title">{ep.title} <button className="link-btn edit-btn" onClick={() => setEditing(true)} aria-label="修改标题">改标题</button></h1>}
       <p className="faint ep-meta">
         {ep.published_at && <span className="num">{ep.published_at}</span>}
         {ep.tier && <span className="tier">{ep.tier}</span>}
         <span>{fmtDuration(ep.duration_sec)}</span>
-        {ep.external_url && <a href={ep.external_url} target="_blank" rel="noreferrer">原帖</a>}
+        {ep.external_url && <a href={ep.external_url} target="_blank" rel="noreferrer">{ep.embed ? (ep.embed.kind === 'youtube' ? '在 YouTube 打开' : '在 B 站打开') : '原帖'}</a>}
       </p>
       {ep.media_note && <p className="faint warn-note">{ep.media_note}</p>}
       <div className="player-sticky">
-        {ep.media_url
+        {ep.embed
+          ? <EmbedPlayer key={ep.id} ref={player} episodeId={ep.id} embed={ep.embed} startAt={startAt} onTime={t => setCurrent(cueAt(d.cues, t))} />
+          : ep.media_url
           ? <MediaPlayer key={ep.id} ref={player} episodeId={ep.id} src={ep.media_url} kind={type === 'video' ? 'video' : 'audio'} title={ep.title}
               artist={ep.series || SOURCE_LABEL[type]} startAt={startAt} durationHint={ep.duration_sec} onTime={t => setCurrent(cueAt(d.cues, t))} />
           : <div className="empty">这一集没有登记媒体文件。</div>}
       </div>
+      {composer && <NoteComposer ctx={composer} onSaved={() => closeNote(true)} onClose={() => closeNote(false)} />}
       <div className="ep-grid">
         <section className="panel ep-script">
           <div className="row">
@@ -191,11 +284,23 @@ export default function Episode({ type }: { type: SourceType }) {
             )}
           </div>
           {d.cues.length
-            ? <Transcript cues={d.cues} current={current} simplified={simplified} force={follow} onPick={t => player.current?.seek(t, true)} />
-            : <p className="muted" style={{ marginTop: 10 }}>待转录：这一集还没有字幕。</p>}
+            ? <Transcript cues={d.cues} current={current} simplified={simplified} force={follow} marks={marks} onPick={t => player.current?.seek(t, true)} />
+            : <p className="muted" style={{ marginTop: 10 }}>还没有字幕。</p>}
         </section>
-        <Learn d={d} reload={reload} jump={jump} />
+        <div className="stack">
+          <section className="panel ep-notes">
+            <div className="row">
+              <h2 className="grow">我的想法{d.notes.length ? <span className="faint">　{d.notes.length} 条</span> : null}</h2>
+              <label className="faint pause-pref"><input type="checkbox" checked={pauseOnNote} onChange={e => setPauseOnNote(e.target.checked)} /> 记的时候暂停</label>
+            </div>
+            {d.notes.length
+              ? <div className="note-list">{d.notes.map(n => <NoteItem key={n.id} n={n} onJump={jump} onChange={reload} />)}</div>
+              : <p className="muted" style={{ marginTop: 8 }}>边听边点右下角「记一下」（电脑上按 N），会自动记下当时的时间和那句原话，打字或直接说都行。</p>}
+          </section>
+          <Learn d={d} reload={reload} jump={jump} />
+        </div>
       </div>
+      {!composer && <button className="note-fab" onClick={openNote} aria-label="记一下（快捷键 N）">✎ 记一下</button>}
     </div>
   )
 }

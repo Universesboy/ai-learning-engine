@@ -447,3 +447,198 @@ def import_bundle(con: sqlite3.Connection, blob: bytes) -> dict:
                                    "duration_sec", "external_url", "media_key", "media_mime")}
         entries.append(e)
     return import_manifest(con, entries, lambda e: subs.get(str(e["external_id"])))
+
+
+# ---- added from the browser: uploaded files, video links, subtitles -------------------------------------
+UPLOAD_PREFIX = "upload/"   # uploaded files live at media/upload/<random>.<ext> in R2 (or DATA/media/upload locally)
+_DATE_IN_NAME = re.compile(r"(20\d\d)[-_.]?(\d\d)[-_.]?(\d\d)")
+
+
+def title_from_filename(name: str) -> tuple[str, str | None]:
+    """'2026-11-12_会员直播：美联储.m4a' -> ('会员直播：美联储', '2026-11-12')."""
+    stem = Path(name or "").stem.strip()
+    date = None
+    m = _DATE_IN_NAME.search(stem)
+    if m:
+        date = f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+        stem = (stem[:m.start()] + stem[m.end():]).strip(" _-.")
+    stem = re.sub(r"[_]+", " ", stem).strip()
+    return (stem or Path(name or "").stem or "未命名"), date
+
+
+def upload_external_id(name: str, size: int) -> str:
+    """The same file (name and size) uploaded twice is one episode."""
+    import hashlib
+    return "upload-" + hashlib.sha1(f"{Path(name).name.lower()}|{int(size)}".encode()).hexdigest()[:20]
+
+
+def find_upload(con, name: str, size: int) -> dict | None:
+    r = con.execute("SELECT id, title, source_type, media_key FROM books WHERE external_id=?",
+                    (upload_external_id(name, size),)).fetchone()
+    return dict(r) if r else None
+
+
+def register_upload(con, *, source_type: str, key: str, name: str, size: int, mime: str | None = None,
+                    duration: float | None = None, title: str | None = None, media_path: str | None = None) -> dict:
+    """An episode for a file the browser has just finished uploading. It plays at once; its transcript is
+    'pending' until subtitles are uploaded or generated."""
+    if source_type not in SOURCE_TYPES:
+        raise ValueError(f"来源类型只能是 {SOURCE_TYPES}")
+    key = safe_key(key)
+    if not key.startswith(UPLOAD_PREFIX):
+        raise ValueError("上传文件的标识不对")
+    auto_title, date = title_from_filename(name)
+    entry = {"source_type": source_type, "external_id": upload_external_id(name, size), "title": (title or "").strip() or auto_title,
+             "published_at": date, "duration_sec": duration if duration and duration > 0 else None, "media_key": key,
+             "media_mime": mime if mime and re.fullmatch(r"(audio|video)/[\w.+-]{1,40}", mime) else None,
+             "media_path": media_path}
+    existing = find_episode(con, source_type, entry["external_id"])
+    if existing:
+        return {"status": "exists", "book_id": existing["id"]}
+    r = import_episode(con, entry, None)
+    con.execute("UPDATE books SET media_size=? WHERE id=?", (int(size), r["book_id"]))
+    con.commit()
+    return {"status": "created", "book_id": r["book_id"]}
+
+
+def srt_to_vtt(text: str) -> str:
+    """SubRip -> WebVTT: the same cues with '.' before the milliseconds and a header."""
+    text = text.lstrip("\ufeff").replace("\r\n", "\n")
+    if text.lstrip().startswith("WEBVTT"):
+        return text
+    text = re.sub(r"(\d\d:\d\d:\d\d),(\d{1,3})", r"\1.\2", text)
+    return "WEBVTT\n\n" + text
+
+
+def add_subtitles(con, book_id: int, text: str) -> dict:
+    """Subtitles uploaded for an episode that has none yet (.vtt or .srt). The usual import path does the rest."""
+    ep = con.execute("SELECT * FROM books WHERE id=? AND source_type IN ('podcast','video')", (book_id,)).fetchone()
+    if not ep:
+        raise KeyError(book_id)
+    ep = dict(ep)
+    if ep["transcript_status"] == "ready":
+        raise ValueError("这一集已经有字幕了")
+    cues = parse_vtt(srt_to_vtt(text))
+    if not cues:
+        raise ValueError("字幕文件里没有可用的字幕行")
+    return add_subtitles_cues(con, book_id, cues, ep)
+
+
+def add_subtitles_cues(con, book_id: int, cues: list[Cue], ep: dict | None = None) -> dict:
+    ep = ep or dict(con.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone())
+    entry = {k: ep[k] for k in ("source_type", "external_id", "title", "published_at", "tier", "series",
+                                "duration_sec", "external_url", "media_key", "media_mime")}
+    entry["media_path"] = ep.get("media_path")
+    r = import_episode(con, entry, cues)
+    row = con.execute("SELECT transcript_status FROM books WHERE id=?", (book_id,)).fetchone()
+    if row["transcript_status"] != "ready":
+        raise ValueError("；".join(r["warnings"]) or "字幕没能导入")
+    return r
+
+
+# video links: only these two sites are understood; anything else is refused
+_YT_ID = r"([A-Za-z0-9_-]{11})"
+_YT = [re.compile(rf"^https?://(?:www\.|m\.|music\.)?youtube\.com/watch\?(?:.*&)?v={_YT_ID}"),
+       re.compile(rf"^https?://(?:www\.|m\.)?youtube\.com/(?:shorts|live|embed)/{_YT_ID}"),
+       re.compile(rf"^https?://youtu\.be/{_YT_ID}")]
+_BV = re.compile(r"^https?://(?:www\.|m\.)?bilibili\.com/video/(BV[0-9A-Za-z]{10})")
+_B23 = re.compile(r"^https?://(?:b23\.tv|bili2233\.cn)/[0-9A-Za-z]{4,16}/?$")
+
+
+def _t_param(url: str) -> float | None:
+    m = re.search(r"[?&#](?:t|start)=(?:(\d+)h)?(?:(\d+)m)?(\d+)s?(?:&|$)", url)
+    if not m:
+        return None
+    return int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60 + int(m.group(3))
+
+
+def parse_video_link(url: str, resolve=None) -> dict:
+    """{'kind': 'youtube'|'bilibili', 'id', 'page', 'start', 'url'} for a YouTube or Bilibili link.
+    b23.tv short links are followed (resolve(url) -> final url) and must land on bilibili.com."""
+    url = (url or "").strip()
+    m = re.search(r"https?://\S+", url)   # the share text from the Bilibili app wraps the link in a title
+    url = m.group(0) if m else url
+    if _B23.match(url):
+        if resolve is None:
+            raise ValueError("短链接需要联网解析")
+        url = resolve(url)
+    for rx in _YT:
+        if m := rx.match(url):
+            vid = m.group(1)
+            return {"kind": "youtube", "id": vid, "page": None, "start": _t_param(url),
+                    "url": f"https://www.youtube.com/watch?v={vid}"}
+    if m := _BV.match(url):
+        p = re.search(r"[?&]p=(\d{1,3})", url)
+        page = int(p.group(1)) if p else None
+        return {"kind": "bilibili", "id": m.group(1), "page": page, "start": _t_param(url),
+                "url": f"https://www.bilibili.com/video/{m.group(1)}" + (f"?p={page}" if page else "")}
+    raise ValueError("只支持 YouTube 和 B 站的视频链接")
+
+
+def resolve_short_link(url: str) -> str:
+    import httpx
+    with httpx.Client(follow_redirects=False, timeout=8, headers={"User-Agent": "Mozilla/5.0"}) as c:
+        for _ in range(4):
+            r = c.head(url)
+            loc = r.headers.get("location")
+            if not loc:
+                return url
+            url = httpx.URL(url).join(loc).__str__()
+            if _BV.match(url):
+                return url
+    return url
+
+
+def fetch_video_meta(link: dict) -> dict:
+    """Title, author, duration and date from the sites' public endpoints; empty when they do not answer
+    (the episode is created anyway and the title can be edited)."""
+    import httpx
+    try:
+        with httpx.Client(timeout=8, headers={"User-Agent": "Mozilla/5.0"}) as c:
+            if link["kind"] == "youtube":
+                j = c.get("https://www.youtube.com/oembed", params={"url": link["url"], "format": "json"}).json()
+                return {"title": j.get("title"), "author": j.get("author_name")}
+            j = c.get("https://api.bilibili.com/x/web-interface/view", params={"bvid": link["id"]}).json().get("data") or {}
+            from datetime import datetime, timezone
+            pages = j.get("pages") or []
+            page = next((p for p in pages if p.get("page") == link.get("page")), None)
+            title = j.get("title")
+            if page and len(pages) > 1:
+                title = f"{title}（P{page['page']} {page.get('part', '')}）".strip()
+            return {"title": title, "author": (j.get("owner") or {}).get("name"),
+                    "duration": (page or {}).get("duration") or j.get("duration"),
+                    "published_at": datetime.fromtimestamp(j["pubdate"], timezone.utc).strftime("%Y-%m-%d") if j.get("pubdate") else None}
+    except Exception:
+        return {}
+
+
+def register_link(con, url: str, title: str | None = None, resolve=resolve_short_link, fetch_meta=fetch_video_meta) -> dict:
+    link = parse_video_link(url, resolve)
+    ext = f"{link['kind']}-{link['id']}" + (f"-p{link['page']}" if link["page"] else "")
+    old = find_episode(con, "video", ext)
+    if old:
+        return {"status": "exists", "book_id": old["id"], "start": link["start"]}
+    meta = fetch_meta(link) or {}
+    entry = {"source_type": "video", "external_id": ext, "title": (title or "").strip() or meta.get("title") or link["url"],
+             "published_at": meta.get("published_at"), "duration_sec": meta.get("duration"),
+             "external_url": link["url"], "series": meta.get("author")}
+    r = import_episode(con, entry, None)
+    con.execute("UPDATE books SET embed_kind=?, embed_id=? WHERE id=?",
+                (link["kind"], link["id"] + (f"?p={link['page']}" if link["page"] else ""), r["book_id"]))
+    con.commit()
+    return {"status": "created", "book_id": r["book_id"], "start": link["start"]}
+
+
+EDITABLE = ("title", "series", "published_at", "tier")
+
+
+def edit_episode(con, book_id: int, fields: dict) -> None:
+    upd = {k: (str(v).strip() or None) if v is not None else None for k, v in fields.items() if k in EDITABLE}
+    if "title" in upd and not upd["title"]:
+        raise ValueError("标题不能是空的")
+    if upd.get("published_at") and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", upd["published_at"]):
+        raise ValueError("日期格式是 2026-11-12")
+    if upd:
+        con.execute(f"UPDATE books SET {', '.join(f'{k}=?' for k in upd)}, updated_at=datetime('now') WHERE id=?",
+                    (*upd.values(), book_id))
+        con.commit()

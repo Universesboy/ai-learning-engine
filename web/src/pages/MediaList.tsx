@@ -3,6 +3,7 @@ import { Link, NavLink } from 'react-router-dom'
 import { api } from '../api'
 import { useApi } from '../hooks'
 import { ErrorBox, Skeleton, Toast } from '../components/ui'
+import { AddMedia, UploadQueue } from '../components/AddMedia'
 import { EpisodeSummary, SearchHit, SourceType, SOURCE_LABEL, fmtDuration, fmtTime, sourceBase, sourceLink } from '../media'
 
 type Listen = 'all' | 'new' | 'listening' | 'done' | 'pending'
@@ -104,6 +105,7 @@ export default function MediaList({ type }: { type: SourceType }) {
         <div>
           <div className="seg" role="tablist">
             {(['podcast', 'video'] as SourceType[]).map(t => <NavLink key={t} to={sourceBase(t)} className={({ isActive }) => `seg-item${isActive ? ' on' : ''}`}>{SOURCE_LABEL[t]}</NavLink>)}
+            <NavLink to="/notes" className="seg-item">我的想法</NavLink>
           </div>
           <h1 style={{ marginTop: 12 }}>{SOURCE_LABEL[type]}</h1>
           <p className="muted">{type === 'podcast' ? '边听边看字幕，听完像学书一样整理知识点、做题、进复习。' : '视频和播客用同一套学习流程。'}
@@ -111,9 +113,11 @@ export default function MediaList({ type }: { type: SourceType }) {
         </div>
         <div className="row">
           <input ref={file} type="file" accept=".zip" hidden onChange={e => { const f = e.target.files?.[0]; if (f) importBundle(f); e.target.value = '' }} />
-          <button className="btn small" disabled={importing} onClick={() => file.current?.click()} title="scripts/import_podcasts.py --bundle 生成的导入包">{importing ? '导入中……' : '导入'}</button>
+          <button className="btn small ghost" disabled={importing} onClick={() => file.current?.click()} title="scripts/import_podcasts.py --bundle 生成的导入包（批量导入目录和字幕）">{importing ? '导入中……' : '导入包'}</button>
+          <AddMedia type={type} onAdded={reload} />
         </div>
       </div>
+      <UploadQueue type={type} />
       {!data ? <Skeleton h={300} /> : (
         <div className="stack">
           <Search type={type} />
@@ -134,8 +138,8 @@ export default function MediaList({ type }: { type: SourceType }) {
           {shown.length
             ? <div className="panel ep-list">{shown.map(e => <Row key={e.id} e={e} type={type} />)}</div>
             : <div className="empty">{eps.length ? '没有符合筛选条件的一集。' : type === 'video'
-              ? <>还没有视频。用导入脚本生成导入包（来源类型 video）后点右上角「导入」。</>
-              : <>还没有播客。在电脑上运行 <code>python scripts/import_podcasts.py --root 你的文件夹</code>，或者上传它生成的导入包。</>}</div>}
+              ? <>还没有视频。点右上角「添加」，贴一个 YouTube 或 B 站链接，或者上传视频文件。</>
+              : <>还没有播客。点右上角「添加」，直接选鲁学的音频文件（可以一次选多个，带同名字幕更好）。</>}</div>}
         </div>
       )}
       <Toast text={toast} onClose={() => setToast(null)} />

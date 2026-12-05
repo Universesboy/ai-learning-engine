@@ -6,16 +6,28 @@
  * - Every request goes to one container running the FastAPI app (Dockerfile at the repo root).
  * - /media/<key> (podcast and video files) is answered here from the R2 bucket under media/, with HTTP Range, so
  *   seeking works and the container neither wakes nor downloads gigabytes of audio. Only signed-in requests get here.
+ * - /api/upload/* and /api/voice/transcribe (browser uploads into R2, speech to text) are answered here too, see
+ *   upload.ts. The container reaches Workers AI by calling http://ai.engine, which Engine intercepts below.
  * - After `sleepAfter` without requests the container sleeps, which costs nothing, unless the app reports that a
  *   book is still being processed: sleeping wipes the container's disk and would interrupt that work.
  */
 import { Container, getContainer } from "@cloudflare/containers";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { serveMedia } from "./media";
+import { aiGateway, handleUpload } from "./upload";
+
+// Outbound interception needs this entrypoint exported (see @cloudflare/containers README, "Outbound Interception").
+export { ContainerProxy } from "@cloudflare/containers";
 
 export class Engine extends Container<Env> {
   defaultPort = 8000;
   sleepAfter = "10m";
+
+  // The app's 自动字幕 posts audio pieces to http://ai.engine/transcribe; this answers with Workers AI, so the
+  // container holds no Cloudflare key. Every other host goes to the internet as before (enableInternet).
+  static outboundByHost = {
+    "ai.engine": (req: Request, env: Env) => aiGateway(req, env),
+  };
 
   constructor(ctx: DurableObjectState<{}>, env: Env) {
     super(ctx, env);
@@ -68,6 +80,9 @@ export default {
       let key: string;
       try { key = decodeURIComponent(path.slice(7)); } catch { return new Response("Not found", { status: 404 }); }
       return serveMedia(request, env, key);
+    }
+    if (path.startsWith("/api/upload/") || path === "/api/voice/transcribe") {
+      return handleUpload(request, env, path);
     }
     return getContainer(env.ENGINE).fetch(request);
   },

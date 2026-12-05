@@ -23,6 +23,29 @@ export function fmtDuration(sec: number | null | undefined) {
   return m >= 60 ? `${Math.floor(m / 60)} 小时 ${m % 60} 分` : `${m} 分钟`
 }
 
+export function fmtBytes(n: number) {
+  return n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : n >= 1024 ** 2 ? `${Math.round(n / 1024 ** 2)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`
+}
+
+/** Parses "12:34", "1:02:03" or "95" into seconds; null when it is not a time. */
+export function parseTime(s: string): number | null {
+  const parts = s.trim().split(':')
+  if (!parts.length || parts.length > 3 || parts.some(p => !/^\d+(\.\d+)?$/.test(p))) return null
+  return parts.reduce((acc, p) => acc * 60 + Number(p), 0)
+}
+
+export type Stance = 'agree' | 'disagree' | 'question' | 'idea' | 'action'
+export const STANCES: [Stance, string][] = [['agree', '认同'], ['disagree', '不认同'], ['question', '疑问'], ['idea', '联想'], ['action', '要去做']]
+export const stanceLabel = (s?: string | null) => STANCES.find(x => x[0] === s)?.[1] ?? ''
+
+export interface Note {
+  id: number; book_id: number | null; concept_id: number | null; source_title: string | null; t_start: number | null
+  quote: string | null; body: string; stance: Stance | null; tags: string[]; origin: 'typed' | 'voice' | 'dictation'
+  voice_key: string | null; version: number; created_at: string; updated_at: string; deleted_at: string | null
+  source_type?: string | null; book_title?: string | null
+}
+export interface NoteVersion { version: number; action: string; body: string; stance: string | null; tags: string[]; reason: string | null; created_at: string }
+
 export interface EpisodeSummary {
   id: number; title: string; series: string | null; tier: string | null; published_at: string | null
   duration_sec: number | null; transcript_status: 'ready' | 'pending' | 'importing' | null; media_note: string | null
@@ -43,8 +66,10 @@ export interface EpisodeDetail {
   episode: {
     id: number; title: string; source_type: SourceType; series: string | null; tier: string | null; published_at: string | null
     duration_sec: number | null; external_url: string | null; transcript_status: string | null; media_note: string | null
-    media_mime: string | null; media_url: string | null
+    media_mime: string | null; media_url: string | null; embed: { kind: 'youtube' | 'bilibili'; id: string } | null
   }
+  transcribe: { available: boolean; estimate_usd: number | null; status: 'running' | 'done' | 'failed' | null; error: string | null } | null
+  notes: Note[]
   cues: [number, number, string, string][]   // start, end, original text, simplified
   chapters: EpisodeChapter[]
   concepts: EpisodeConcept[]
