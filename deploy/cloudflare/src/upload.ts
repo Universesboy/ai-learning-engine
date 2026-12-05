@@ -24,6 +24,12 @@ export const WHISPER = "@cf/openai/whisper-large-v3-turbo";
 type UploadEnv = { MEDIA: R2Bucket; AI: Ai };
 const json = (body: unknown, status = 200) => Response.json(body, { status });
 const fail = (detail: string, status: number) => json({ detail }, status);
+// R2 says NoSuchUpload (code 10024) for an expired or aborted multipart upload: the browser then starts over.
+// Anything else is treated as temporary (502) and the browser retries the same part.
+const r2Fail = (what: string, e: unknown) => {
+  const msg = (e as Error).message || String(e);
+  return /NoSuchUpload|10024|does not exist/i.test(msg) ? fail("没有这个上传", 404) : fail(`${what}：${msg}`.slice(0, 200), 502);
+};
 
 function base64(bytes: Uint8Array): string {
   let s = "";
@@ -104,7 +110,7 @@ export async function handleUpload(request: Request, env: UploadEnv, path: strin
       const uploaded = await env.MEDIA.resumeMultipartUpload(`media/${key}`, uploadId).uploadPart(part, request.body);
       return json(uploaded);
     } catch (e) {
-      return fail(`分片上传失败：${(e as Error).message}`.slice(0, 200), 409);
+      return r2Fail("分片上传失败", e);
     }
   }
   if ((path === "/api/upload/complete" || path === "/api/upload/abort") && request.method === "POST") {
@@ -120,7 +126,7 @@ export async function handleUpload(request: Request, env: UploadEnv, path: strin
       const obj = await mpu.complete(parts);
       return json({ key: body.key, size: obj.size });
     } catch (e) {
-      return fail(`合并分片失败：${(e as Error).message}`.slice(0, 200), 409);
+      return r2Fail("合并分片失败", e);
     }
   }
   return fail("not found", 404);

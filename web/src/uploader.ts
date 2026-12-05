@@ -58,7 +58,8 @@ export function addFiles(files: File[], sourceType: SourceType): string[] {
     // exact name first; a looser prefix match only when nothing matches exactly (ep1 must not take ep10's)
     const free = subs.filter(s => !used.has(s))
     const sub = free.find(s => stem(s.name) === stem(f.name))
-      ?? free.find(s => stem(s.name).startsWith(stem(f.name) + '.') && !media.some(m => m !== f && stem(s.name) === stem(m.name)))
+      ?? free.find(s => /^[.\-_ ]/.test(stem(s.name).slice(stem(f.name).length)) && stem(s.name).startsWith(stem(f.name))
+        && !media.some(m => m !== f && stem(m.name).length > stem(f.name).length && stem(s.name).startsWith(stem(m.name))))
     if (sub) used.add(sub)
     items.push({ id: Math.random().toString(36).slice(2), name: f.name, size: f.size, file: f, subtitle: sub,
       sourceType: VIDEO_RE.test(f.name) && sourceType === 'podcast' && f.type.startsWith('video') ? 'video' : sourceType,
@@ -135,6 +136,7 @@ async function uploadOne(it: UploadItem, fresh = false) {
   check()
   if (!s) {
     const c = await post<{ key: string; uploadId: string; partSize: number }>('/upload/create', { name: f.name, size: f.size, type: f.type || null })
+    if (it.cancelled) { post('/upload/abort', { key: c.key, uploadId: c.uploadId }).catch(() => {}); throw new Cancelled() }
     s = { ...c, parts: [] }
     storeSaved(f, s)
   }
@@ -155,14 +157,17 @@ async function uploadOne(it: UploadItem, fresh = false) {
         } catch (e: any) {
           if (e instanceof Cancelled) throw e
           // the server no longer knows this upload (expired or aborted): start it again from the beginning
-          if (e.status === 404 || e.status === 409) throw new StaleSession()
+          if (e.status === 404) throw new StaleSession()
           if (attempt >= 4) throw e
           await sleep(1500 * 2 ** attempt)   // a lock screen or a network switch: wait and try the part again
         }
       }
     }
     check()
-    await post('/upload/complete', { key: s.key, uploadId: s.uploadId, parts: s.parts })
+    try { await post('/upload/complete', { key: s.key, uploadId: s.uploadId, parts: s.parts }) } catch (e: any) {
+      if (/没有这个上传|not found/i.test(e.message || '')) throw new StaleSession()
+      throw e
+    }
     s.completed = true
     storeSaved(f, s)   // a failure after this point only needs the registration below again
   }
@@ -192,7 +197,10 @@ async function run() {
       try {
         try { await uploadOne(it) } catch (e) {
           if (!(e instanceof StaleSession)) throw e
+          const old = loadSaved(it.file)
+          if (old) post('/upload/abort', { key: old.key, uploadId: old.uploadId }).catch(() => {})
           storeSaved(it.file, null)
+          set(it, { sent: 0 })
           await uploadOne(it, true)
         }
       } catch (e: any) {

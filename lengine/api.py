@@ -819,6 +819,8 @@ async def media_subtitles(book_id: int, file: UploadFile):
     blob = await file.read(10 * 1024 * 1024 + 1)
     if len(blob) > 10 * 1024 * 1024:
         raise HTTPException(413, "字幕文件太大（上限 10 MB）")
+    if transcribe.is_running(book_id):   # started while the file was arriving
+        raise HTTPException(409, "AI 正在生成这一集的字幕，等它结束后再上传")
     try:
         text = blob.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -903,7 +905,10 @@ async def upload_part(request: Request, key: str, uploadId: str, part: int):
             if n > PART_SIZE * 2:
                 raise HTTPException(413, "分片太大")
             f.write(chunk)
-    tmp.replace(d / f"{part}.part")
+    try:
+        tmp.replace(d / f"{part}.part")
+    except FileNotFoundError:   # aborted while this part was arriving
+        raise HTTPException(404, "没有这个上传")
     return {"partNumber": part, "etag": f"{part}-{n}"}
 
 
