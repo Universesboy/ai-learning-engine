@@ -191,3 +191,15 @@ def test_interrupted_transcription_can_be_restarted_and_upload_keys_are_bound(tm
     r = c.post("/api/upload/complete", json={"key": a["key"], "uploadId": b["uploadId"], "parts": [{"partNumber": 1}]})
     assert r.status_code == 404
     assert c.post("/api/upload/complete", json={"key": b["key"], "uploadId": b["uploadId"], "parts": [{"partNumber": 1}]}).json()["size"] == 3
+
+
+def test_piece_duration_without_ffprobe(tmp_path, monkeypatch):
+    """The cloud image has ffmpeg but no ffprobe: the length comes from the constant-bitrate size."""
+    from lengine import transcribe
+
+    def missing(*a, **k):
+        raise FileNotFoundError("ffprobe")
+    monkeypatch.setattr(transcribe.subprocess, "run", missing)
+    p = tmp_path / "piece0000.mp3"
+    p.write_bytes(b"\0" * (300 * 48000 // 8))
+    assert abs(transcribe._duration(p) - 300) < 0.01
