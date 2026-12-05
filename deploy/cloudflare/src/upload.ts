@@ -28,7 +28,7 @@ const fail = (detail: string, status: number) => json({ detail }, status);
 // Anything else is treated as temporary (502) and the browser retries the same part.
 const r2Fail = (what: string, e: unknown) => {
   const msg = (e as Error).message || String(e);
-  return /NoSuchUpload|10024|does not exist/i.test(msg) ? fail("没有这个上传", 404) : fail(`${what}：${msg}`.slice(0, 200), 502);
+  return /NoSuchUpload|\b10024\b/i.test(msg) ? fail("没有这个上传", 404) : fail(`${what}：${msg}`.slice(0, 200), 502);
 };
 
 function base64(bytes: Uint8Array): string {
