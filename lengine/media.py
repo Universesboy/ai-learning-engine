@@ -247,8 +247,9 @@ def import_episode(con: sqlite3.Connection, entry: dict, cues: list[Cue] | None)
             "media_note": "；".join(warnings) or None}
     if old:
         # 分类 is the learner's once the episode exists: subtitles, AI transcripts and catalogue re-imports never
-        # move it (the import rules' default would otherwise refile an unsorted upload into 会员播客)
-        meta["series"] = None
+        # move it, and the import rules' default never refiles an unsorted upload into 会员播客; a catalogue that
+        # names a series may still fill an empty one
+        meta["series"] = entry.get("series") if not old.get("series") else None
     if old and (old["transcript_status"] == "ready" or (old["transcript_status"] == "pending" and not usable)):
         # the transcript (and so every concept's citations) stays as it is; catalogue fields are refreshed
         # only fields the catalogue gives: a missing one never erases what is stored (e.g. a duration the player learned)
@@ -654,12 +655,17 @@ def register_link(con, url: str, title: str | None = None, resolve=resolve_short
 EDITABLE = ("title", "series", "published_at", "tier")
 
 
-def edit_episode(con, book_id: int, fields: dict) -> None:
+def check_edit(fields: dict) -> dict:
     upd = {k: (str(v).strip() or None) if v is not None else None for k, v in fields.items() if k in EDITABLE}
     if "title" in upd and not upd["title"]:
         raise ValueError("标题不能是空的")
     if upd.get("published_at") and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", upd["published_at"]):
         raise ValueError("日期格式是 2026-11-12")
+    return upd
+
+
+def edit_episode(con, book_id: int, fields: dict) -> None:
+    upd = check_edit(fields)
     if upd:
         con.execute(f"UPDATE books SET {', '.join(f'{k}=?' for k in upd)}, updated_at=datetime('now') WHERE id=?",
                     (*upd.values(), book_id))

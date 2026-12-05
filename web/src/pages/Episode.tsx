@@ -190,7 +190,7 @@ const PAUSE_KEY = 'note-pause'
 
 export default function Episode({ type }: { type: SourceType }) {
   const { id } = useParams()
-  const [params] = useSearchParams()
+  const [params, setParams] = useSearchParams()
   const { data: d, error, reload } = useApi<EpisodeDetail>(`/media/${id}`)
   const player = useRef<PlayerHandle>(null)
   const [current, setCurrent] = useState(-1)   // index of the cue playing; changes a few times a minute, not 4x a second
@@ -201,7 +201,12 @@ export default function Episode({ type }: { type: SourceType }) {
   const [pauseOnNote, setPauseOnNote] = useState(() => { try { return localStorage.getItem(PAUSE_KEY) !== 'no' } catch { return true } })
   const resumeAfter = useRef(false)
   const up = useNextUp(params.get('list'), d?.episode.id)
-  const autoPlay = params.get('autoplay') === '1'
+  // read once per episode, then dropped from the address: a reload or going back must not start playing again
+  const autoPlay = useMemo(() => params.get('autoplay') === '1', [id]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (params.get('autoplay') == null) return
+    const p = new URLSearchParams(params); p.delete('autoplay'); setParams(p, { replace: true })
+  }, [id]) // eslint-disable-line react-hooks/exhaustive-deps
   const nav = useNavigate()
   const [autoNext, setAutoNext] = useState(() => { try { return localStorage.getItem('auto-next') !== 'no' } catch { return true } })
   useEffect(() => { try { localStorage.setItem('auto-next', autoNext ? 'yes' : 'no') } catch { /* private mode */ } }, [autoNext])

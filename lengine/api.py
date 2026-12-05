@@ -924,9 +924,11 @@ def media_edit(book_id: int, body: EpisodeEdit):
     fields = body.model_dump(exclude_unset=True)
     try:
         series = fields.pop("series", ...)
-        media.edit_episode(con, book_id, fields)   # validates title and date first
-        if series is not ... and organize.norm(series) != _episode_or_404(book_id)["series"]:
-            organize.set_category(con, book_id, series)
+        name = organize.checked(con, series) if series is not ... else ...   # every check before any write
+        media.check_edit(fields)
+        media.edit_episode(con, book_id, fields)
+        if name is not ... and name != _episode_or_404(book_id)["series"]:
+            organize.set_category(con, book_id, name)
     except ValueError as e:
         raise HTTPException(422, str(e))
     return {"ok": True}

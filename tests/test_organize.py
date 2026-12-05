@@ -123,3 +123,20 @@ def test_spellings_are_unified_and_edits_validate_first(tmp_path, monkeypatch):
     up = c.post(f"/api/media/{a}/subtitles", files={"file": ("x.vtt", vtt(3).encode(), "text/vtt")})
     assert up.status_code == 200, up.text
     assert c.get(f"/api/media/{a}").json()["episode"]["series"] is None
+
+
+def test_skipped_episodes_retry_with_resort_and_long_names_stay_usable(tmp_path, monkeypatch):
+    llm = FakeLLM()
+    api, c = _app(tmp_path, monkeypatch, llm)
+    d = _ep(c, "2026-03-26_跳过这一集.m4a")
+    c.post("/api/media/categories/suggest", json={"type": "podcast"})
+    assert c.get(f"/api/media/{d}").json()["episode"]["suggestion"] is None       # no "undefined" chip
+    assert c.get("/api/media/categories?type=podcast").json()["to_sort"] == 0
+    assert c.get("/api/media/categories?type=podcast&everything=true").json()["to_sort"] == 1   # 重新整理 retries it
+    long = "一个很长很长的频道名字超过二十个字的那种频道名称啊"
+    api.con.execute("UPDATE books SET series=? WHERE id=?", (long, d)); api.con.commit()
+    e = _ep(c, "2026-03-27_另一集.m4a")
+    c.get("/api/media/categories")
+    assert c.patch(f"/api/media/{e}", json={"series": long}).status_code == 200    # on the list: accepted as is
+    assert c.patch(f"/api/media/{e}", json={"title": "新标题", "series": long + "再长"}).status_code == 422
+    assert c.get(f"/api/media/{e}").json()["episode"]["title"] != "新标题"         # nothing half-applied

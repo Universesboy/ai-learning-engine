@@ -262,8 +262,9 @@ export function PlaylistMenu({ bookId, inLists, onChanged }: { bookId: number; i
     try {
       if (inLists.includes(p.id)) { await post(`/playlists/${p.id}/items/remove`, { book_id: bookId }); setMsg(`已从「${p.name}」移除`) }
       else { await post(`/playlists/${p.id}/items`, { book_id: bookId }); setMsg(`已加入「${p.name}」`) }
-      onChanged(); setLists(await api('/playlists'))
-    } catch (e: any) { setMsg(e.message) }
+      onChanged()
+    } catch (e: any) { setMsg(e.message); return }
+    api<PlaylistSummary[]>('/playlists').then(setLists).catch(() => { /* counts refresh next time */ })
   }
   const create = async () => {
     try { await post<Playlist>('/playlists', { name, book_ids: [bookId] }); setMsg(`已新建「${name.trim()}」并加入`); setName(''); onChanged(); setLists(await api('/playlists')) }

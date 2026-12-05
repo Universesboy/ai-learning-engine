@@ -88,7 +88,7 @@ def create(con, name: str) -> str:
 
 def rename(con, old: str, new: str, merge: bool = False) -> dict:
     """Renames a category (every episode follows). Renaming onto an existing name merges only when asked."""
-    src, dst = _find(con, old), norm(new)
+    src, dst = _find(con, old), checked(con, new)
     if not src:
         raise LookupError("没有这个分类")
     if not dst:
@@ -139,8 +139,17 @@ def _retarget_suggestions(con, old: str, new: str | None) -> None:
             con.execute("UPDATE books SET series_suggestion=? WHERE id=?", (json.dumps(s, ensure_ascii=False), r["id"]))
 
 
+def checked(con, name: str | None) -> str | None:
+    """A name to file under: one already on the list is accepted as stored (older ones may be long); a new one
+    must fit MAX_NAME. Raises ValueError before anything is written."""
+    n = norm(name, limit=False)
+    if not n:
+        return None
+    return _find(con, n) or norm(n)
+
+
 def set_category(con, book_id: int, name: str | None) -> str | None:
-    n = norm(name)
+    n = checked(con, name)
     if n:
         n = _ensure(con, n)
     con.execute("UPDATE books SET series=?, series_suggestion=NULL, updated_at=datetime('now') WHERE id=?", (n, book_id))
@@ -150,12 +159,14 @@ def set_category(con, book_id: int, name: str | None) -> str | None:
 
 # ---- AI suggestions ------------------------------------------------------------------------------------
 def suggestion(raw) -> dict | None:
-    if not raw or isinstance(raw, dict):
-        return raw or None
+    """A stored suggestion that names a category (an error marker from a skipped episode is not one)."""
+    if not raw:
+        return None
     try:
-        return json.loads(raw)
+        s = raw if isinstance(raw, dict) else json.loads(raw)
     except ValueError:
         return None
+    return s if isinstance(s, dict) and s.get("category") else None
 
 
 def to_sort(con, source_type: str | None = None, redo: bool = False, everything: bool = False) -> list[int]:
@@ -168,7 +179,9 @@ def to_sort(con, source_type: str | None = None, redo: bool = False, everything:
         sql += " AND source_type=?"
         params.append(source_type)
     if not redo:
-        sql += " AND series_suggestion IS NULL"
+        # with everything (重新整理), episodes the model skipped before are tried again
+        sql += (" AND (series_suggestion IS NULL OR json_extract(series_suggestion, '$.category') IS NULL)"
+                if everything else " AND series_suggestion IS NULL")
     return [r["id"] for r in con.execute(sql + " ORDER BY published_at DESC, id DESC", params)]
 
 
@@ -229,8 +242,9 @@ def suggest(con, llm, ids: list[int]) -> list[dict]:
                 cat = None   # a publishing format is not a topic (see above)
             if not cat:
                 # remembered, so the automatic run does not pay for it again; 重新整理 or explicit ids retry it
-                con.execute("UPDATE books SET series_suggestion=? WHERE id=?",
-                            (json.dumps({"error": "AI 没给出分类"}, ensure_ascii=False), e["id"]))
+                con.execute("UPDATE books SET series_suggestion=? WHERE id=? AND "
+                            "(series_suggestion IS NULL OR json_extract(series_suggestion, '$.category') IS NULL)",
+                            (json.dumps({"error": "AI 没给出分类"}, ensure_ascii=False), e["id"]))   # keeps an earlier good one
                 out.append({"book_id": e["id"], "title": e["title"], "error": "没有给出分类"})
                 continue
             known = _find(con, cat)
