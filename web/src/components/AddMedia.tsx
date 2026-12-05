@@ -1,0 +1,100 @@
+import { useEffect, useRef, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import { post } from '../api'
+import { SourceType, fmtBytes, sourceLink } from '../media'
+import { UploadItem, addFiles, cancel, clearFinished, onEpisodeAdded, retry, useUploads } from '../uploader'
+
+const STATUS: Record<UploadItem['status'], string> = {
+  queued: '排队中', uploading: '上传中', registering: '登记中', subtitles: '导入字幕', done: '完成', exists: '已在列表里',
+  failed: '失败', waiting: '等网络恢复',
+}
+
+/** The upload queue (stays visible while anything is going on; works across pages). */
+export function UploadQueue({ type }: { type: SourceType }) {
+  const list = useUploads()
+  if (!list.length) return null
+  const active = list.some(i => !['done', 'exists', 'failed'].includes(i.status))
+  return (
+    <section className="panel upload-queue" aria-live="polite">
+      <div className="row">
+        <h2 className="grow" style={{ fontSize: 15 }}>{active ? '正在上传' : '上传完成'}</h2>
+        {!active && <button className="btn small" onClick={clearFinished}>清除</button>}
+      </div>
+      {active && <p className="faint" style={{ margin: '2px 0 6px' }}>可以离开这一页继续用；锁屏或断网后回到这里会从断点接着传。</p>}
+      {list.map(i => {
+        const pct = Math.min(100, Math.round((i.sent / Math.max(1, i.size)) * 100))
+        return (
+          <div key={i.id} className={`uq-row st-${i.status}`}>
+            <div className="uq-main">
+              <b className="uq-name">{i.name}</b>
+              <span className="faint num">{fmtBytes(i.size)}{i.subtitle ? ' · 带字幕' : ''} · {STATUS[i.status]}{i.status === 'uploading' ? ` ${pct}%` : ''}</span>
+              {i.error && <span className="error uq-err">{i.error}</span>}
+              <div className="listen-bar uq-bar"><i style={{ width: `${['done', 'exists', 'registering', 'subtitles'].includes(i.status) ? 100 : pct}%` }} /></div>
+            </div>
+            <div className="uq-actions">
+              {i.bookId && ['done', 'exists'].includes(i.status) && <Link className="btn small" to={sourceLink(i.sourceType, i.bookId)}>去听</Link>}
+              {['failed', 'waiting'].includes(i.status) && <button className="btn small" onClick={() => retry(i.id)}>重试</button>}
+              {!['done', 'exists', 'registering', 'subtitles'].includes(i.status) && (
+                <button className="btn small ghost" onClick={() => cancel(i.id)} aria-label={`取消上传 ${i.name}`}>取消</button>
+              )}
+            </div>
+          </div>
+        )
+      })}
+    </section>
+  )
+}
+
+/** 添加: upload files (both pages) or paste a YouTube / Bilibili link (videos). */
+export function AddMedia({ type, onAdded }: { type: SourceType; onAdded: () => void }) {
+  const [open, setOpen] = useState(false)
+  const [url, setUrl] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState<string | null>(null)
+  const file = useRef<HTMLInputElement>(null)
+  const nav = useNavigate()
+  useEffect(() => { onEpisodeAdded(onAdded); return () => onEpisodeAdded(null) }, [onAdded])
+
+  const pick = (fs: FileList | null) => {
+    if (!fs?.length) return
+    const problems = addFiles(Array.from(fs), type)
+    setMsg(problems.length ? problems.join('\n') : null)
+    if (!problems.length) setOpen(false)
+  }
+  const addLink = async () => {
+    setBusy(true); setMsg(null)
+    try {
+      const r = await post<{ book_id: number; status: string; start: number | null }>('/media/link', { url })
+      setUrl(''); setOpen(false); onAdded()
+      nav(sourceLink('video', r.book_id, r.start))
+    } catch (e: any) { setMsg(e.message) } finally { setBusy(false) }
+  }
+  return (
+    <>
+      <button className="btn primary small" onClick={() => setOpen(o => !o)} aria-expanded={open}>＋ 添加</button>
+      <input ref={file} type="file" multiple hidden
+        accept={type === 'video' ? 'video/*,.mp4,.m4v,.webm,.mov,.vtt,.srt' : 'audio/*,.m4a,.mp3,.aac,.ogg,.opus,.wav,.mp4,.vtt,.srt'}
+        onChange={e => { pick(e.target.files); e.target.value = '' }} />
+      {open && (
+        <div className="panel add-media fade-in" role="dialog" aria-label="添加">
+          {type === 'video' && (
+            <form className="stack" onSubmit={e => { e.preventDefault(); if (url.trim()) addLink() }}>
+              <label className="faint" htmlFor="video-url">贴 YouTube 或 B 站链接（App 里的分享文字也可以直接贴）</label>
+              <div className="row">
+                <input id="video-url" className="input grow" value={url} onChange={e => setUrl(e.target.value)} inputMode="url"
+                  placeholder="https://www.bilibili.com/video/BV… 或 https://youtu.be/…" autoFocus />
+                <button className="btn primary" disabled={busy || !url.trim()}>{busy ? '添加中…' : '添加'}</button>
+              </div>
+            </form>
+          )}
+          <div className="add-drop">
+            <button className="btn" onClick={() => file.current?.click()}>选择{type === 'video' ? '视频' : '音频'}文件</button>
+            <p className="faint">可以一次选多个。同名的 .vtt / .srt 字幕一起选会自动配上；没有字幕的，上传后可以在那一集里让 AI 生成。
+              标题从文件名来（文件名里的日期会成为发布日期），之后可以改。</p>
+          </div>
+          {msg && <p className="error" style={{ whiteSpace: 'pre-line' }}>{msg}</p>}
+        </div>
+      )}
+    </>
+  )
+}

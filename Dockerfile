@@ -9,7 +9,7 @@ FROM rclone/rclone:1.76.0 AS rclone
 FROM ${BASE}
 ENV PYTHONUTF8=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 \
     ENGINE_DATA=/data FASTEMBED_CACHE=/opt/models
-RUN apt-get update && apt-get install -y --no-install-recommends tini ca-certificates libgl1 libglib2.0-0 \
+RUN apt-get update && apt-get install -y --no-install-recommends tini ca-certificates libgl1 libglib2.0-0 ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY requirements.txt .

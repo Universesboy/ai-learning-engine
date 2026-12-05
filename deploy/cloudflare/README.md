@@ -84,6 +84,21 @@ Access check. The container never downloads audio, so a sleeping container does 
    ```
    Re-uploading the same bundle skips every episode; a newer bundle adds new episodes and subtitles.
 
+### From the browser (no PC needed)
+
+- 播客 / 视频 → 「＋ 添加」: choose audio or video files (several at once; a .vtt/.srt with the same name is
+  attached). The Worker writes them to R2 under `media/upload/` in 20 MB parts (`src/upload.ts`); an upload cut off
+  by a lock screen or network change continues from the last part when the same file is chosen again.
+- 视频 → 「＋ 添加」: paste a YouTube or Bilibili link; it plays in the site's own embedded player.
+- An episode without subtitles has 「AI 生成字幕」, which shows the estimate first (Workers AI Whisper, $0.000513 per
+  audio minute, about $0.03 an hour). The container cuts the audio with ffmpeg and posts the pieces to
+  `http://ai.engine/transcribe`; the Worker intercepts that host and runs Workers AI with its `AI` binding
+  (no extra key). Voice notes (「说一段」) go to `/api/voice/transcribe` the same way, and the recording is kept in R2
+  under `media/voice/`.
+
+The `AI` binding in `wrangler.jsonc` needs nothing beyond Workers Paid. Usage appears in the app's cost report
+(purpose `transcribe`) and in the dashboard under Workers AI.
+
 The first start of the new version migrates the database (adds columns and tables only). Its automatic backup
 is written to the container's disk, which is wiped on sleep, so take a copy first with the restore command below.
 
