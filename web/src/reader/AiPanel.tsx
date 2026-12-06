@@ -1,0 +1,193 @@
+import { useCallback, useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { api, ApiError } from '../api'
+
+/**
+ * AI 助手 beside the text: five ways to think about a passage (and free questions), answered only from the text,
+ * the learner's library and their own records, every point typed and its sources clickable. Results are drafts
+ * until 保存; the learner's own records are never changed. A day's spend is capped; going over asks first.
+ */
+
+export type AiTask = 'explain' | 'critique' | 'extend' | 'apply' | 'own_view' | 'ask'
+export const AI_TASKS: [AiTask, string, string][] = [
+  ['explain', '深度解读', '这段在说什么、关键概念、作者的推理'],
+  ['critique', '批判性思考', '论证强不强、隐含前提、反例'],
+  ['extend', '延伸研究', '你书库里别的书怎么说（不联网）'],
+  ['apply', '联系我的实际', '和你的记录、成长目标有没有关系'],
+  ['own_view', '帮我成观点', '梳理、找矛盾、反问，不替你下结论'],
+]
+const TYPE_LABEL: Record<string, string> = { fact: '原文事实', author: '作者观点', inference: '推论', hypothesis: '假设', question: '反问' }
+
+export interface AiSource { id: string; title?: string; page?: number | null; chapter?: string | null; book_id?: number | null; doc_path?: string | null; annotation_id?: number; selected?: boolean; text: string }
+export interface AiPoint { text: string; type: string; cites: string[]; quote: string; verified: boolean }
+export interface AiOutput {
+  id: number; task: AiTask; label: string; status: 'running' | 'draft' | 'saved' | 'failed'; quote: string | null; question: string | null
+  result: { summary: string; points: AiPoint[]; gaps: string; stats: { points: number; verified: number } } | null
+  error: string | null; citations: { sources?: AiSource[] }; cost_usd: number | null; model: string | null; created_at: string; reused?: boolean
+}
+export interface AiSelection { quote: string; page: number | null; anchor?: Record<string, any> }
+
+export function AiPanel({ bookId, docPath, selection, inline, onClearSelection, onOpenSource, onClose }: {
+  bookId?: number; docPath?: string; selection: AiSelection | null; inline?: boolean
+  onClearSelection: () => void
+  onOpenSource?: (s: AiSource) => boolean   // true: handled in place (a page of this book); else a link is followed
+  onClose: () => void
+}) {
+  const [items, setItems] = useState<AiOutput[] | null>(null)
+  const [budget, setBudget] = useState<{ cap: number; spent: number } | null>(null)
+  const [question, setQuestion] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [over, setOver] = useState<{ body: Record<string, any>; message: string } | null>(null)
+  const tz = new Date().getTimezoneOffset()
+  const where = bookId != null ? `book_id=${bookId}` : `doc_path=${encodeURIComponent(docPath ?? '')}`
+
+  const load = useCallback(() => {
+    api<AiOutput[]>(`/ai?${where}`)
+      // a run started before this answer came back is kept (the list may have been read before it was saved)
+      .then(r => setItems(cur => [...(cur ?? []).filter(i => !r.some(x => x.id === i.id)), ...r].sort((a, b) => b.id - a.id)))
+      .catch(e => setError(e.message))
+    api<{ cap: number; spent: number }>(`/ai/budget?tz_offset=${tz}`).then(setBudget).catch(() => {})
+  }, [where, tz])
+  useEffect(load, [load])
+
+  // runs in progress: ask again until they finish (the server keeps going if the phone drops the connection)
+  const running = items?.filter(i => i.status === 'running').map(i => i.id).join(',') ?? ''
+  useEffect(() => {
+    if (!running) return
+    const t = window.setInterval(async () => {
+      const ids = running.split(',').map(Number)
+      const fresh = await Promise.all(ids.map(id => api<AiOutput>(`/ai/${id}`).catch(() => null)))
+      setItems(cur => cur?.map(i => fresh.find(f => f?.id === i.id) ?? i) ?? cur)
+      if (fresh.some(f => f && f.status !== 'running')) api<{ cap: number; spent: number }>(`/ai/budget?tz_offset=${tz}`).then(setBudget).catch(() => {})
+    }, 1500)
+    return () => window.clearInterval(t)
+  }, [running, tz])
+
+  const run = async (body: Record<string, any>) => {
+    setBusy(true); setError(null); setOver(null)
+    try {
+      const out = await api<AiOutput>('/ai/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, tz_offset: tz }) })
+      setItems(cur => [out, ...(cur ?? []).filter(i => i.id !== out.id)])
+      if (body.task === 'ask') setQuestion('')
+    } catch (e: any) {
+      if (e instanceof ApiError && e.status === 402) setOver({ body, message: e.message })
+      else setError(e.message)
+    } finally { setBusy(false) }
+  }
+  const ask = (task: AiTask) => {
+    const q = question.trim()
+    if (task === 'ask' && !q) return
+    if (!selection?.quote && !q) { setError('先在原文里选中一段，再点「问 AI」；或者直接写下问题。'); return }
+    run({ task, book_id: bookId ?? null, doc_path: docPath ?? null, quote: selection?.quote ?? '', question: task === 'ask' ? q : (q || ''),
+      page: selection?.page ?? null, anchor: selection?.anchor ?? null })
+  }
+  const act = async (o: AiOutput, what: 'save' | 'unsave' | 'delete') => {
+    try {
+      const path = what === 'delete' ? `/ai/${o.id}/delete` : `/ai/${o.id}/save${what === 'unsave' ? '?saved=false' : ''}`
+      const r = await api<AiOutput>(path, { method: 'POST' })
+      setItems(cur => what === 'delete' ? cur?.filter(i => i.id !== o.id) ?? cur : cur?.map(i => i.id === o.id ? r : i) ?? cur)
+    } catch (e: any) { setError(e.message) }
+  }
+
+  return (
+    <aside className={`rd-panel rd-ai${inline ? ' inline' : ''}`} aria-label="AI 助手">
+      <div className="rd-panel-head"><b>AI 助手</b>
+        {budget && <span className="faint" title="每天的上限，超过要你确认">今天 ${budget.spent.toFixed(3)} / ${budget.cap.toFixed(2)}</span>}
+        <button className="rd-icon" onClick={onClose} aria-label="关闭 AI 助手">×</button></div>
+      <div className="rd-ai-ask">
+        {selection?.quote
+          ? <blockquote className="rd-ai-sel">{selection.quote.length > 160 ? selection.quote.slice(0, 160) + '…' : selection.quote}
+              <button className="rd-icon small" onClick={onClearSelection} aria-label="不针对这段">×</button></blockquote>
+          : <p className="faint">在原文里选中一段，点「问 AI」，再选下面一种；也可以直接提问。</p>}
+        <div className="rd-ai-tasks">
+          {AI_TASKS.map(([k, label, hint]) => <button key={k} className="rd-btn" disabled={busy} title={hint} onClick={() => ask(k)}>{label}</button>)}
+        </div>
+        <div className="rd-ai-q">
+          <textarea className="rd-input" rows={2} value={question} onChange={e => setQuestion(e.target.value)} placeholder="或者问一个具体的问题"
+            onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) ask('ask') }} aria-label="向 AI 提问" />
+          <button className="rd-btn primary" disabled={busy || !question.trim()} onClick={() => ask('ask')}>提问</button>
+        </div>
+        <p className="faint small">不联网：只依据原文、你书库里的书和你自己的记录，每条都标出处。结果是草稿，点「保存」才进阅读档案。</p>
+        {over && <div className="rd-ai-over" role="alert"><p>{over.message}</p>
+          <button className="rd-btn" onClick={() => setOver(null)}>算了</button>
+          <button className="rd-btn primary" onClick={() => run({ ...over.body, confirm: true })}>仍然继续</button></div>}
+        {error && <p className="rd-err" role="alert">{error} <button onClick={() => setError(null)}>知道了</button></p>}
+      </div>
+      <div className="rd-panel-body">
+        {items && !items.length && <p className="rd-empty">还没有用过 AI 助手。</p>}
+        {items?.map(o => <AiCard key={o.id} o={o} onOpenSource={onOpenSource} onAct={act}
+          onRetry={() => run({ task: o.task, book_id: bookId ?? null, doc_path: docPath ?? null, quote: o.quote ?? '', question: o.question ?? '' })} />)}
+      </div>
+    </aside>
+  )
+}
+
+function sourceHref(s: AiSource): string {
+  if (s.doc_path) return `/growth?file=${encodeURIComponent(s.doc_path)}`
+  if (s.annotation_id && !s.book_id) return '/knowledge'
+  const p = new URLSearchParams()
+  if (s.page) p.set('page', String(s.page))
+  return `/read/${s.book_id}${p.toString() ? `?${p}` : ''}`
+}
+
+const SOURCE_KIND: Record<string, string> = { S: '原文', B: '书库', M: '你的记录', G: '成长笔记' }
+
+function AiCard({ o, onOpenSource, onAct, onRetry }: {
+  o: AiOutput; onOpenSource?: (s: AiSource) => boolean; onAct: (o: AiOutput, what: 'save' | 'unsave' | 'delete') => void; onRetry: () => void
+}) {
+  const sources = new Map((o.citations.sources ?? []).map(s => [s.id, s]))
+  const [open, setOpen] = useState<string | null>(null)
+  const shown = open ? sources.get(open) : null
+  return (
+    <article className={`rd-ai-card s-${o.status}`}>
+      <header>
+        <b>{o.label}</b>
+        {o.quote && <span className="faint rd-ai-q1">「{o.quote.slice(0, 24)}{o.quote.length > 24 ? '…' : ''}」</span>}
+        {o.question && <span className="faint rd-ai-q1">问：{o.question.slice(0, 30)}</span>}
+      </header>
+      {o.status === 'running' && <p className="faint" role="status">正在生成……（约 10–30 秒，可以先继续读）</p>}
+      {o.status === 'failed' && <p className="rd-err">{o.error} <button onClick={onRetry}>重试</button></p>}
+      {o.result && <>
+        {o.result.summary && <p className="rd-ai-sum">{o.result.summary}</p>}
+        <ol className="rd-ai-points">
+          {o.result.points.map((p, i) => (
+            <li key={i} className={`t-${p.type}`}>
+              <span className={`rd-ai-type t-${p.type}`}>{TYPE_LABEL[p.type] ?? p.type}</span>
+              {!p.verified && <span className="rd-ai-weak" title="AI 给的引文在原文里找不到，这条只能当参考">证据不足</span>}
+              <span>{p.text}</span>
+              {p.cites.map(c => {
+                const s = sources.get(c)
+                return <button key={c} className="rd-ai-cite" aria-pressed={open === c} onClick={() => setOpen(o2 => o2 === c ? null : c)}
+                  title={s ? `${SOURCE_KIND[c[0]]}：${s.title ?? ''}${s.page ? ` 第 ${s.page} 页` : ''}` : c}>{c}{s?.page ? ` · p.${s.page}` : ''}</button>
+              })}
+            </li>
+          ))}
+        </ol>
+        {shown && (
+          <div className="rd-ai-src">
+            <p className="faint">{SOURCE_KIND[shown.id[0]]} · {shown.title}{shown.chapter ? ` · ${shown.chapter}` : ''}{shown.page ? ` · 第 ${shown.page} 页` : ''}</p>
+            <p>{shown.text.length > 300 ? shown.text.slice(0, 300) + '…' : shown.text}</p>
+            {onOpenSource && (shown.book_id || shown.doc_path)
+              ? <SourceLink s={shown} onOpenSource={onOpenSource} />
+              : null}
+          </div>
+        )}
+        {o.result.gaps && <p className="faint rd-ai-gaps">资料里没有覆盖：{o.result.gaps}</p>}
+      </>}
+      <footer>
+        <span className="faint">{o.cost_usd != null ? `$${o.cost_usd.toFixed(4)}` : ''}{o.result ? ` · ${o.result.stats.verified}/${o.result.stats.points} 条有核对过的出处` : ''}</span>
+        <span className="rd-grow" />
+        {(o.status === 'draft' || o.status === 'saved') && (o.status === 'saved'
+          ? <button className="rd-btn" onClick={() => onAct(o, 'unsave')}>已保存 ✓</button>
+          : <button className="rd-btn primary" onClick={() => onAct(o, 'save')}>保存</button>)}
+        {o.status !== 'running' && <button className="rd-btn danger" onClick={() => onAct(o, 'delete')}>删除</button>}
+      </footer>
+    </article>
+  )
+}
+
+function SourceLink({ s, onOpenSource }: { s: AiSource; onOpenSource: (s: AiSource) => boolean }) {
+  return <Link className="rd-btn small" to={sourceHref(s)} state={{ back: true }} onClick={e => { if (onOpenSource(s)) e.preventDefault() }}>
+    {s.doc_path ? '打开文档' : '去原文这一页'}</Link>
+}

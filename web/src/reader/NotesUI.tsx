@@ -22,6 +22,7 @@ export interface BarProps {
   onCopy: () => void
   onDelete?: () => void
   onOpen?: () => void
+  onAskAi?: () => void                 // 问 AI about the selected passage
 }
 
 export function SelectionBar(p: BarProps) {
@@ -50,6 +51,7 @@ export function SelectionBar(p: BarProps) {
       <span className="rd-selbar-sep" />
       {cur ? <>
         <button onClick={p.onOpen}>{cur.note?.body ? '查看记录' : '写批注'}</button>
+        {p.onAskAi && <button onClick={p.onAskAi}>问 AI</button>}
         <button onClick={p.onCopy}>复制</button>
         <button className="danger" onClick={p.onDelete}>删除</button>
       </> : <>
@@ -57,6 +59,7 @@ export function SelectionBar(p: BarProps) {
         <button onClick={() => p.onKind('thought')}>想法</button>
         <button onClick={() => p.onKind('question')}>疑问</button>
         <button onClick={() => p.onKind('favorite')} aria-label="收藏这段">收藏</button>
+        {p.onAskAi && <button onClick={p.onAskAi}>问 AI</button>}
         <button onClick={p.onCopy}>复制</button>
       </>}
     </div>
