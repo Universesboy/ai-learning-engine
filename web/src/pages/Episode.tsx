@@ -33,13 +33,16 @@ function Transcript({ cues, current, simplified, onPick, force, marks }: { cues:
   const userScroll = useRef(0)
   const last = useRef(-1)
   const forced = useRef(force)
+  const hidden = useRef(false)
   useEffect(() => {
     const b = box.current
-    if (b && b.offsetParent === null) return   // hidden (another tab on phones): keep the jump for when it shows again
+    // hidden (another tab on phones): keep the jump, and catch up with the playing line once it shows again
+    if (b && b.offsetParent === null) { hidden.current = true; last.current = current; return }
     const prev = last.current
     last.current = current
-    // a jump, or the first line once the page opens mid-episode (resume, a citation link)
-    const isForced = forced.current !== force || (prev < 0 && current > 0)
+    // a jump, the first line once the page opens mid-episode (resume, a citation link), or shown again
+    const isForced = forced.current !== force || (prev < 0 && current > 0) || hidden.current
+    hidden.current = false
     forced.current = force
     if (!b || current < 0 || (!isForced && Date.now() - userScroll.current < 6000)) return
     const node = b.querySelector<HTMLElement>(`[data-i="${current}"]`)
@@ -202,6 +205,7 @@ export default function Episode({ type }: { type: SourceType }) {
   const [simplified, setSimplified] = useState(() => { try { return localStorage.getItem('cue-script') !== 'orig' } catch { return true } })
   const [composer, setComposer] = useState<NoteContext | null>(null)
   const [composerVoice, setComposerVoice] = useState(false)
+  const [pausedForNote, setPausedForNote] = useState(false)   // not playing while the box is open: its controls can go
   const composerRef = useRef<ComposerHandle>(null)
   const [tabPick, setTab] = useState<Tab | null>(null)   // phones show one of 字幕 / 想法 / 学习 at a time
   const voiceMode = useVoiceMode()
@@ -236,7 +240,7 @@ export default function Episode({ type }: { type: SourceType }) {
 
   const openNote = useCallback((speak = false) => {
     if (!d) return
-    if (composer) { if (speak) composerRef.current?.startVoice(); else composerRef.current?.focus(); return }
+    if (composer && composer.bookId === d.episode.id) { if (speak) composerRef.current?.startVoice(); else composerRef.current?.focus(); return }
     const p = player.current
     const known = p?.timeKnown ?? false
     const t = p && (known || p.time() > 0) ? p.time() : null
@@ -244,19 +248,25 @@ export default function Episode({ type }: { type: SourceType }) {
     resumeAfter.current = false
     if (p?.playing() && pauseOnNote) { p.pause(); resumeAfter.current = true }
     // rendered now and focused inside this tap: iPhone shows the keyboard only for a focus made during the tap
-    flushSync(() => { setComposer({ bookId: d.episode.id, t, timeKnown: known, quote: i >= 0 ? d.cues[i][3] : null }); setComposerVoice(speak) })
+    flushSync(() => { setComposer({ bookId: d.episode.id, t, timeKnown: known, quote: i >= 0 ? d.cues[i][3] : null }); setComposerVoice(speak); setPausedForNote(!p?.playing()) })
     if (speak) composerRef.current?.startVoice(); else composerRef.current?.focus()
   }, [d, pauseOnNote, composer])
   // while writing on a phone the keyboard covers part of the screen: the sticky block is kept within what is visible
   // (visualViewport), and scrolls inside itself, so 保存 can always be reached
+  // (iOS may also pan the visible area down to the box: --vvtop keeps the block at the top of what is visible)
   useEffect(() => {
     const vv = window.visualViewport
     if (!composer || !vv) return
     const root = document.documentElement
-    const set = () => root.style.setProperty('--vvh', `${Math.round(vv.height)}px`)
-    set(); vv.addEventListener('resize', set)
-    return () => { vv.removeEventListener('resize', set); root.style.removeProperty('--vvh') }
+    const set = () => {
+      root.style.setProperty('--vvh', `${Math.round(vv.height)}px`)
+      root.style.setProperty('--vvtop', `${Math.max(0, Math.round(vv.offsetTop))}px`)
+    }
+    set(); vv.addEventListener('resize', set); vv.addEventListener('scroll', set)
+    return () => { vv.removeEventListener('resize', set); vv.removeEventListener('scroll', set); root.style.removeProperty('--vvh'); root.style.removeProperty('--vvtop') }
   }, [!!composer]) // eslint-disable-line react-hooks/exhaustive-deps
+  // another episode (auto-next, a link) starts with the box closed: a note must not go to the previous one
+  useEffect(() => { setComposer(null); resumeAfter.current = false }, [d?.episode.id])
   const closeNote = (saved: boolean) => {
     setComposer(null)
     if (saved) reload()
@@ -315,7 +325,7 @@ export default function Episode({ type }: { type: SourceType }) {
         <PlaylistMenu bookId={ep.id} inLists={ep.playlists} onChanged={reload} />
       </div>
       {ep.media_note && <p className="faint warn-note">{ep.media_note}</p>}
-      <div className="player-sticky">
+      <div className={`player-sticky${composer && pausedForNote ? ' note-paused' : ''}`}>
         {ep.embed
           ? <EmbedPlayer key={ep.id} ref={player} episodeId={ep.id} embed={ep.embed} startAt={startAt} onTime={t => setCurrent(cueAt(d.cues, t))} onEnded={onEnded} autoPlay={autoPlay} />
           : ep.media_url
@@ -333,7 +343,7 @@ export default function Episode({ type }: { type: SourceType }) {
               {d.notes.length > 0 && <button className="link-btn note-count" onClick={showNotes}>已记 {d.notes.length} 条</button>}
               <span className="spacer" />
               {voiceMode && voiceMode !== 'none' && <button className="btn note-mic" onClick={() => openNote(true)} aria-label="说一段想法">🎙</button>}
-              <button className="btn primary note-btn" onClick={() => openNote()} aria-keyshortcuts="N">✎ 记<span className="note-btn-more">一下</span><kbd className="kbd-hint">N</kbd></button>
+              <button className="btn primary note-btn" onClick={() => openNote()} aria-keyshortcuts="N" aria-label="记一下">✎ 记<span className="note-btn-more">一下</span><kbd className="kbd-hint">N</kbd></button>
             </div>
           )}
       </div>

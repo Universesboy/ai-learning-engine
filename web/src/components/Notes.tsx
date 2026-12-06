@@ -32,7 +32,12 @@ export const NoteComposer = forwardRef<ComposerHandle, { ctx: NoteContext; onSav
     if (r.key) setVoiceKey(r.key)
   }, voiceMode)
   // called by the opener inside the tap itself: iPhone shows the keyboard, and Safari lets recording start, only then
-  useImperativeHandle(ref, () => ({ focus: () => box.current?.focus({ preventScroll: true }), startVoice: () => { if (voice.state === 'idle') voice.start() } }))
+  useImperativeHandle(ref, () => ({ focus: () => box.current?.focus({ preventScroll: true }), startVoice: () => {
+    if (voice.mode !== 'server' && voice.mode !== 'browser') box.current?.focus({ preventScroll: true })
+    else if (voice.state === 'idle') voice.start()
+  } }))
+  // recording could not start (no permission…): fall back to typing
+  useEffect(() => { if (voice.error && document.activeElement === document.body) box.current?.focus({ preventScroll: true }) }, [voice.error])
   useEffect(() => { try { body ? localStorage.setItem(draftKey, body) : localStorage.removeItem(draftKey) } catch { /* private mode */ } }, [body, draftKey])
   const panel = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -62,7 +67,7 @@ export const NoteComposer = forwardRef<ComposerHandle, { ctx: NoteContext; onSav
   }
   const rec = voice.state === 'recording'
   return (
-    <div ref={panel} className="note-composer panel fade-in" role="dialog" aria-label="记一下" onKeyDown={e => { if (e.key === 'Escape') onClose() }}>
+    <div ref={panel} className="note-composer panel fade-in" role="dialog" aria-label="记一下" onKeyDown={e => { if (e.key === 'Escape' && !e.nativeEvent.isComposing && voice.state === 'idle') onClose() }}>
       <div className="row nc-head">
         {ctx.bookId != null && (
           <label className="nc-time">
@@ -77,7 +82,7 @@ export const NoteComposer = forwardRef<ComposerHandle, { ctx: NoteContext; onSav
       {ctx.quote && <blockquote className="nc-quote">{ctx.quote}</blockquote>}
       <textarea ref={box} className="input nc-body" rows={4} value={body} onChange={e => { setBody(e.target.value); if (origin === 'typed' && e.nativeEvent instanceof InputEvent && (e.nativeEvent as InputEvent).inputType === 'insertFromDictation') setOrigin('dictation') }}
         placeholder="我的想法：同意什么、不同意什么、想到了什么……" aria-label="想法"
-        onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save() } }} />
+        onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) { e.preventDefault(); save() } }} />
       {voice.interim && <p className="faint">{voice.interim}</p>}
       <div className="chips nc-stance" role="group" aria-label="标记">
         {STANCES.map(([k, l]) => <button key={k} type="button" className={`chip${stance === k ? ' on' : ''}`} aria-pressed={stance === k} onClick={() => setStance(s => s === k ? null : k)}>{l}</button>)}
