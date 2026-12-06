@@ -67,46 +67,59 @@ export function sanitize(p: Partial<ReaderPrefs> | null | undefined): ReaderPref
   }
 }
 
-function readLocal(): { prefs: ReaderPrefs; at: string } | null {
+/** This device's copy. `at` is the server's updated_at of the version it last agreed with (one clock for
+ * every device); `dirty` marks a change made here that the server has not taken yet. */
+interface Local { prefs: ReaderPrefs; at: string; dirty: boolean }
+function readLocal(): Local | null {
   try {
     const raw = localStorage.getItem(KEY)
     if (!raw) return null
     const v = JSON.parse(raw)
-    return { prefs: sanitize(v.prefs), at: v.at || '' }
+    return { prefs: sanitize(v.prefs), at: v.at || '', dirty: !!v.dirty }
   } catch { return null }
 }
+function writeLocal(l: Local) {
+  try { localStorage.setItem(KEY, JSON.stringify(l)) } catch { /* private mode */ }
+}
+
+type ServerPrefs = { prefs: Partial<ReaderPrefs> | null; updated_at: string | null }
 
 export function useReaderPrefs(): [ReaderPrefs, (patch: Partial<ReaderPrefs>) => void] {
   const [prefs, setPrefs] = useState<ReaderPrefs>(() => readLocal()?.prefs ?? DEFAULT_PREFS)
   const timer = useRef<number>()
-  // the server copy wins when it is newer than this device's (changed on another device)
+  const push = useCallback((p: ReaderPrefs) => {
+    api<ServerPrefs>('/reader/prefs', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prefs: p }) })
+      .then(r => {
+        const l = readLocal()
+        // a newer change made while this one was on its way stays dirty
+        if (l && JSON.stringify(l.prefs) === JSON.stringify(p)) writeLocal({ prefs: p, at: r.updated_at || '', dirty: false })
+      })
+      .catch(() => { /* kept locally (dirty); sent on the next change or the next visit */ })
+  }, [])
+  // a change made on another device (the server's version moved on) is taken, unless this device has a
+  // change of its own that never reached the server: that one is sent instead
   useEffect(() => {
     let stop = false
-    api<{ prefs: Partial<ReaderPrefs> | null; updated_at: string | null }>('/reader/prefs').then(r => {
-      if (stop || !r.prefs) return
+    api<ServerPrefs>('/reader/prefs').then(r => {
+      if (stop) return
       const local = readLocal()
-      const serverAt = (r.updated_at || '').replace(' ', 'T') + 'Z'
-      if (!local || !local.at || serverAt > local.at) {
-        const p = sanitize(r.prefs)
-        setPrefs(p)
-        try { localStorage.setItem(KEY, JSON.stringify({ prefs: p, at: serverAt })) } catch { /* private mode */ }
-      }
+      if (local?.dirty) { push(local.prefs); return }
+      if (!r.prefs || (local && local.at === r.updated_at)) return
+      const p = sanitize(r.prefs)
+      setPrefs(p)
+      writeLocal({ prefs: p, at: r.updated_at || '', dirty: false })
     }).catch(() => { /* offline: this device's copy */ })
     return () => { stop = true }
-  }, [])
+  }, [push])
   const update = useCallback((patch: Partial<ReaderPrefs>) => {
     setPrefs(old => {
       const p = sanitize({ ...old, ...patch })
-      const at = new Date().toISOString()
-      try { localStorage.setItem(KEY, JSON.stringify({ prefs: p, at })) } catch { /* private mode */ }
+      writeLocal({ prefs: p, at: readLocal()?.at ?? '', dirty: true })
       window.clearTimeout(timer.current)
-      timer.current = window.setTimeout(() => {
-        api('/reader/prefs', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prefs: p }) })
-          .catch(() => { /* kept locally; sent with the next change */ })
-      }, 800)
+      timer.current = window.setTimeout(() => push(p), 800)
       return p
     })
-  }, [])
+  }, [push])
   return [prefs, update]
 }
 

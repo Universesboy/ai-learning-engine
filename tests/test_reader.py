@@ -110,6 +110,10 @@ def test_pdf_file_is_served_with_range_and_text_view_and_search_work(tmp_path, m
     assert m["book"]["format"] == "pdf" and m["views"] == ["original", "text"] and m["book"]["pages"] > 10
     part = c.get(m["file"]["url"], headers={"Range": "bytes=0-1023"})
     assert part.status_code == 206 and part.content.startswith(b"%PDF") and len(part.content) == 1024
+    # never gzipped: pdf.js needs Content-Length (and no encoding) to fetch only the pages it shows
+    whole = c.get(m["file"]["url"], headers={"Accept-Encoding": "gzip"})
+    assert whole.headers.get("content-encoding", "identity") == "identity"
+    assert int(whole.headers["content-length"]) == PDF.stat().st_size
     t = c.get(f"/api/books/{bid}/text?start=5&end=500").json()
     assert t["start"] == 5 and t["end"] == min(5 + reader.MAX_TEXT_PAGES - 1, 500)
     assert all(p["paragraphs"] for p in t["pages"])
@@ -151,6 +155,15 @@ def test_position_newest_wins_and_prefs_round_trip(tmp_path, monkeypatch):
     done = c.post(f"/api/books/{bid}/position", json={"locator": {"page": 9}, "progression": 1,
                                                         "client_time": "2026-12-06T11:00:00Z"}).json()
     assert done["finished_at"] and done["progression"] == 1
+    # a look at the index stays finished; going back into the book is not "finished" any more
+    near_end = c.put(f"/api/books/{bid}/position", json={"locator": {"page": 8}, "progression": 0.95,
+                                                          "client_time": "2026-12-06T11:01:00Z"}).json()
+    assert near_end["finished_at"] == done["finished_at"]
+    back = c.put(f"/api/books/{bid}/position", json={"locator": {"page": 3}, "progression": 0.3,
+                                                      "client_time": "2026-12-06T11:02:00Z"}).json()
+    assert back["finished_at"] is None
+    done = c.put(f"/api/books/{bid}/position", json={"locator": {"page": 9}, "progression": 1,
+                                                       "client_time": "2026-12-06T11:03:00Z"}).json()
     assert c.put(f"/api/books/{bid}/position", json={"locator": {"x": "y" * 5000}}).status_code == 422
     lib = c.get("/api/library").json()
     assert next(b for b in lib if b["id"] == bid)["reading"]["progression"] == 1
@@ -188,3 +201,39 @@ def test_markdown_book_lists_its_headings_inside_chapters(tmp_path, monkeypatch)
     assert titles[:3] == [("第1篇 判断", 2), ("小节", 3), ("第2篇 判断", 2)] and len(titles) == 6
     assert all(h["chapter_id"] == m["toc"][0]["id"] for h in m["outline"])  # the chapter's own title is not repeated
     assert m["outline"][-1]["page"] >= m["outline"][0]["page"]
+
+
+def test_epub_text_view_shows_the_books_characters_literally():
+    page = "# 第一章 <代码>\n\n写 <div class=\"x\"> 和 2*3*4，_下划线_ 与 [链接](x)。\n\n- 列表项 *星*\n\n1. 不是编号列表"
+    md = reader.epub_markdown(page)
+    assert md.startswith("# 第一章 \\<代码\\>")  # the heading marker stays, the text in it is escaped
+    assert "\\<div class=\"x\"\\>" in md and "2\\*3\\*4" in md and "\\_下划线\\_" in md
+    assert "\n- 列表项 \\*星\\*" in md and "\n1\\. 不是编号列表" in md
+    # unescaping gives back exactly the page
+    import re as _re
+    assert _re.sub(r"\\(.)", r"\1", md) == page
+
+
+def test_search_folds_any_space_and_case_the_same_way(tmp_path):
+    con = db.connect(tmp_path / "e.db")
+    con.execute("INSERT INTO books(id, title, source_type) VALUES (1, 't', 'book')")
+    con.executemany("INSERT INTO pages(book_id, page, text) VALUES (1, ?, ?)",
+                    [(1, "学\u3000习方法"), (2, "学\t习"), (3, "ÉMILE 与 İstanbul"), (4, "无关")])
+    con.commit()
+    assert [h["page"] for h in reader.search(con, 1, "学习")["hits"]] == [1, 2]
+    hit = reader.search(con, 1, "émile")["hits"]
+    assert len(hit) == 1 and hit[0]["match"] == "ÉMILE"
+    assert reader.search(con, 1, "İstanbul")["hits"][0]["match"] == "İstanbul"
+
+
+def test_collection_reads_as_text_and_epub_pages_know_their_document(tmp_path, monkeypatch):
+    api, c = _app(tmp_path, monkeypatch, FakeLLM())
+    up = c.post("/api/books", files={"file": ("src.epub", make_epub(tmp_path / "src.epub").read_bytes(),
+                                              "application/epub+zip")}).json()
+    wait_job(c, up["job_id"])
+    m = c.get(f"/api/books/{up['book_id']}/reader").json()
+    assert m["page_docs"][0] == [1, "OEBPS/text/ch1.xhtml"] and m["page_docs"][1][1] == "OEBPS/text/ch 2.xhtml"
+    api.con.execute("UPDATE books SET kind='collection' WHERE id=?", (up["book_id"],))
+    api.con.commit()
+    m = c.get(f"/api/books/{up['book_id']}/reader").json()
+    assert m["views"] == ["text"] and m["file"]["url"] is None and m["note"] is None

@@ -83,19 +83,29 @@ export default function Reader() {
     const page = Number(params.get('page')) || undefined
     const q = params.get('q') || undefined
     if (page) {
-      const ch = meta.book.format === 'epub' && view === 'original' ? meta.toc.find(c => c.page_start <= page && page <= c.page_end) : undefined
-      return ch?.locator ? { href: ch.locator, query: q } : { page, query: q }
+      const doc = meta.book.format === 'epub' && view === 'original' ? docOf(meta, page) : undefined
+      return doc ? { href: doc, page, query: q } : { page, query: q }
     }
     const s = pickStart(bookId, meta.position)
     return s ? targetIn(view, s.locator, meta, meta.position?.progression ?? s.locator.fraction ?? 0, null) : null
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [meta, view == null])
   // a link into the book (page numbers, search) is used once, so that a reload goes back to where reading got to
+  // Looking something up (a citation, a search hit) is not reading on: the saved position stays where it was
+  // until the reader moves on from there themselves, and they are offered the way back.
+  const lookup = useRef(false)
   useEffect(() => {
-    if (view && (params.has('page') || params.has('q')))
-      setParams(p => { const n = new URLSearchParams(p); n.delete('page'); n.delete('q'); return n }, { replace: true, state: loc.state })
+    if (!view || !meta || !(params.has('page') || params.has('q'))) return
+    setParams(p => { const n = new URLSearchParams(p); n.delete('page'); n.delete('q'); return n }, { replace: true, state: loc.state })
+    lookup.current = true
+    const s = pickStart(bookId, meta.position)
+    if (s) setToast({
+      text: '从引用打开，不会改动你的阅读进度',
+      action: { label: '回到上次读到的地方', run: () => { lookup.current = false; viewRef.current?.goTo(targetIn(view, s.locator, meta, meta.position?.progression ?? 0, null)) } },
+    })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view == null])
+  const moved = useCallback(() => { lookup.current = false }, [])
 
   useEffect(() => {
     if (!meta?.position?.device || params.get('page')) return
@@ -123,7 +133,7 @@ export default function Reader() {
 
   useEffect(() => { if (!toast) return; const t = window.setTimeout(() => setToast(null), toast.action ? 9000 : 4000); return () => window.clearTimeout(t) }, [toast])
 
-  const onRelocate = useCallback((r: Relocation) => { setReloc(r); save(r) }, [save])
+  const onRelocate = useCallback((r: Relocation) => { setReloc(r); if (!lookup.current) save(r) }, [save])
 
   const pendingStart = useRef<Target | null>(null)
   const switchView = (to: ViewKind) => {
@@ -137,6 +147,7 @@ export default function Reader() {
 
   // keys
   const onKey = useCallback((e: KeyboardEvent) => {
+    lookup.current = false
     const tag = (e.target as HTMLElement)?.tagName
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.metaKey || e.ctrlKey || e.altKey) return
     const v = viewRef.current
@@ -154,6 +165,7 @@ export default function Reader() {
   useEffect(() => { window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey) }, [onKey])
 
   const onTap = useCallback((zone: 'left' | 'center' | 'right') => {
+    if (zone !== 'center') lookup.current = false
     if (panel) { setPanel(null); return }
     if (zone === 'center' || !prefs.tapToTurn || window.innerWidth >= 900) { if (zone === 'center') setChrome(c => !c); return }
     zone === 'left' ? viewRef.current?.prev() : viewRef.current?.next()
@@ -167,7 +179,7 @@ export default function Reader() {
     return () => window.removeEventListener('mousemove', onMove)
   }, [chrome])
 
-  const go = (t: Target) => { viewRef.current?.goTo(t); if (window.innerWidth < 1100 || !prefs.showToc) setPanel(null) }
+  const go = (t: Target) => { lookup.current = false; viewRef.current?.goTo(t); if (window.innerWidth < 1100 || !prefs.showToc) setPanel(null) }
 
   if (error) return <div className="rd-root rd-fatal"><p>{error}</p><Link to={`/library/${bookId}`}>回到书的页面</Link></div>
   if (!meta || !view) return <div className="rd-root" style={{ background: theme.bg }}><div className="rd-loading">正在打开……</div></div>
@@ -201,7 +213,7 @@ export default function Reader() {
 
       {(meta.note || viewError) && chrome && <div className="rd-note" role="status">{viewError ?? meta.note}</div>}
 
-      <main className="rd-stage"><Suspense fallback={<div className="rd-loading">正在打开……</div>}>
+      <main className="rd-stage" onWheel={moved} onTouchMove={moved}><Suspense fallback={<div className="rd-loading">正在打开……</div>}>
         {view === 'original' && fmt === 'pdf' && meta.file.url && (
           <PdfView key={viewKey} ref={viewRef} url={meta.file.url} prefs={prefs} dark={theme.dark} toc={meta.toc}
             initial={initialFor(view)} onRelocate={onRelocate} onReady={i => setPdfPages(i.pages)} onTap={commonTap}
@@ -417,10 +429,17 @@ function targetIn(to: ViewKind, l: Locator, meta: ReaderMeta, progression: numbe
   const near = meta.book.format === 'epub' && l.text ? l.text.slice(0, 16) : undefined
   if (meta.book.format !== 'epub') return { page: l.page ?? Math.max(1, Math.round(progression * meta.book.pages)), offset: l.offset }
   if (to === 'original') {
-    const ch = l.page ? meta.toc.find(c => c.page_start <= l.page! && l.page! <= c.page_end) : undefined
-    return ch?.locator ? { href: ch.locator, near } : { fraction: progression }
+    const doc = l.page ? docOf(meta, l.page) : undefined
+    return doc ? { href: doc, near, page: near ? undefined : l.page } : { fraction: progression }
   }
   const doc = l.href?.split('#')[0]
   const ch = (chapterId != null ? meta.toc.find(c => c.id === chapterId) : undefined) ?? (doc ? meta.toc.find(c => c.locator === doc) : undefined)
   return ch ? { page: ch.page_start, chapterId: ch.id, near } : { page: Math.max(1, Math.round(progression * meta.book.pages)) }
+}
+
+/** The EPUB document a text page came from. */
+function docOf(meta: ReaderMeta, page: number): string | undefined {
+  let doc: string | undefined
+  for (const [first, href] of meta.page_docs ?? []) { if (first > page) break; doc = href }
+  return doc
 }

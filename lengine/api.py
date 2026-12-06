@@ -475,6 +475,9 @@ def reader_file(book_id: int):
     fmt = reader.book_format(book) or ""
     return FileResponse(f, media_type=_FILE_TYPES.get(fmt, "application/octet-stream"),
                         headers={"Cache-Control": "private, max-age=86400", "Accept-Ranges": "bytes",
+                                 # identity: keeps GZipMiddleware off it, which would drop Content-Length and
+                                 # make pdf.js download the whole book instead of the pages it shows
+                                 "Content-Encoding": "identity",
                                  "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox"})
 
 

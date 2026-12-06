@@ -84,6 +84,11 @@ def _usage(con, book_id: int | None = None) -> dict:
     return {"items": items, "usd": round(total, 4), "calls": sum(u["calls"] for u in items)}
 
 
+def _book_format(b: dict) -> str | None:
+    from .reader import book_format  # reader imports nothing from here; kept local like the others below
+    return book_format(b)
+
+
 def _book_summary(b: dict, concepts: list[dict], chapters: list[dict], due_cut: str) -> dict:
     total = len(concepts)
     mastered = sum(c["status"] == "mastered" for c in concepts)
@@ -94,7 +99,8 @@ def _book_summary(b: dict, concepts: list[dict], chapters: list[dict], due_cut: 
     chapters = planned
     return {
         **{k: b.get(k) for k in ("id", "title", "author", "category", "domain", "created_at", "page_count", "status",
-                                 "kind", "collection_prefix", "source_type", "format")},
+                                 "kind", "collection_prefix", "source_type")},
+        "format": _book_format(b),
         "category_suggestion": _suggestion(b),
         "chapters": len(chapters), "chapters_mapped": mapped, "concepts": total, "mastered": mastered,
         "started": started, "weak": sum(c["status"] in STATUS_WEAK for c in concepts),

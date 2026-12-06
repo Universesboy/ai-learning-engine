@@ -71,27 +71,40 @@ def meta(con: sqlite3.Connection, book_id: int, data_dir: Path) -> dict:
                            "WHERE book_id=? ORDER BY ord", (book_id,)))
     # original view: PDF and EPUB need the file; Markdown/text is always shown as text
     views = []
-    if fmt in ("pdf", "epub") and f:
+    # a collection holds the pages of several imports, its file is only the first: text view only
+    collection = (book.get("kind") or "book") == "collection"
+    if fmt in ("pdf", "epub") and f and not collection:
         views.append("original")
     if n_pages:
         views.append("text")
     note = None
-    if fmt in ("pdf", "epub") and not f:
+    if fmt in ("pdf", "epub") and not f and not collection:
         note = "原始文件不在云端，只能阅读识别出的文字版。重新上传同一个文件即可恢复原版。"
     elif fmt == "pdf" and n_pages and ocr / n_pages > 0.5:
         note = "这本 PDF 是扫描版，原版页面上不能选字；划线和搜索请用文字版。"
     return {
         "book": {"id": book["id"], "title": book["title"], "author": book.get("author"), "format": fmt,
                  "kind": book.get("kind") or "book", "pages": n_pages, "chars": chars, "ocr_pages": ocr},
-        "file": {"available": bool(f), "url": f"/api/books/{book_id}/file" if f else None,
-                 "size": f.stat().st_size if f else None},
+        "file": {"available": bool(f) and not collection, "url": f"/api/books/{book_id}/file" if f and not collection else None,
+                 "size": f.stat().st_size if f and not collection else None},
         "views": views,
         "default_view": views[0] if views else None,
         "note": note,
         "toc": toc,
         "outline": outline(con, book_id, toc) if fmt in ("md", "epub") else [],
+        "page_docs": page_docs(con, book_id) if fmt == "epub" else [],
         "position": get_position(con, book_id),
     }
+
+
+def page_docs(con: sqlite3.Connection, book_id: int) -> list[list]:
+    """[[first page, EPUB document], …]: which document of the EPUB each text page came from, as runs, so a
+    page number (a citation, the 文字版 position) opens the right document in the original view."""
+    out: list[list] = []
+    for r in con.execute("SELECT page, locator FROM pages WHERE book_id=? ORDER BY page", (book_id,)):
+        if r["locator"] and (not out or out[-1][1] != r["locator"]):
+            out.append([r["page"], r["locator"]])
+    return out
 
 
 _HEADING = re.compile(r"^(#{1,4})\s+(.+?)\s*#*\s*$", re.M)
@@ -164,16 +177,42 @@ def text(con: sqlite3.Connection, book_id: int, start: int, end: int) -> dict:
     for r in con.execute("SELECT page, text, method, locator FROM pages WHERE book_id=? AND page BETWEEN ? AND ? "
                          "ORDER BY page", (book_id, start, end)):
         item = {"page": r["page"], "method": r["method"], "locator": r["locator"]}
-        if fmt in ("md", "txt") or r["method"] == "epub":
-            item["markdown" if fmt == "md" or r["method"] == "epub" else "text"] = r["text"]
+        if r["method"] == "epub":
+            item["markdown"] = epub_markdown(r["text"])
+        elif fmt in ("md", "txt"):
+            item["markdown" if fmt == "md" else "text"] = r["text"]
         else:
             item["paragraphs"] = _reflow(r["text"])
         out.append(item)
     return {"format": fmt, "start": start, "end": end, "pages": out}
 
 
+_MD_SPECIAL = re.compile(r"([\\`*_{}\[\]<>()#+!|~&-])")
+
+
+def epub_markdown(text: str) -> str:
+    """An EPUB page as Markdown for the browser. The page is plain text in which the importer marked only
+    headings ("# ") and list items ("- "); everything else is the book's own characters and must show as
+    they are, so Markdown and HTML characters in it are escaped (a "<div>" or "2*3*4" in a book about code
+    stays literally that)."""
+    out = []
+    for line in text.split("\n"):
+        m = re.match(r"^(#{1,6} |- )(.*)$", line)
+        lead, body = (m.group(1), m.group(2)) if m else ("", line)
+        body = _MD_SPECIAL.sub(r"\\\1", body)
+        if not lead:
+            body = re.sub(r"^(\s*\d+)([.)])", r"\1\\\2", body)  # "1. " in the book is not a numbered list
+        out.append(lead + body)
+    return "\n".join(out)
+
+
+def _fold_char(ch: str) -> str:
+    low = ch.lower()
+    return low if len(low) == 1 else ch  # one character in, one out: keeps positions aligned
+
+
 def _fold(s: str) -> str:
-    return re.sub(r"\s+", "", s).lower()
+    return "".join(_fold_char(c) for c in s if not c.isspace())
 
 
 def search(con: sqlite3.Connection, book_id: int, q: str, limit: int = SEARCH_LIMIT) -> dict:
@@ -187,17 +226,18 @@ def search(con: sqlite3.Connection, book_id: int, q: str, limit: int = SEARCH_LI
     def chapter_of(page):
         return next((c for c in chapters if c["page_start"] <= page <= c["page_end"]), None)
     hits, total = [], 0
-    # a cheap SQL prefilter on the first few characters, then an exact match that ignores whitespace
-    probe = needle[:2]
-    for r in con.execute("SELECT page, text, locator FROM pages WHERE book_id=? AND instr(lower(replace(replace(replace(text, ' ', ''), char(10), ''), char(13), '')), ?) > 0 "
-                         "ORDER BY page", (book_id, probe)):
+    # a cheap SQL prefilter on one character of the needle that folding leaves alone (no case, no space),
+    # then an exact match that ignores whitespace and case
+    probe = next((c for c in needle if c.lower() == c.upper()), None)
+    sql = "SELECT page, text, locator FROM pages WHERE book_id=?" + (" AND instr(text, ?) > 0" if probe else "") + " ORDER BY page"
+    for r in con.execute(sql, (book_id, probe) if probe else (book_id,)):
         raw = r["text"]
         # map positions in the folded text back to the raw text
         idx, folded = [], []
         for i, ch in enumerate(raw):
             if not ch.isspace():
                 idx.append(i)
-                folded.append(ch.lower())
+                folded.append(_fold_char(ch))
         flat = "".join(folded)
         pos = flat.find(needle)
         while pos != -1:
@@ -242,7 +282,10 @@ def save_position(con, book_id: int, locator: dict, progression: float, client_t
         "VALUES (?,?,?,?,?,?,datetime('now'), CASE WHEN ? THEN datetime('now') END) ON CONFLICT(book_id) DO UPDATE SET "
         "locator=excluded.locator, progression=excluded.progression, chapter_id=excluded.chapter_id, device=excluded.device, "
         "client_time=excluded.client_time, updated_at=excluded.updated_at, "
-        "finished_at=coalesce(reading_state.finished_at, excluded.finished_at)",
+        # finished stays set while the reader is near the end (a look at the index or notes), and is cleared
+        # when they go back into the book (a reread, or a jump to the end and back)
+        "finished_at=CASE WHEN excluded.progression >= 0.995 THEN coalesce(reading_state.finished_at, excluded.finished_at) "
+        "WHEN excluded.progression >= 0.9 THEN reading_state.finished_at END",
         (book_id, blob, progression, chapter_id, (device or "")[:40] or None, client_time, 1 if done else 0))
     con.commit()
     return get_position(con, book_id)

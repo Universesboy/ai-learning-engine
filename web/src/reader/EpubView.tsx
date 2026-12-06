@@ -43,12 +43,36 @@ interface Props {
  * every (X)HTML/SVG document of the book before it is shown (a <meta> CSP is honoured by every browser), and
  * never load the book's own script files at all.
  */
-const BOOK_CSP = `<meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"/>`
-export function lockDocument(text: string): string {
-  if (/<head(\s[^>]*)?>/i.test(text)) return text.replace(/<head(\s[^>]*)?>/i, m => m + BOOK_CSP)
-  if (/<html(\s[^>]*)?>/i.test(text)) return text.replace(/<html(\s[^>]*)?>/i, m => `${m}<head>${BOOK_CSP}</head>`)
-  if (/<svg[\s>]/i.test(text)) return text.replace(/<script[\s\S]*?<\/script\s*>/gi, '')
-  return text
+const BOOK_CSP = "script-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"
+const XHTML_NS = 'http://www.w3.org/1999/xhtml'
+/** A document of the book with nothing in it that can run: <script> elements and on… handler attributes
+ * removed, javascript: links neutralised, and (for (X)HTML) a CSP <meta> as the first thing in <head> as a
+ * second lock. Parsed, never pattern-matched, so comments or odd markup can't hide anything. */
+export function lockDocument(text: string, type: string): string {
+  const xml = /xml|svg/i.test(type)
+  let doc = new DOMParser().parseFromString(text, (xml ? (/svg/i.test(type) ? 'image/svg+xml' : 'application/xhtml+xml') : 'text/html') as DOMParserSupportedType)
+  if (xml && doc.getElementsByTagName('parsererror').length) doc = new DOMParser().parseFromString(text, 'text/html')
+  const isHtml = doc.documentElement.namespaceURI === XHTML_NS || doc instanceof HTMLDocument
+  for (const el of Array.from(doc.getElementsByTagName('*'))) {
+    const name = el.localName.toLowerCase()
+    if (name === 'script' || name === 'iframe' || name === 'object' || name === 'embed' || name === 'frame') { el.remove(); continue }
+    for (const at of Array.from(el.attributes)) {
+      const n = at.localName.toLowerCase()
+      if (n.startsWith('on') || ((n === 'href' || n === 'src' || n === 'action' || n === 'formaction' || n === 'data') && /^\s*(javascript|vbscript|data:text\/html)/i.test(at.value)))
+        el.removeAttributeNode(at)
+    }
+  }
+  if (isHtml) {
+    const ns = doc.documentElement.namespaceURI || XHTML_NS
+    let head: Element | undefined = doc.getElementsByTagName('head')[0]
+    if (!head) { head = doc.createElementNS(ns, 'head'); doc.documentElement.insertBefore(head, doc.documentElement.firstChild) }
+    const meta = doc.createElementNS(ns, 'meta')
+    meta.setAttribute('http-equiv', 'Content-Security-Policy')
+    meta.setAttribute('content', BOOK_CSP)
+    head.insertBefore(meta, head.firstChild)
+  }
+  if (doc instanceof HTMLDocument && !xml) return '<!DOCTYPE html>\n' + doc.documentElement.outerHTML
+  return new XMLSerializer().serializeToString(doc)
 }
 function guard(book: FoliateView['book']) {
   const t = book.transformTarget
@@ -57,7 +81,7 @@ function guard(book: FoliateView['book']) {
   t.addEventListener('data', ((e: CustomEvent) => {
     const d = e.detail
     if (/html|xml|svg/i.test(String(d.type)))
-      d.data = Promise.resolve(d.data).then((x: unknown) => typeof x === 'string' ? lockDocument(x) : x).catch(() => '')
+      d.data = Promise.resolve(d.data).then((x: unknown) => typeof x === 'string' ? lockDocument(x, String(d.type)) : '').catch(() => '')
   }) as EventListener)
 }
 
@@ -155,7 +179,7 @@ export const EpubView = forwardRef<ReaderViewHandle & { search(q: string): Promi
         await el.init({ lastLocation: t?.cfi ?? null, showTextStart: !t?.cfi })
         if (!t?.cfi && t?.href) {
           await el.goTo(t.href)
-          const q = t.query ?? t.near
+          const q = t.query ?? t.near ?? (t.page ? await pageStart(cb.current.url, t.page) : null)
           if (q) await seek(el, q, el.book.sections.findIndex(x => x.id === t.href), !!t.query)
         }
         else if (!t?.cfi && t?.fraction != null) await el.goToFraction(t.fraction)
@@ -178,8 +202,8 @@ export const EpubView = forwardRef<ReaderViewHandle & { search(q: string): Promi
       const v = view.current
       if (!v) return
       if (t.cfi) v.goTo(t.cfi)
-      else if (t.href) v.goTo(t.href).then(() => {
-        const q = t.query ?? t.near
+      else if (t.href) v.goTo(t.href).then(async () => {
+        const q = t.query ?? t.near ?? (t.page ? await pageStart(p.url, t.page) : null)
         if (q) seek(v, q, v.book.sections.findIndex(x => x.id === t.href), !!t.query)
       })
       else if (t.fraction != null) v.goToFraction(t.fraction)
@@ -213,6 +237,19 @@ function applyPrefs(el: FoliateView, p: ReaderPrefs) {
   r.setAttribute('max-inline-size', `${p.width}px`)
   r.setAttribute('max-column-count', p.width >= 1000 ? '2' : '1')
   r.setStyles?.(css(p))
+}
+
+/** The first words of a text page (an EPUB document is cut into several), to find where that page starts in
+ * the document. */
+async function pageStart(fileUrl: string, page: number): Promise<string | null> {
+  try {
+    const r = await fetch(fileUrl.replace(/\/file$/, `/text?start=${page}&end=${page}`), { credentials: 'same-origin' })
+    if (!r.ok) return null
+    const md: string = (await r.json()).pages?.[0]?.markdown ?? ''
+    const line = md.split('\n').map(l => l.replace(/^(#{1,6} |- )/, '').replace(/\\(.)/g, '$1').trim())
+      .find(l => l && !l.startsWith('[图'))
+    return line ? line.replace(/\s+/g, '').slice(0, 16) : null
+  } catch { return null }
 }
 
 async function seek(v: FoliateView, q: string, index: number, mark = false) {

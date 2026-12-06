@@ -31,6 +31,7 @@ export interface ReaderMeta {
   default_view: ViewKind | null
   note: string | null
   toc: TocItem[]
+  page_docs: [number, string][]   // EPUB: [first text page, document], in order
   outline: { title: string; depth: number; page: number; chapter_id: number | null }[]
   position: SavedPosition | null
 }
