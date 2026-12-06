@@ -58,7 +58,8 @@ const URL_ATTRS = new Set(['href', 'src', 'action', 'formaction', 'data', 'poste
 function safeUrl(v: string): boolean {
   const u = v.replace(/[\u0000-\u0020\u007f-\u009f]/g, '').toLowerCase()
   const scheme = /^([a-z][a-z0-9+.-]*):/.exec(u)?.[1]
-  return !scheme || ['http', 'https', 'mailto', 'blob'].includes(scheme) || /^data:image\/(png|jpe?g|gif|webp|avif)/.test(u)
+  // data:image/… is shown as an image (an SVG image runs no script); a frame that could run it is removed
+  return !scheme || ['http', 'https', 'mailto', 'tel', 'blob'].includes(scheme) || u.startsWith('data:image/')
 }
 export function lockDocument(text: string, type: string): string {
   const xml = /xml|svg/i.test(type)
@@ -171,6 +172,7 @@ export const EpubView = forwardRef<ReaderViewHandle & { search(q: string): Promi
             locator: { view: 'original', cfi: d.cfi, href: d.tocItem?.href, fraction: Math.round(frac * 10000) / 10000, text: d.range?.toString?.().replace(/\s+/g, ' ').trim().slice(0, 60) || undefined },
             progression: frac,
             chapterId: ch?.id ?? null,
+            byReader: d.reason === 'snap' || d.reason === 'page' || d.reason === 'scroll',
             label: `${d.tocItem?.label ? d.tocItem.label + ' · ' : ''}${Math.round(frac * 100)}%`,
             chapterLeft: loc && loc.total ? `位置 ${loc.current + 1} / ${loc.total}` : null,
           })

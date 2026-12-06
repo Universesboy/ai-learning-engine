@@ -53,7 +53,7 @@ export function probe(text: string): string {
   if (!/\s/.test(t.slice(0, 40))) return t.slice(0, 16)
   const cut = t.slice(0, 48)
   const end = cut.lastIndexOf(' ')
-  return (end > 16 ? cut.slice(0, end) : cut).trim()
+  return end > 16 ? cut.slice(0, end).trim() : t.slice(0, 16)
 }
 
 /**

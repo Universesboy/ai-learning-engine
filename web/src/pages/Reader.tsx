@@ -94,16 +94,17 @@ export default function Reader() {
   // a link into the book (page numbers, search) is used once, so that a reload goes back to where reading got to
   // Looking something up (a citation, a search hit) is not reading on: the saved position stays where it was
   // until the reader moves on from there themselves, and they are offered the way back.
-  // How: positions are not saved while the view is still settling on the cited place (LOOKUP_SETTLE ms from
-  // its first report), nor afterwards while it stays there (a font change, a resize); the first position away
-  // from it, however the reader got there (keys, buttons, slider, swipes inside the EPUB), is saved again.
-  const lookup = useRef<{ since: number; anchor: Relocation | null } | null>(null)
+  // How: while a lookup is open, positions the view reports by itself (getting to the cited place, a font
+  // change, a resize, switching 原版/文字版) are not saved; the first one after the reader moves (keys,
+  // buttons, slider, taps, wheel or touch scrolling, a swipe or scroll inside the EPUB) is, and ends it.
+  const lookup = useRef<{ userMoved: boolean } | null>(null)
+  const userMove = useCallback(() => { if (lookup.current) lookup.current.userMoved = true }, [])
   const viewNow = useRef(view)
   viewNow.current = view
   useEffect(() => {
     if (!view || !meta || !(params.has('page') || params.has('q'))) return
     setParams(p => { const n = new URLSearchParams(p); n.delete('page'); n.delete('q'); return n }, { replace: true, state: loc.state })
-    lookup.current = { since: 0, anchor: null }
+    lookup.current = { userMoved: false }
     const s = pickStart(bookId, meta.position)
     if (s) setToast({
       text: '从引用打开，不会改动你的阅读进度',
@@ -144,11 +145,8 @@ export default function Reader() {
 
   const onRelocate = useCallback((r: Relocation) => {
     setReloc(r)
-    const lk = lookup.current
-    if (lk) {
-      const now = Date.now()
-      if (!lk.anchor || now - lk.since < LOOKUP_SETTLE) { if (!lk.anchor) lk.since = now; lk.anchor = r; return }
-      if (!movedAway(lk.anchor, r)) return
+    if (lookup.current) {
+      if (!lookup.current.userMoved && !r.byReader) return
       lookup.current = null
     }
     save(r)
@@ -170,23 +168,24 @@ export default function Reader() {
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.metaKey || e.ctrlKey || e.altKey) return
     const v = viewRef.current
     switch (e.key) {
-      case 'ArrowRight': case 'PageDown': if (!panel) { v?.next(); e.preventDefault() } break
-      case 'ArrowLeft': case 'PageUp': if (!panel) { v?.prev(); e.preventDefault() } break
-      case ' ': if (!panel) { e.shiftKey ? v?.prev() : v?.next(); e.preventDefault() } break
+      case 'ArrowRight': case 'PageDown': if (!panel) { userMove(); v?.next(); e.preventDefault() } break
+      case 'ArrowLeft': case 'PageUp': if (!panel) { userMove(); v?.prev(); e.preventDefault() } break
+      case ' ': if (!panel) { userMove(); e.shiftKey ? v?.prev() : v?.next(); e.preventDefault() } break
       case 't': case 'T': setPanel(p => p === 'toc' ? null : 'toc'); break
       case '/': setPanel('search'); e.preventDefault(); break
       case 'a': case 'A': setPanel(p => p === 'settings' ? null : 'settings'); break
       case 'f': case 'F': setChrome(c => !c); setPanel(null); break
       case 'Escape': if (panel) setPanel(null); else if (!chrome) setChrome(true); break
     }
-  }, [panel, chrome])
+  }, [panel, chrome, userMove])
   useEffect(() => { window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey) }, [onKey])
 
   const onTap = useCallback((zone: 'left' | 'center' | 'right') => {
     if (panel) { setPanel(null); return }
     if (zone === 'center' || !prefs.tapToTurn || window.innerWidth >= 900) { if (zone === 'center') setChrome(c => !c); return }
+    userMove()
     zone === 'left' ? viewRef.current?.prev() : viewRef.current?.next()
-  }, [panel, prefs.tapToTurn])
+  }, [panel, prefs.tapToTurn, userMove])
 
   // desktop focus mode: moving the pointer to the top or bottom edge brings the bars back
   useEffect(() => {
@@ -196,6 +195,20 @@ export default function Reader() {
     return () => window.removeEventListener('mousemove', onMove)
   }, [chrome])
 
+  // a search hit is a lookup too: the reading position stays until the reader reads on from there
+  const look = (t: Target) => {
+    const back = reloc
+    if (!lookup.current && back && meta) {
+      setToast({ text: '跳到了搜索结果，阅读进度还在原处', action: { label: '回到原处', run: () => {
+        lookup.current = null
+        const v = viewNow.current
+        if (v) viewRef.current?.goTo(targetIn(v, back.locator, meta, back.progression, back.chapterId))
+      } } })
+    }
+    lookup.current = { userMoved: false }
+    viewRef.current?.goTo(t)
+    if (window.innerWidth < 1100 || !prefs.showToc) setPanel(null)
+  }
   const go = (t: Target) => { lookup.current = null; viewRef.current?.goTo(t); if (window.innerWidth < 1100 || !prefs.showToc) setPanel(null) }
 
   if (error) return <div className="rd-root rd-fatal"><p>{error}</p><Link to={`/library/${bookId}`}>回到书的页面</Link></div>
@@ -230,7 +243,10 @@ export default function Reader() {
 
       {(meta.note || viewError) && chrome && <div className="rd-note" role="status">{viewError ?? meta.note}</div>}
 
-      <main className="rd-stage"><Suspense fallback={<div className="rd-loading">正在打开……</div>}>
+      <main className="rd-stage" onWheel={userMove} onTouchMove={userMove} onPointerDown={e => {
+        const t = e.target as HTMLElement  // dragging a scroll bar is moving on too
+        if (t.scrollHeight > t.clientHeight + 2 && e.nativeEvent.offsetX > t.clientWidth) userMove()
+      }}><Suspense fallback={<div className="rd-loading">正在打开……</div>}>
         {view === 'original' && fmt === 'pdf' && meta.file.url && (
           <PdfView key={viewKey} ref={viewRef} url={meta.file.url} prefs={prefs} dark={theme.dark} toc={meta.toc}
             initial={initialFor(view)} onRelocate={onRelocate} onReady={i => setPdfPages(i.pages)} onTap={commonTap}
@@ -248,15 +264,16 @@ export default function Reader() {
       </Suspense></main>
 
       <footer className="rd-bottom" aria-hidden={!chrome || undefined}>
-        <button className="rd-icon" onClick={() => viewRef.current?.prev()} aria-label="上一页">{Ic.prev}</button>
+        <button className="rd-icon" onClick={() => { userMove(); viewRef.current?.prev() }} aria-label="上一页">{Ic.prev}</button>
         {prefs.showProgress && (
           <ProgressSlider value={reloc?.progression ?? 0} label={`${pct}%`} onCommit={v => {
+            userMove()
             if (view === 'original' && fmt === 'epub') viewRef.current?.goTo({ fraction: v })
             else viewRef.current?.goTo({ page: Math.max(1, Math.min(pdfPages ?? meta.book.pages, Math.floor(v * (pdfPages ?? meta.book.pages)) + 1)) })
           }} />
         )}
         <span className="rd-left">{reloc?.chapterLeft ?? ''}</span>
-        <button className="rd-icon" onClick={() => viewRef.current?.next()} aria-label="下一页">{Ic.next}</button>
+        <button className="rd-icon" onClick={() => { userMove(); viewRef.current?.next() }} aria-label="下一页">{Ic.next}</button>
       </footer>
       {!chrome && prefs.showProgress && <div className="rd-thin" style={{ width: `${pct}%` }} aria-hidden="true" />}
 
@@ -265,7 +282,7 @@ export default function Reader() {
           pinned={pinned && panel !== 'toc'} onClose={() => { setPanel(null); if (prefs.showToc) setPrefs({ showToc: false }) }} go={go} />
       ) : null}
       {panel === 'search' && <SearchPanel bookId={bookId} epub={view === 'original' && fmt === 'epub'} viewRef={viewRef}
-        onClose={() => setPanel(null)} go={go} />}
+        onClose={() => setPanel(null)} go={look} />}
       {panel === 'settings' && <SettingsPanel prefs={prefs} set={setPrefs} fmt={fmt} view={view} onClose={() => setPanel(null)} />}
       {panel && !pinned && <div className="rd-scrim" onClick={() => setPanel(null)} />}
 
@@ -461,10 +478,3 @@ function docOf(meta: ReaderMeta, page: number): string | undefined {
   return doc
 }
 
-const LOOKUP_SETTLE = 2500
-/** Whether the reader has left the place a citation opened at: another page, or a visible share of the book. */
-function movedAway(a: Relocation, b: Relocation): boolean {
-  if (a.locator.view !== b.locator.view) return true
-  if (a.locator.page != null && b.locator.page != null && a.locator.page !== b.locator.page) return true
-  return Math.abs(a.progression - b.progression) > 0.004
-}

@@ -42,6 +42,7 @@ export interface Relocation {
   chapterId: number | null
   label: string                // 第 12 / 270 页, 第 3 章 · 40%, …
   chapterLeft?: string | null  // 本章还剩 …
+  byReader?: boolean           // the reader turned the page or scrolled there (not a jump the view made itself)
 }
 
 export interface Target {
