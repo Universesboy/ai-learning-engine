@@ -18,6 +18,11 @@ phone ──► Cloudflare Access (email code, 1-month session) ──► Worker
 - Only one instance ever runs, because two processes writing one SQLite file would corrupt it.
 - workers.dev and preview URLs are off, so the only way in is the Access-protected hostname. The Worker also
   verifies the Access token itself.
+- The app icons and the manifest are public: iPhone Safari fetches `apple-touch-icon` without the Access
+  cookie, so without this "添加到主屏幕" shows a grey letter instead of the logo. A second Access application,
+  *Learning Engine public icons* (paths `/icons/*` and `/manifest.webmanifest`, policy Bypass / Everyone), lets
+  those requests through Access, and the Worker serves its own bundled copies of exactly those files
+  (`src/public.ts`) before the token check. Nothing else is public. After changing an icon, redeploy the Worker.
 
 ## Cost
 

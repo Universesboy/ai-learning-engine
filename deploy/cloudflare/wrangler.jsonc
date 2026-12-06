@@ -33,5 +33,10 @@
   },
   // Set once each with `npx wrangler secret put NAME`; they are never written to the repository.
   "secrets": { "required": ["CLAUDE_API_KEY", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "ACCESS_AUD"] },
-  "observability": { "enabled": true }
+  "observability": { "enabled": true },
+  // The icons and manifest are bundled into the Worker (src/public.ts) so iOS can fetch them without Access.
+  "rules": [
+    { "type": "Data", "globs": ["**/*.png"], "fallthrough": true },
+    { "type": "Text", "globs": ["**/*.svg", "**/*.webmanifest"], "fallthrough": true }
+  ]
 }

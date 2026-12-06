@@ -470,7 +470,7 @@ a.ep-row:hover .ep-row-title { color: var(--accent); }
   padding: 2px 9px; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--accent); cursor: pointer; min-height: 28px; }
 .time-chip:hover { border-color: var(--accent); background: var(--accent-soft); }
 
-.episode { max-width: 1100px; }
+.episode { max-width: 1100px; padding-bottom: 72px; } /* room so the floating 记一下 button never covers the last row of buttons */
 .crumbs { margin-bottom: 8px; }
 .crumbs a { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
 .ep-title { font-size: 22px; line-height: 1.4; }
