@@ -154,7 +154,9 @@ def merge_books(con: sqlite3.Connection, target_id: int, source_ids: list[int], 
         # highlights and notes too, onto the pages' new numbers; what pointed into the old file (EPUB document,
         # CFI, page as made) is dropped, so they are found again by their page and words
         con.execute("UPDATE annotations SET book_id=?, page=page+?, source_title=?, "
-                    "anchor=json_remove(anchor, '$.href', '$.cfi', '$.view', '$.page') WHERE book_id=?",
+                    # (a record with no page keeps them: they are all it has)
+                    "anchor=CASE WHEN page IS NULL THEN anchor "
+                    "ELSE json_remove(anchor, '$.href', '$.cfi', '$.view', '$.page') END WHERE book_id=?",
                     (target_id, page_off, con.execute("SELECT title FROM books WHERE id=?", (target_id,)).fetchone()["title"], sid))
         # the file stays known, so uploading it again is still recognised as a duplicate
         con.execute("INSERT OR REPLACE INTO merged_files(file_sha256, book_id, title, source_path) "

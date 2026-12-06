@@ -133,18 +133,18 @@ export function DocAnnotator({ docPath, root, onToast }: {
     if (!p || !r) { onToast('原文里找不到这段了（文档改过），记录本身还在'); return }
     // show the record once the scroll has stopped (scrollend where there is, else when the position settles)
     quietUntil.current = Infinity
-    let last = NaN, settled = false
+    let last = NaN, prev = NaN, settled = false
     const show = () => {
       if (settled) return
       settled = true
       window.removeEventListener('scrollend', show)
-      quietUntil.current = 0
+      quietUntil.current = Date.now() + 400   // the last scroll events of the glide are ours too
       setTapped({ id: a.id, rect: p.range.getBoundingClientRect() })
     }
     window.addEventListener('scrollend', show)
     const poll = (n: number) => window.setTimeout(() => {
       const y = window.scrollY
-      if (y === last || n > 40) show(); else { last = y; poll(n + 1) }
+      if ((y === last && n > 1 && y === prev) || n > 40) show(); else { prev = last; last = y; poll(n + 1) }
     }, 80)
     window.scrollBy({ top: r.top - window.innerHeight / 3, behavior: 'smooth' })
     poll(0)

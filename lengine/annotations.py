@@ -161,7 +161,7 @@ def update(con, ann_id: int, *, color: str | None = None, kind: str | None = Non
     return get(con, ann_id)
 
 
-def set_deleted(con, ann_id: int, deleted: bool) -> dict:
+def set_deleted(con, ann_id: int, deleted: bool, commit: bool = True) -> dict:
     """Soft delete or restore, together with the learner's words on it (so they leave 我的想法 too). A restore brings
     the words back only if they went with the record, not if they had been emptied before: words that go along
     share the record's deleted_at exactly; otherwise the record's has milliseconds, which a note's never has."""
@@ -180,7 +180,8 @@ def set_deleted(con, ann_id: int, deleted: bool) -> dict:
             stamp = None
         con.execute("UPDATE annotations SET deleted_at=?, version=version+1, updated_at=datetime('now') WHERE id=?",
                     (stamp, ann_id))
-        con.commit()
+        if commit:
+            con.commit()
     return get(con, ann_id)
 
 

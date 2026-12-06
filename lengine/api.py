@@ -271,9 +271,7 @@ def delete_book(book_id: int, force: bool = False):
     src = _pdf_path(book_id)
     merged_srcs = [Path(r["source_path"]) for r in con.execute(
         "SELECT source_path FROM merged_files WHERE book_id=? AND source_path IS NOT NULL", (book_id,))]
-    # its highlights and notes go to the bin with it (soft: never hard-deleted), not left behind without a book
-    for a in annotations.for_source(con, book_id=book_id):
-        annotations.set_deleted(con, a["id"], True)
+    records = [a["id"] for a in annotations.for_source(con, book_id=book_id)]
     pipeline.clear_book(con, book_id, keep_pages=False)
     con.execute("DELETE FROM job_stages WHERE job_id IN (SELECT id FROM jobs WHERE book_id=?)", (book_id,))
     con.execute("DELETE FROM jobs WHERE book_id=?", (book_id,))
@@ -281,6 +279,9 @@ def delete_book(book_id: int, force: bool = False):
     con.execute("DELETE FROM merged_files WHERE book_id=?", (book_id,))
     con.execute("DELETE FROM media_cues WHERE book_id=?", (book_id,))   # episodes: subtitles and listening position
     con.execute("DELETE FROM playback WHERE book_id=?", (book_id,))
+    # its highlights and notes go to the bin with it (soft: never hard-deleted), in the same commit as the book
+    for rid in records:
+        annotations.set_deleted(con, rid, True, commit=False)
     con.commit()
     for f in ([src] if src else []) + merged_srcs:  # a collection also owns the files merged into it
         if (DATA / "books").resolve() in f.resolve().parents:  # only the app's own copy
@@ -1331,7 +1332,11 @@ def _annotation_or_404(ann_id: int) -> dict:
 
 @app.get("/api/annotations")
 def annotations_list(q: str = "", kind: str | None = None, tag: str | None = None, book_id: int | None = None,
-                     color: str | None = None, open_questions: bool = False, doc_path: str | None = None):
+                     color: str | None = None, open_questions: bool = False, doc_path: str | None = None,
+                     client_id: str | None = None):
+    if client_id is not None:   # a device asking what became of a record it queued
+        r = con.execute("SELECT id FROM annotations WHERE client_id=?", (client_id[:80],)).fetchone()
+        return [annotations.get(con, r["id"])] if r else []
     if doc_path is not None:
         return annotations.for_source(con, doc_path=doc_path)
     return annotations.search(con, q, kind, tag, book_id, color, open_questions)

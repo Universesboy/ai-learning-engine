@@ -72,9 +72,9 @@ const remember = (client_id: string, id: number) => {
 const done = (seq: string | undefined) => writeQ(readQ().filter(o => o.seq !== seq))
 /** One tab at a time sends the queue (Web Locks where there are, else this tab's own guard). */
 const locked = (f: () => Promise<void>) => ((navigator as any).locks?.request ? (navigator as any).locks.request('rd-ann-queue', f) : f())
-/** Statuses that mean this change itself can never be saved. Anything else (offline, 5xx while the cloud app
- *  wakes, 401/403 when the sign-in ran out, 408, 429) keeps it queued. */
-const REFUSED = new Set([400, 404, 409, 413, 422])
+/** Answers worth waiting out: the sign-in ran out (401/403 from Cloudflare Access), timeouts, rate limits, and
+ *  5xx while the cloud app wakes. Any other 4xx means this change itself can never be saved. */
+const transient = (e: unknown) => !(e instanceof ApiError) || e.status === 0 || e.status >= 500 || [401, 403, 408, 425, 429].includes(e.status)
 
 export type SaveState = 'saved' | 'saving' | 'offline'
 
@@ -92,7 +92,15 @@ export function useAnnotations(src: { bookId?: number; docPath?: string }) {
     const waiting = q.filter((o): o is Extract<Op, { op: 'create' }> => o.op === 'create')
       .filter(o => (src.bookId != null ? o.body.book_id === src.bookId : o.body.doc_path === src.docPath))
       .map(o => ({ ...fromBody(o.body, o.client_id), pending: true }))
-    setItems([...list, ...waiting.filter(w => !list.some(l => l.client_id === w.client_id))])
+    // and with the changes still waiting to be sent, so a reload shows what the learner last did
+    let all: Annotation[] = [...list, ...waiting.filter(w => !list.some(l => l.client_id === w.client_id))]
+    const ids = readIds()
+    const hit = (x: Annotation, ref: number | string) => is(x, ref) || (typeof ref === 'string' && ids[ref] === x.id)
+    for (const o of q) {
+      if (o.op === 'patch') all = all.map(x => (hit(x, o.ref) ? applyPatch(x, o.body) : x))
+      else if (o.op === 'delete') all = all.filter(x => !hit(x, o.ref))
+    }
+    setItems(all)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key])
 
@@ -112,8 +120,13 @@ export function useAnnotations(src: { bookId?: number; docPath?: string }) {
             remember(o.client_id, saved.id as number)
             setItems(xs => xs.map(x => (x.id === o.client_id ? { ...saved, client_id: o.client_id } : x)))
           } else {
-            const id = typeof o.ref === 'string' ? readIds()[o.ref] : o.ref
-            // no id: its create was refused (and its edits with it) — nothing left to change
+            let id = typeof o.ref === 'string' ? readIds()[o.ref] : o.ref
+            if (id == null && typeof o.ref === 'string') {
+              // sent by a tab that could not note the id: ask the server what became of it
+              const found = await api<Annotation[]>(`/annotations?client_id=${encodeURIComponent(o.ref)}`)
+              if (found[0]) { id = found[0].id as number; remember(o.ref, id) }
+            }
+            // still none: its create was refused (and its edits with it) — nothing left to change
             if (id != null) {
               const url = o.op === 'patch' ? `/annotations/${id}` : `/annotations/${id}/${o.op}`
               const saved = await api<Annotation>(url, o.op === 'patch'
@@ -123,8 +136,8 @@ export function useAnnotations(src: { bookId?: number; docPath?: string }) {
             }
           }
         } catch (e) {
-          if (e instanceof ApiError && REFUSED.has(e.status)) {   // this change can't be saved: say why, go on
-            setError(e.message)
+          if (!transient(e)) {   // this change can't be saved: say why, go on
+            setError((e as Error).message)
             if (o.op === 'create') {
               setItems(xs => xs.filter(x => x.id !== o.client_id))
               writeQ(readQ().filter(x => !('ref' in x && x.ref === o.client_id)))   // its later edits go with it
@@ -177,6 +190,8 @@ export function useAnnotations(src: { bookId?: number; docPath?: string }) {
 
   /** Undo a delete (the record comes back as it was; the server only ever soft-deletes). */
   const restore = useCallback((a: Annotation) => {
+    // a record that never reached the server and is no longer queued has nothing to restore: make it again
+    if (typeof a.id === 'string' && readIds()[a.id] == null && !readQ().some(o => o.op === 'create' && o.client_id === a.id)) return false
     setItems(xs => [...xs, a])
     enqueue({ op: 'restore', ref: typeof a.id === 'number' ? a.id : a.client_id ?? a.id })
     return true

@@ -25,6 +25,9 @@ def test_highlight_comment_and_retry_is_saved_once(tmp_path, monkeypatch):
             "page": 2, "client_id": "dev1-0001"}
     a = c.post("/api/annotations", json=body).json()
     again = c.post("/api/annotations", json=body).json()   # the same save retried after a dropped connection
+    # a device that queued it can ask what became of it
+    assert [x["id"] for x in c.get("/api/annotations", params={"client_id": "dev1-0001"}).json()] == [a["id"]]
+    assert c.get("/api/annotations", params={"client_id": "nope"}).json() == []
     assert again["id"] == a["id"] and a["color"] == "green" and a["anchor"] == ANCHOR and a["source_title"] == "n"
     assert len(c.get(f"/api/books/{bid}/annotations").json()) == 1
     # a comment on it: the learner's words go to a versioned note

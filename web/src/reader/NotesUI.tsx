@@ -82,13 +82,15 @@ export function NoteSheet({ ann, draft, state, onText, onKind, onColor, onTags, 
   useEffect(() => { area.current?.focus() }, [])
   const saveTags = useRef(onTags)
   saveTags.current = onTags
+  const annNow = useRef(ann)   // a draft becomes a record while the sheet is open: the newest, for flush
+  annNow.current = ann
   const tagsNow = useRef({ value: tags, saved: tags })
   tagsNow.current.value = tags
   const flush = () => {
     window.clearTimeout(timer.current)
     if (latest.current.dirty) { latest.current.dirty = false; save.current(latest.current.text) }
     const t = tagsNow.current
-    if (ann && t.value !== t.saved) { t.saved = t.value; saveTags.current(t.value.split(/[\s,，]+/).filter(Boolean)) }
+    if (annNow.current && t.value !== t.saved) { t.saved = t.value; saveTags.current(t.value.split(/[\s,，]+/).filter(Boolean)) }
   }
   // leaving (closing, a reload) saves what was typed
   useEffect(() => {
