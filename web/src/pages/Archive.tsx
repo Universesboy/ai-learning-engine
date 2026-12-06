@@ -55,6 +55,23 @@ export default function ArchivePage() {
   const openHref = d.book_id != null ? `/read/${d.book_id}` : `/growth?file=${encodeURIComponent(d.doc_path ?? '')}`
   const exportHref = `/api/annotations/export.md?${key}`
   const r = d.reading
+  // saved AI analyses show even before the first record
+  const aiSaved = d.ai.length > 0 && (
+      <div className="panel">
+        <h3>AI 分析（你保存的）</h3>
+        <div className="rec-list">{d.ai.map(o => (
+          <article key={o.id} className="rec arch-ai">
+            <header className="rec-head"><span className="rec-kind">{o.label}</span><span className="spacer" /><span className="faint">{o.created_at.slice(0, 10)}</span></header>
+            {o.quote && <blockquote className="rec-quote">{o.quote.length > 120 ? o.quote.slice(0, 120) + '…' : o.quote}</blockquote>}
+            {o.question && <p className="faint">问：{o.question}</p>}
+            {o.result?.summary && <p className="rec-note"><b>{o.result.summary}</b></p>}
+            <ul className="arch-ai-points">{o.result?.points.map((p, i) => (
+              <li key={i}><span className="faint">[{TYPE_LABEL[p.type] ?? p.type}{p.verified ? '' : ' · 证据不足'}]</span> {p.text}</li>
+            ))}</ul>
+          </article>
+        ))}</div>
+      </div>
+    )
   return (
     <div className="fade-in">
       <div className="page-head">
@@ -80,7 +97,10 @@ export default function ArchivePage() {
       {d.stats.first && <p className="faint mt-2">第一条记于 {fmtDate(d.stats.first)}，最近一条 {fmtDate(d.stats.last!)}。</p>}
 
       {!d.stats.total ? (
-        <div className="empty mt-2">这里还没有记录。<Link to={openHref} state={{ back: true }} style={{ color: 'var(--accent)' }}>{d.doc_path ? '打开文档' : '打开原文'}</Link>，选中一段文字就能划线、写批注、记疑问。</div>
+        <>
+          <div className="empty mt-2">这里还没有记录。<Link to={openHref} state={{ back: true }} style={{ color: 'var(--accent)' }}>{d.doc_path ? '打开文档' : '打开原文'}</Link>，选中一段文字就能划线、写批注、记疑问。</div>
+          {aiSaved && <div className="mt-2" style={{ maxWidth: 720 }}>{aiSaved}</div>}
+        </>
       ) : (
         <div className="arch-grid">
           <section className="stack" aria-label="按章节的记录">
@@ -110,22 +130,7 @@ export default function ArchivePage() {
             {d.concepts.length > 0 && (
               <div className="panel"><ConceptChips items={d.concepts} title="和这些记录相关的知识点（所有书）：" /></div>
             )}
-            {d.ai.length > 0 && (
-              <div className="panel">
-                <h3>AI 分析（你保存的）</h3>
-                <div className="rec-list">{d.ai.map(o => (
-                  <article key={o.id} className="rec arch-ai">
-                    <header className="rec-head"><span className="rec-kind">{o.label}</span><span className="spacer" /><span className="faint">{o.created_at.slice(0, 10)}</span></header>
-                    {o.quote && <blockquote className="rec-quote">{o.quote.length > 120 ? o.quote.slice(0, 120) + '…' : o.quote}</blockquote>}
-                    {o.question && <p className="faint">问：{o.question}</p>}
-                    {o.result?.summary && <p className="rec-note"><b>{o.result.summary}</b></p>}
-                    <ul className="arch-ai-points">{o.result?.points.map((p, i) => (
-                      <li key={i}><span className="faint">[{TYPE_LABEL[p.type] ?? p.type}{p.verified ? '' : ' · 证据不足'}]</span> {p.text}</li>
-                    ))}</ul>
-                  </article>
-                ))}</div>
-              </div>
-            )}
+            {aiSaved}
             <div className="panel">
               <h3>别处的相近记录</h3>
               {!d.semantic ? <p className="faint">意思相近的查找暂时不可用。</p>
