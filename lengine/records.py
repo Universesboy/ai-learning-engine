@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import threading
+import time
 
 import numpy as np
 
@@ -32,7 +33,8 @@ MEANING_REL = 0.85            # ... and at least this share of the best hit's sc
 MEANING_WITH_WORDS = 0.45     # when the words themselves were found, only clearly related extras are added
 RELATED_MIN = 0.6             # a record in another book or document saying something close
 CONCEPT_MIN = 0.40
-INLINE_EMBED = 48             # a search embeds at most this many unindexed records itself; the rest wait for the thread
+INLINE_EMBED = 8              # a search embeds at most this many unindexed records itself; the rest go to the thread
+RETRY_AFTER = 600             # seconds: after the model failed to load, semantic work is skipped this long
 
 
 def _text(a: dict) -> str:
@@ -53,22 +55,57 @@ def _live_texts(con) -> list[tuple[int, str]]:
 
 
 def index(con, limit: int | None = None, embedder=None) -> int:
-    """Embeds records that have no vector yet or whose text changed. Returns how many were embedded."""
+    """Embeds records that have no vector yet or whose text changed, and drops the vectors of records that are
+    deleted or have no text left. Returns how many were embedded."""
     have = {r[0]: r[1] for r in con.execute("SELECT owner_id, hash FROM vectors WHERE kind=? AND model=?", (KIND, embed.MODEL))}
-    todo = [(i, t) for i, t in _live_texts(con) if have.get(i) != embed._hash(t)]
+    live = _live_texts(con)
+    gone = set(have) - {i for i, _ in live}
+    if gone:
+        con.executemany("DELETE FROM vectors WHERE kind=? AND owner_id=?", [(KIND, i) for i in gone])
+        con.commit()
+    todo = [(i, t) for i, t in live if have.get(i) != embed._hash(t)]
     if limit is not None:
         todo = todo[:limit]
     if not todo:
         return 0
-    emb = embedder or embed.get_embedder()
+    emb = embedder or _embedder()
     for s in range(0, len(todo), 32):
         part = todo[s:s + 32]
         vecs = emb.passages([t for _, t in part])
         con.executemany("INSERT OR REPLACE INTO vectors(kind, owner_id, model, hash, vec) VALUES (?,?,?,?,?)",
                         [(KIND, i, embed.MODEL, embed._hash(t), v.astype(np.float32).tobytes()) for (i, t), v in zip(part, vecs)])
         con.commit()
-    embed._cache.pop(KIND, None)   # the matrix cache keys on the row count, which an edit does not change
     return len(todo)
+
+
+def pending(con) -> int:
+    """Records whose vector is missing or out of date."""
+    have = {r[0]: r[1] for r in con.execute("SELECT owner_id, hash FROM vectors WHERE kind=? AND model=?", (KIND, embed.MODEL))}
+    return sum(1 for i, t in _live_texts(con) if have.get(i) != embed._hash(t))
+
+
+_down_until = 0.0
+
+
+def _embedder():
+    """The embedding model, or EmbedderDown for a while after it failed to load (no model, no network), so that
+    every save and keystroke does not try again."""
+    global _down_until
+    if time.monotonic() < _down_until:
+        raise EmbedderDown()
+    try:
+        return embed.get_embedder()
+    except Exception:
+        _down_until = time.monotonic() + RETRY_AFTER
+        raise
+
+
+class EmbedderDown(RuntimeError):
+    pass
+
+
+class NoSuchSource(LookupError):
+    pass
 
 
 _bg_lock = threading.Lock()
@@ -87,21 +124,41 @@ def index_later(con) -> None:
 
     def run():
         try:
-            while _bg_again.is_set():
-                _bg_again.clear()
-                index(con)
-        except Exception:   # no model on this machine, a locked database: the next search tops up
-            log.warning("indexing reading records failed", exc_info=True)
-        finally:
-            _bg_lock.release()
+            while True:
+                try:
+                    while _bg_again.is_set():
+                        _bg_again.clear()
+                        index(con)
+                except EmbedderDown:
+                    pass
+                except Exception:   # a locked database: the next save or search tops up
+                    log.warning("indexing reading records failed", exc_info=True)
+                finally:
+                    _bg_lock.release()
+                # a save that came in after the last round but before the release found the lock taken: go again
+                if not _bg_again.is_set() or not _bg_lock.acquire(blocking=False):
+                    return
+        except Exception:
+            log.warning("indexing thread stopped", exc_info=True)
     threading.Thread(target=run, name="records-index", daemon=True).start()
+
+
+def _top_up(con) -> None:
+    """Before a search: embed a few unindexed records here, and hand the rest to the background thread."""
+    if _bg_lock.locked():   # the thread is on it; don't embed the same rows twice
+        return
+    index(con, limit=INLINE_EMBED)
+    if pending(con):
+        index_later(con)
 
 
 def _semantic(con, q: str):
     """(query vector, True) when the embedding model is usable, else (None, False)."""
     try:
-        index(con, limit=INLINE_EMBED)
-        return embed.get_embedder().query(q), True
+        _top_up(con)
+        return _embedder().query(q), True
+    except EmbedderDown:
+        return None, False
     except Exception:
         log.warning("semantic search unavailable", exc_info=True)
         return None, False
@@ -119,10 +176,17 @@ def _concepts_near(con, vec, k: int = 6) -> list[dict]:
     return [{**by_id[i], "score": round(s, 3)} for i, s in hits if i in by_id]
 
 
-def _matches(a: dict, kind, color, tag, book_id, doc_path, open_questions) -> bool:
-    return ((not kind or a["kind"] == kind) and (not color or a.get("color") == color) and (not tag or tag in a["tags"])
-            and (book_id is None or a.get("book_id") == book_id) and (doc_path is None or a.get("doc_path") == doc_path)
-            and (not open_questions or (a["kind"] == "question" and not a.get("resolved_at"))))
+def _ids(con, kind, color, tag, book_id, doc_path, open_questions) -> set[int]:
+    """Ids of the live records that pass the filters (ids only: cheap for thousands of records)."""
+    sql, args = "SELECT a.id FROM annotations a WHERE a.deleted_at IS NULL", []
+    for col, v in (("kind", kind), ("color", color), ("book_id", book_id), ("doc_path", doc_path)):
+        if v is not None and v != "":
+            sql += f" AND a.{col}=?"; args.append(v)
+    if tag:
+        sql += " AND EXISTS (SELECT 1 FROM json_each(a.tags) WHERE value=?)"; args.append(tag)
+    if open_questions:
+        sql += " AND a.kind='question' AND a.resolved_at IS NULL"
+    return {r[0] for r in con.execute(sql, args)}
 
 
 def search(con, q: str = "", kind: str | None = None, color: str | None = None, tag: str | None = None,
@@ -131,10 +195,8 @@ def search(con, q: str = "", kind: str | None = None, color: str | None = None, 
     """Records matching the words first, then records close in meaning (marked match='meaning'), each with where it
     came from; plus the concepts from the books (any book) that the question is about."""
     q = (q or "").strip()
-    found = annotations.search(con, q, kind, tag, book_id, color, open_questions, limit=None)
-    if doc_path is not None:
-        found = [a for a in found if a.get("doc_path") == doc_path]
-    items = [{**a, "match": "words"} for a in found[:limit]]
+    found = annotations.search(con, q, kind, tag, book_id, color, open_questions, limit=limit, doc_path=doc_path)
+    items = [{**a, "match": "words"} for a in found]
     out = {"items": items, "concepts": [], "semantic": False}
     if not q or not semantic:
         return out
@@ -142,25 +204,16 @@ def search(con, q: str = "", kind: str | None = None, color: str | None = None, 
     out["semantic"] = ok
     if not ok:
         return out
-    seen = {a["id"] for a in items}
-    cands = []
-    for oid, score in embed.nearest(con, KIND, vec, k=120):
-        if score < MEANING_MIN:
-            break
-        if oid in seen:   # found by its words already
-            continue
-        try:
-            a = annotations.get(con, oid)
-        except KeyError:
-            continue
-        if not a.get("deleted_at") and _matches(a, kind, color, tag, book_id, doc_path, open_questions):
-            cands.append((a, score))
+    # only live records that pass the filters compete for the nearest places
+    allowed = _ids(con, kind, color, tag, book_id, doc_path, open_questions) - {a["id"] for a in items}
+    cands = embed.nearest(con, KIND, vec, k=max(0, limit - len(items)), allowed=allowed) if allowed else []
+    cands = [(i, sc) for i, sc in cands if sc >= MEANING_MIN]
     floor = MEANING_WITH_WORDS if items else MEANING_MIN
     cut = max(floor, cands[0][1] * MEANING_REL) if cands else 1
-    for a, score in cands:
-        if score < cut or len(items) >= limit:
+    for oid, score in cands:
+        if score < cut:
             break
-        items.append({**a, "match": "meaning", "score": round(score, 3)})
+        items.append({**annotations.get(con, oid), "match": "meaning", "score": round(score, 3)})
     out["concepts"] = _concepts_near(con, vec)
     return out
 
@@ -198,7 +251,7 @@ def archive(con, book_id: int | None = None, doc_path: str | None = None) -> dic
     if book_id is not None:
         b = con.execute("SELECT id, title, author, format, category FROM books WHERE id=?", (book_id,)).fetchone()
         if not b:
-            raise KeyError(book_id)
+            raise NoSuchSource(book_id)
         out["source"] = dict(b)
         r = con.execute("SELECT progression, updated_at, finished_at, device FROM reading_state WHERE book_id=?", (book_id,)).fetchone()
         out["reading"] = dict(r) if r else None
@@ -229,39 +282,30 @@ def archive(con, book_id: int | None = None, doc_path: str | None = None) -> dic
     out["tags"] = sorted(tags.items(), key=lambda kv: (-kv[1], kv[0]))
     out["related"], out["concepts"], out["semantic"] = [], [], False
     try:
-        index(con, limit=INLINE_EMBED)
-    except Exception:
-        log.warning("semantic links unavailable", exc_info=True)
+        _top_up(con)
+    except Exception as e:
+        if not isinstance(e, EmbedderDown):
+            log.warning("semantic links unavailable", exc_info=True)
         return out
     ids = [a["id"] for a in items]
-    vecs = [v for v in (embed.vector_of(con, KIND, i) for i in ids) if v is not None]
+    vecs = {i: v for i in ids if (v := embed.vector_of(con, KIND, i)) is not None}
     if not vecs:
         return out
     out["semantic"] = True
     mine = set(ids)
+    elsewhere = {r[0] for r in con.execute("SELECT id FROM annotations WHERE deleted_at IS NULL")} - mine
     other: dict[int, tuple[float, int]] = {}
     for i in ids[:80]:   # a long archive: the first 80 records are plenty to find what it connects to
-        v = embed.vector_of(con, KIND, i)
-        if v is None:
+        v = vecs.get(i)
+        if v is None or not elsewhere:
             continue
-        for oid, s in embed.nearest(con, KIND, v, k=8):
-            if oid in mine or s < RELATED_MIN:
-                continue
-            if oid not in other or other[oid][0] < s:
-                other[oid] = (s, i)
-    related = []
-    for oid, (s, near) in sorted(other.items(), key=lambda kv: -kv[1][0]):
-        try:
-            a = annotations.get(con, oid)
-        except KeyError:
-            continue
-        if a.get("deleted_at"):
-            continue
-        related.append({**a, "score": round(s, 3), "near": near})
-        if len(related) >= 12:
-            break
+        for oid, sc in embed.nearest(con, KIND, v, k=4, allowed=elsewhere):
+            if sc >= RELATED_MIN and (oid not in other or other[oid][0] < sc):
+                other[oid] = (sc, i)
+    related = [{**annotations.get(con, oid), "score": round(sc, 3), "near": near}
+               for oid, (sc, near) in sorted(other.items(), key=lambda kv: -kv[1][0])[:12]]
     out["related"] = related
-    centre = np.mean(np.vstack(vecs), axis=0)
+    centre = np.mean(np.vstack(list(vecs.values())), axis=0)
     centre /= (np.linalg.norm(centre) or 1)
     out["concepts"] = _concepts_near(con, centre, k=8)
     return out

@@ -97,8 +97,9 @@ _cache: dict = {}
 
 
 def matrix(con, kind: str) -> tuple[np.ndarray, np.ndarray]:
-    """(ids, normalised vectors) for all items of a kind; cached until the row count changes."""
-    n = con.execute("SELECT count(*) FROM vectors WHERE kind=? AND model=?", (kind, MODEL)).fetchone()[0]
+    """(ids, normalised vectors) for all items of a kind; cached until a vector of that kind is added or changed."""
+    # the key changes on an edit too: INSERT OR REPLACE gives the row a new rowid
+    n = tuple(con.execute("SELECT count(*), max(rowid) FROM vectors WHERE kind=? AND model=?", (kind, MODEL)).fetchone())
     hit = _cache.get(kind)
     if hit and hit[0] == n:
         return hit[1], hit[2]

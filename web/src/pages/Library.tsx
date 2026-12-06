@@ -22,8 +22,8 @@ const sorted = (b: BookSummary) => !!b.category && (CATEGORIES as readonly strin
 /** 划线 N · 笔记 N · 疑问 N: what the learner has written in this book, if anything */
 function recordLine(b: BookSummary) {
   const c = b.records
-  if (!c) return ''
-  return ' · ' + [c.highlights && `划线 ${c.highlights}`, c.notes && `笔记 ${c.notes}`, c.questions && `疑问 ${c.questions}`].filter(Boolean).join(' · ')
+  const parts = c ? [c.highlights && `划线 ${c.highlights}`, c.notes && `笔记 ${c.notes}`, c.questions && `疑问 ${c.questions}`].filter(Boolean) : []
+  return parts.length ? ' · ' + parts.join(' · ') : ''
 }
 
 function BookCard({ b, onAccept }: { b: BookSummary; onAccept: (b: BookSummary, cat: string) => void }) {

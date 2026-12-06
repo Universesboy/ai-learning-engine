@@ -1404,7 +1404,7 @@ def archive(book_id: int | None = None, doc_path: str | None = None):
         raise HTTPException(422, "要指明是哪本书或哪篇文档")
     try:
         return records.archive(con, book_id=book_id, doc_path=doc_path)
-    except KeyError:
+    except records.NoSuchSource:
         raise HTTPException(404, "没有这本书")
 
 
