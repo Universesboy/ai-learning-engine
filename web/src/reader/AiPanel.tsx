@@ -121,6 +121,7 @@ export function AiPanel({ bookId, docPath, selection, inline, onClearSelection, 
         {over && <div className="rd-ai-over" role="alert"><p>{over.message}</p>
           <button className="rd-btn" onClick={() => setOver(null)}>算了</button>
           <button className="rd-btn primary" onClick={() => run({ ...over.body, confirm: true })}>仍然继续</button></div>}
+        {busy && <p className="faint small" role="status">正在找原文和你的记录……（第一次打开时要多等一会儿）</p>}
         {error && <p className="rd-err" role="alert">{error} <button onClick={() => setError(null)}>知道了</button></p>}
       </div>
       <div className="rd-panel-body">
