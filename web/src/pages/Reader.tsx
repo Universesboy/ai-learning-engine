@@ -448,7 +448,7 @@ export default function Reader() {
       {panel === 'search' && <SearchPanel bookId={bookId} epub={view === 'original' && fmt === 'epub'} viewRef={viewRef}
         onClose={() => setPanel(null)} go={look} />}
       {panel === 'notes' && <NotesPanel items={ann.items} showPage={fmt === 'pdf'} state={ann.state} error={ann.error} missing={missing}
-        exportUrl={`/api/annotations/export.md?book_id=${bookId}`} onClearError={ann.clearError}
+        exportUrl={`/api/annotations/export.md?book_id=${bookId}`} archiveUrl={`/archive?book=${bookId}`} onClearError={ann.clearError}
         onOpen={a => setSheet({ key: Date.now(), ref: a.id, draft: null })} onJump={jump} onAddThought={addThought} onClose={() => setPanel(null)} />}
       {panel === 'settings' && <SettingsPanel prefs={prefs} set={setPrefs} fmt={fmt} view={view} onClose={() => setPanel(null)} />}
       {panel && !pinned && <div className="rd-scrim" onClick={() => setPanel(null)} />}

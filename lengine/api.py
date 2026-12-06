@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
-from . import (annotations, crossbook, daily, dashboard, db, growth, ingest, insights, knowledge, maintenance, mastery, media, notes, organize, pipeline,
+from . import (annotations, crossbook, daily, dashboard, db, growth, ingest, insights, knowledge, maintenance, mastery, media, notes, organize, pipeline, records,
                practice, profile, reader, relations, shelf, teacher, transcribe, visuals)
 from .llm import cost_usd, make_llm
 
@@ -1365,20 +1365,47 @@ def annotations_export_json():
 @app.post("/api/annotations")
 def annotations_create(body: AnnotationIn):
     try:
-        return annotations.create(con, **body.model_dump())
+        out = annotations.create(con, **body.model_dump())
     except ValueError as e:
         raise HTTPException(422, str(e))
+    records.index_later(con)   # meaning search: embed it in the background
+    return out
 
 
 @app.patch("/api/annotations/{ann_id}")
 def annotations_edit(ann_id: int, body: AnnotationEdit):
     _annotation_or_404(ann_id)
     try:
-        return annotations.update(con, ann_id, **body.model_dump(exclude_unset=True))
+        out = annotations.update(con, ann_id, **body.model_dump(exclude_unset=True))
     except annotations.AnnotationConflict as e:
         raise HTTPException(409, str(e))
     except ValueError as e:   # AnnotationError, NoteError (too long…)
         raise HTTPException(422, str(e))
+    records.index_later(con)
+    return out
+
+
+@app.get("/api/knowledge/search")
+def knowledge_search(q: str = "", kind: str | None = None, color: str | None = None, tag: str | None = None,
+                     book_id: int | None = None, doc_path: str | None = None, open_questions: bool = False):
+    """我的知识库: the learner's records by words and by meaning, each with where it came from."""
+    return records.search(con, q[:200], kind, color, tag, book_id, doc_path, open_questions)
+
+
+@app.get("/api/knowledge/sources")
+def knowledge_sources():
+    return records.sources(con)
+
+
+@app.get("/api/archive")
+def archive(book_id: int | None = None, doc_path: str | None = None):
+    """阅读档案 of one book (book_id) or 个人成长 document (doc_path)."""
+    if (book_id is None) == (doc_path is None):
+        raise HTTPException(422, "要指明是哪本书或哪篇文档")
+    try:
+        return records.archive(con, book_id=book_id, doc_path=doc_path)
+    except KeyError:
+        raise HTTPException(404, "没有这本书")
 
 
 @app.post("/api/annotations/{ann_id}/delete")

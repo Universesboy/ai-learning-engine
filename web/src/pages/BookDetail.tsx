@@ -246,6 +246,7 @@ export default function BookDetail() {
               <Link className="btn primary" to={`/read/${d.book.id}`} state={{ back: true }}>
                 {d.book.reading && !d.book.reading.finished_at ? `继续阅读 · ${Math.round(d.book.reading.progression * 100)}%` : '阅读原文'}
               </Link>
+              <Link className="btn" to={`/archive?book=${d.book.id}`}>阅读档案</Link>
               <span className="faint">{d.book.format === 'pdf' ? '原版页面，也可切换文字版' : d.book.format === 'epub' ? 'EPUB 重排阅读' : '排版后的全文'}</span>
             </div>
           )}

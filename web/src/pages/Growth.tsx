@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import { useApi } from '../hooks'
 import { Markdown } from '../components/Markdown'
@@ -107,7 +107,10 @@ export default function Growth() {
         <h1>个人成长</h1>
         <p className="muted">Growth Map、能力掌握度、实战项目和复盘。内容在 Claude 的「自我成长」项目里维护，这里查看，也可以选中文字划线、批注、记想法（记录单独保存，不改原文）。</p>
       </div>
-      {data.count > 0 && <Importer onDone={imported} />}
+      <div className="row">
+        <Link className="btn small" to="/knowledge" title="书和成长文档里的所有划线、批注、想法，一起搜">我的阅读记录</Link>
+        {data.count > 0 && <Importer onDone={imported} />}
+      </div>
     </div>
   )
 
