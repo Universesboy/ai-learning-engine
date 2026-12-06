@@ -206,8 +206,22 @@ function SourceLink({ s, onOpen }: { s: AiSource; onOpen: (s: AiSource) => boole
 
 // about 300 characters of a source, around the point's checked quote (marked) when it has one
 function SourceText({ text, quote }: { text: string; quote: string }) {
-  const at = quote ? text.indexOf(quote) : -1
-  if (at < 0) return <p>{text.length > 300 ? text.slice(0, 300) + '…' : text}</p>
-  const from = Math.max(0, at - 120), to = Math.min(text.length, at + quote.length + 120)
-  return <p>{from > 0 && '…'}{text.slice(from, at)}<mark>{quote}</mark>{text.slice(at + quote.length, to)}{to < text.length && '…'}</p>
+  const m = findQuote(text, quote)
+  if (!m) return <p>{text.length > 300 ? text.slice(0, 300) + '…' : text}</p>
+  const [at, end] = m
+  const from = Math.max(0, at - 120), to = Math.min(text.length, end + 120)
+  return <p>{from > 0 && '…'}{text.slice(from, at)}<mark>{text.slice(at, end)}</mark>{text.slice(end, to)}{to < text.length && '…'}</p>
+}
+
+// where the quote is in the text, matched the way the server checks it (relations.quote_in): whitespace and
+// soft hyphens ignored, case ignored, quote marks and end punctuation trimmed
+function findQuote(text: string, quote: string): [number, number] | null {
+  const skip = (ch: string) => /\s|\u00ad/.test(ch)
+  const q = quote.split('').filter(ch => !skip(ch)).join('').toLowerCase().replace(/^[…。.,，"'“”]+|[…。.,，"'“”]+$/g, '')
+  if (q.length < 2) return null
+  const pos: number[] = []
+  let flat = ''
+  for (let i = 0; i < text.length; i++) if (!skip(text[i])) { pos.push(i); flat += text[i].toLowerCase() }
+  const k = flat.indexOf(q)
+  return k < 0 ? null : [pos[k], pos[k + q.length - 1] + 1]
 }

@@ -261,6 +261,7 @@ def spent_today(con, tz_offset_min: int | None = None) -> float:
                          (PURPOSE, _day_start_utc(tz_offset_min))):
         total += _cost(r["model"], r["prompt_tokens"] or 0, r["completion_tokens"] or 0)
     # runs not finished yet count at their estimate, so quick clicks can't pass the cap together
+    cur = dict(_current)   # one read: the run thread may clear it meanwhile
     for r in con.execute("SELECT id, citations, created_at FROM ai_outputs WHERE status='running' AND deleted_at IS NULL "
                          "AND created_at >= ?", (_day_start_utc(tz_offset_min),)):
         if _stale(r["id"], r["created_at"]):
@@ -269,10 +270,10 @@ def spent_today(con, tz_offset_min: int | None = None) -> float:
             est = float(json.loads(r["citations"] or "{}").get("est") or 0)
         except (ValueError, AttributeError):
             continue
-        if _current.get("id") == r["id"]:   # its usage may be logged already: count what is left of the estimate
+        if cur.get("id") == r["id"]:   # its usage may be logged already: count what is left of the estimate
             used = sum(_cost(u["model"], u["prompt_tokens"] or 0, u["completion_tokens"] or 0) for u in con.execute(
                 "SELECT model, prompt_tokens, completion_tokens FROM llm_usage WHERE id > ? AND purpose=?",
-                (_current["before"], PURPOSE)))
+                (cur["before"], PURPOSE)))
             est = max(0.0, est - used)
         total += est
     return round(total, 4)
@@ -282,9 +283,16 @@ def _ago(minutes: int) -> str:
     return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def _stale(out_id: int, created_at: str) -> bool:
-    """A 'running' row nobody is working on any more: cut off by a restart, or stalled past HARD_MIN."""
-    return created_at < _ago(HARD_MIN) or (out_id not in _live and created_at < _ago(STALE_MIN))
+def _stale(out_id: int, created_at: str) -> str | None:
+    """Why a 'running' row is no longer being worked on, or None. The run talking to the model is never stale:
+    it is still billed, and the model call's own timeout ends it."""
+    if _current.get("id") == out_id:
+        return None
+    if out_id not in _live and created_at < _ago(STALE_MIN):
+        return "生成中断了（服务器重启），请重试"
+    if created_at < _ago(HARD_MIN):
+        return "排队太久没有开始，已取消，请重试"
+    return None
 
 
 def budget(con, tz_offset_min: int | None = None) -> dict:
@@ -318,10 +326,9 @@ def get(con, out_id: int) -> dict:
     if not r:
         raise KeyError(out_id)
     d = dict(r)
-    if d["status"] == "running" and _stale(out_id, d["created_at"]):
-        # the server restarted mid-run (a deploy): say so instead of spinning forever
-        con.execute("UPDATE ai_outputs SET status='failed', body=? WHERE id=? AND status='running'",
-                    ("生成中断了（服务器重启），请重试", out_id))
+    why = _stale(out_id, d["created_at"]) if d["status"] == "running" else None
+    if why:   # cut off by a restart, or queued too long: say so instead of spinning forever
+        con.execute("UPDATE ai_outputs SET status='failed', body=? WHERE id=? AND status='running'", (why, out_id))
         con.commit()
         return get(con, out_id)
     body = d.pop("body") or ""
@@ -409,11 +416,17 @@ _run_lock = threading.Lock()   # one run at a time, so that a run's cost is exac
 def _run(con, llm: LLM, out_id: int, g: dict) -> None:
     try:
         with _run_lock:
-            if get(con, out_id)["status"] != "running":   # given up on while it waited (HARD_MIN): don't pay for it
+            now = get(con, out_id)
+            if now["status"] != "running" or now["deleted_at"]:   # given up on or deleted while it waited: don't pay
+                if now["status"] == "running":
+                    con.execute("UPDATE ai_outputs SET status='failed', body='已删除' WHERE id=?", (out_id,))
+                    con.commit()
                 return
             _run_locked(con, llm, out_id, g)
     finally:
         _live.discard(out_id)
+        if _current.get("id") == out_id:
+            _current.clear()
 
 
 def _run_locked(con, llm: LLM, out_id: int, g: dict) -> None:
@@ -431,7 +444,6 @@ def _run_locked(con, llm: LLM, out_id: int, g: dict) -> None:
     except Exception as e:
         log.warning("assistant run %s failed", out_id, exc_info=True)
         status, body = "failed", f"生成失败：{str(e)[:200]}"
-    _current.clear()
     cost, priced = 0.0, True
     for r in con.execute("SELECT model, prompt_tokens, completion_tokens FROM llm_usage WHERE id > ? AND purpose=?",
                          (before, PURPOSE)):
@@ -441,6 +453,7 @@ def _run_locked(con, llm: LLM, out_id: int, g: dict) -> None:
     con.execute("UPDATE ai_outputs SET status=?, body=?, cost_usd=? WHERE id=? AND status='running'",
                 (status, body, round(cost, 5) if priced else None, out_id))
     con.commit()
+    _current.clear()   # only now: until the row leaves 'running', spent_today counts it through _current
 
 
 def set_saved(con, out_id: int, saved: bool) -> dict:
