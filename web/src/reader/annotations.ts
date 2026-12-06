@@ -57,11 +57,24 @@ const writeQ = (q: Op[]) => { try { localStorage.setItem(QKEY, JSON.stringify(q)
 const newId = () => `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
 /** Takes one sent op off the queue by its seq (the queue is shared by every tab: never by position), and points
  *  ops waiting on a record that just got its server id at that id, so they survive a reload. */
-const done = (seq: string | undefined, created?: { client_id: string; id: number }) => writeQ(readQ()
-  .filter(o => o.seq !== seq)
-  .map(o => (created && 'ref' in o && o.ref === created.client_id ? { ...o, ref: created.id } : o)))
+const IKEY = 'rd-ann-ids'
+/** client_id → server id, shared by every tab (any tab may be the one that sends a create) and kept over reloads,
+ *  so an edit queued under a record's client_id always finds its record. */
+const readIds = (): Record<string, number> => { try { return JSON.parse(localStorage.getItem(IKEY) || '{}') } catch { return {} } }
+const remember = (client_id: string, id: number) => {
+  const m = readIds()
+  m[client_id] = id
+  const keys = Object.keys(m)
+  for (const k of keys.slice(0, Math.max(0, keys.length - 500))) delete m[k]   // the newest 500 are plenty
+  try { localStorage.setItem(IKEY, JSON.stringify(m)) } catch { /* private mode */ }
+}
+/** Takes one sent op off the queue by its seq (the queue is shared by every tab: never by position). */
+const done = (seq: string | undefined) => writeQ(readQ().filter(o => o.seq !== seq))
 /** One tab at a time sends the queue (Web Locks where there are, else this tab's own guard). */
 const locked = (f: () => Promise<void>) => ((navigator as any).locks?.request ? (navigator as any).locks.request('rd-ann-queue', f) : f())
+/** Statuses that mean this change itself can never be saved. Anything else (offline, 5xx while the cloud app
+ *  wakes, 401/403 when the sign-in ran out, 408, 429) keeps it queued. */
+const REFUSED = new Set([400, 404, 409, 413, 422])
 
 export type SaveState = 'saved' | 'saving' | 'offline'
 
@@ -69,9 +82,7 @@ export function useAnnotations(src: { bookId?: number; docPath?: string }) {
   const [items, setItems] = useState<Annotation[]>([])
   const [state, setState] = useState<SaveState>('saved')
   const [error, setError] = useState<string | null>(null)
-  const ids = useRef(new Map<string, number>())    // client_id → server id, for queued patches
   const flushing = useRef(false)
-  const inflight = useRef<string | null>(null)       // the create being sent now: too late to fold changes into it
   const key = src.bookId != null ? `b${src.bookId}` : `d${src.docPath}`
 
   const load = useCallback(async () => {
@@ -85,6 +96,8 @@ export function useAnnotations(src: { bookId?: number; docPath?: string }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key])
 
+  // Every change is its own op, in order: a create, then its edits under its client_id, which are sent to the
+  // server id the create got. Nothing is ever folded into a queued create (another tab may be sending it).
   const flush = useCallback(async () => {
     if (flushing.current) return
     flushing.current = true
@@ -93,35 +106,36 @@ export function useAnnotations(src: { bookId?: number; docPath?: string }) {
       if (q.length) setState('saving')
       while (q.length) {
         const o = q[0]
-        let created: { client_id: string; id: number } | undefined
         try {
           if (o.op === 'create') {
-            inflight.current = o.client_id
             const saved = await api<Annotation>('/annotations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...o.body, client_id: o.client_id }) })
-            ids.current.set(o.client_id, saved.id as number)
-            created = { client_id: o.client_id, id: saved.id as number }
+            remember(o.client_id, saved.id as number)
             setItems(xs => xs.map(x => (x.id === o.client_id ? { ...saved, client_id: o.client_id } : x)))
           } else {
-            const id = typeof o.ref === 'string' ? ids.current.get(o.ref) : o.ref
-            if (id == null) { done(o.seq); q = readQ(); continue }   // its create was refused: nothing to change
-            const url = o.op === 'patch' ? `/annotations/${id}` : `/annotations/${id}/${o.op}`
-            const saved = await api<Annotation>(url, o.op === 'patch'
-              ? { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(o.body) }
-              : { method: 'POST' })
-            if (o.op !== 'delete') setItems(xs => xs.map(x => (x.id === saved.id ? { ...saved, client_id: x.client_id } : x)))
+            const id = typeof o.ref === 'string' ? readIds()[o.ref] : o.ref
+            // no id: its create was refused (and its edits with it) — nothing left to change
+            if (id != null) {
+              const url = o.op === 'patch' ? `/annotations/${id}` : `/annotations/${id}/${o.op}`
+              const saved = await api<Annotation>(url, o.op === 'patch'
+                ? { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(o.body) }
+                : { method: 'POST' })
+              if (o.op !== 'delete') setItems(xs => xs.map(x => (x.id === saved.id || x.id === o.ref ? { ...saved, client_id: x.client_id } : x)))
+            }
           }
         } catch (e) {
-          // the server said no to this one (bad input, gone): drop it, say why, keep the rest going. Anything else
-          // (offline, the cloud app waking up: 5xx, 530) keeps it queued for the next try.
-          if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
+          if (e instanceof ApiError && REFUSED.has(e.status)) {   // this change can't be saved: say why, go on
             setError(e.message)
             if (o.op === 'create') {
               setItems(xs => xs.filter(x => x.id !== o.client_id))
               writeQ(readQ().filter(x => !('ref' in x && x.ref === o.client_id)))   // its later edits go with it
             }
-          } else { setState('offline'); return }
-        } finally { inflight.current = null }
-        done(o.seq, created)
+          } else {
+            setState('offline')
+            if (e instanceof ApiError && (e.status === 401 || e.status === 403)) setError('登录过期了：刷新页面重新登录后，这些记录会自动保存（已存在本机）')
+            return
+          }
+        }
+        done(o.seq)
         q = readQ()
       }
       setState('saved')
@@ -151,27 +165,20 @@ export function useAnnotations(src: { bookId?: number; docPath?: string }) {
 
   const update = useCallback((ref: number | string, p: AnnPatch) => {
     setItems(xs => xs.map(x => (is(x, ref) ? applyPatch(x, p) : x)))
-    // a change to a record still waiting in the queue is folded into its create
-    const q = readQ()
-    const c = q.find(o => o.op === 'create' && o.client_id === ref && inflight.current !== ref) as Extract<Op, { op: 'create' }> | undefined
-    if (c) { Object.assign(c.body, p); if (p.text !== undefined) c.body.text = p.text; writeQ(q); flush(); return }
     enqueue({ op: 'patch', ref, body: p })
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const remove = useCallback((ref: number | string) => {
     setItems(xs => xs.filter(x => !is(x, ref)))
-    const q = readQ()
-    if (q.some(o => o.op === 'create' && o.client_id === ref) && inflight.current !== ref) { writeQ(q.filter(o => !(o.op === 'create' && o.client_id === ref) && !('ref' in o && o.ref === ref))); return }
     enqueue({ op: 'delete', ref })
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   /** Undo a delete (the record comes back as it was; the server only ever soft-deletes). */
   const restore = useCallback((a: Annotation) => {
-    if (typeof a.id === 'string' && !ids.current.has(a.id)) return false
     setItems(xs => [...xs, a])
-    enqueue({ op: 'restore', ref: a.id })
+    enqueue({ op: 'restore', ref: typeof a.id === 'number' ? a.id : a.client_id ?? a.id })
     return true
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])

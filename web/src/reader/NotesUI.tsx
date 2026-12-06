@@ -80,9 +80,15 @@ export function NoteSheet({ ann, draft, state, onText, onKind, onColor, onTags, 
   save.current = onText
   const area = useRef<HTMLTextAreaElement>(null)
   useEffect(() => { area.current?.focus() }, [])
+  const saveTags = useRef(onTags)
+  saveTags.current = onTags
+  const tagsNow = useRef({ value: tags, saved: tags })
+  tagsNow.current.value = tags
   const flush = () => {
     window.clearTimeout(timer.current)
     if (latest.current.dirty) { latest.current.dirty = false; save.current(latest.current.text) }
+    const t = tagsNow.current
+    if (ann && t.value !== t.saved) { t.saved = t.value; saveTags.current(t.value.split(/[\s,，]+/).filter(Boolean)) }
   }
   // leaving (closing, a reload) saves what was typed
   useEffect(() => {
@@ -98,7 +104,7 @@ export function NoteSheet({ ann, draft, state, onText, onKind, onColor, onTags, 
     timer.current = window.setTimeout(flush, 700)
   }
   // a 想法 on no passage stays a 想法: the other kinds are about a passage
-  const kinds: AnnKind[] = quote ? ['comment', 'thought', 'question', 'highlight', 'favorite'] : ['thought']
+  const kinds: AnnKind[] = quote ? ['comment', 'thought', 'question', 'highlight', 'favorite'] : Array.from(new Set<AnnKind>(['thought', kind]))
   return (
     <div className="rd-sheet" role="dialog" aria-label={KIND_LABEL[kind]} onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); flush(); onClose() } }}>
       <div className="rd-sheet-head">
@@ -113,7 +119,7 @@ export function NoteSheet({ ann, draft, state, onText, onKind, onColor, onTags, 
         placeholder={kind === 'question' ? '哪里不懂？写下你的疑问' : kind === 'thought' ? '你想到了什么？' : '写下你的批注'} rows={5} />
       <div className="rd-sheet-row">
         <input className="rd-input" value={tags} placeholder="标签，用空格分开" aria-label="标签"
-          onChange={e => setTags(e.target.value)} onBlur={() => ann && onTags(tags.split(/[\s,，]+/).filter(Boolean))} />
+          onChange={e => setTags(e.target.value)} onBlur={flush} />
       </div>
       <div className="rd-sheet-row">
         <div className="rd-selbar-colors">

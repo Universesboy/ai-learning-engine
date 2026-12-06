@@ -278,7 +278,7 @@ export default function Reader() {
       const href = a.anchor?.href ?? (page ? docOf(meta, page) : undefined)
       if (a.anchor?.cfi && a.anchor.view === 'original') look({ cfi: a.anchor.cfi }, '这条记录')
       else if (href) look({ href, query: q }, '这条记录')
-    } else if (page) look({ page, query: q, anywhere: !!a.anchor?.href }, '这条记录')
+    } else if (page) look({ page, query: q, anywhere: true }, '这条记录')   // made in another view it may sit a page off
     setSheet(null)
   }
   const addThought = () => {

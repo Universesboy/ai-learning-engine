@@ -103,6 +103,8 @@ def test_delete_takes_the_words_along_and_book_delete_warns(tmp_path, monkeypatc
     # deleting the book asks first
     r = c.delete(f"/api/books/{bid}")
     assert r.status_code == 409 and "学习记录" in r.json()["detail"]
+    assert c.delete(f"/api/books/{bid}", params={"force": True}).status_code == 200
+    assert c.get("/api/annotations").json() == []            # not left behind without a book
 
 
 def test_export_has_every_record(tmp_path, monkeypatch):

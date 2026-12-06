@@ -271,6 +271,9 @@ def delete_book(book_id: int, force: bool = False):
     src = _pdf_path(book_id)
     merged_srcs = [Path(r["source_path"]) for r in con.execute(
         "SELECT source_path FROM merged_files WHERE book_id=? AND source_path IS NOT NULL", (book_id,))]
+    # its highlights and notes go to the bin with it (soft: never hard-deleted), not left behind without a book
+    for a in annotations.for_source(con, book_id=book_id):
+        annotations.set_deleted(con, a["id"], True)
     pipeline.clear_book(con, book_id, keep_pages=False)
     con.execute("DELETE FROM job_stages WHERE job_id IN (SELECT id FROM jobs WHERE book_id=?)", (book_id,))
     con.execute("DELETE FROM jobs WHERE book_id=?", (book_id,))

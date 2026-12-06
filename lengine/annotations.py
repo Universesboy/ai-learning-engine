@@ -170,13 +170,13 @@ def set_deleted(con, ann_id: int, deleted: bool) -> dict:
         n = con.execute("SELECT id, deleted_at FROM notes WHERE id=?", (a["note_id"],)).fetchone() if a["note_id"] else None
         if deleted:
             if n and not n["deleted_at"]:
-                notes.set_deleted(con, n["id"], True)
+                notes.set_deleted(con, n["id"], True, commit=False)   # one commit for both, below
                 stamp = con.execute("SELECT deleted_at FROM notes WHERE id=?", (n["id"],)).fetchone()["deleted_at"]
             else:
                 stamp = con.execute("SELECT strftime('%Y-%m-%d %H:%M:%f', 'now')").fetchone()[0]
         else:
             if n and n["deleted_at"] and n["deleted_at"] == a["deleted_at"]:
-                notes.set_deleted(con, n["id"], False)
+                notes.set_deleted(con, n["id"], False, commit=False)
             stamp = None
         con.execute("UPDATE annotations SET deleted_at=?, version=version+1, updated_at=datetime('now') WHERE id=?",
                     (stamp, ann_id))
