@@ -18,7 +18,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from . import (crossbook, daily, dashboard, db, growth, ingest, insights, knowledge, maintenance, mastery, media, notes, organize, pipeline,
-               practice, profile, relations, shelf, teacher, transcribe, visuals)
+               practice, profile, reader, relations, shelf, teacher, transcribe, visuals)
 from .llm import cost_usd, make_llm
 
 DATA = Path(os.environ.get("ENGINE_DATA", "data"))
@@ -182,8 +182,9 @@ async def upload(file: UploadFile, title: str | None = None, domain: str = "gene
         dest = dest.with_name(f"{dest.stem}-{sha[:8]}{dest.suffix}")
     tmp.replace(dest)
     book_id = con.execute(
-        "INSERT INTO books(title, source_path, domain, license, file_sha256, author, category, status) VALUES (?,?,?,?,?,?,?,?)",
-        (title or dest.stem, str(dest), domain, license, sha, author, category, "processing")).lastrowid
+        "INSERT INTO books(title, source_path, domain, license, file_sha256, author, category, status, format) VALUES (?,?,?,?,?,?,?,?,?)",
+        (title or dest.stem, str(dest), domain, license, sha, author, category, "processing",
+         reader.book_format({"source_path": str(dest)}))).lastrowid
     con.commit()
     runner.start()
     job_id = runner.create_job(book_id, {"auto_map": auto_map, **({"append_to": append_to} if append_to else {})})
@@ -414,7 +415,7 @@ def cover(book_id: int):
     if cached.exists():
         return FileResponse(cached, headers={"Cache-Control": "max-age=86400"})
     src = _pdf_path(book_id)
-    if not src or ingest.is_text_source(src):  # Markdown/text notes have no first page to render
+    if not src or src.suffix.lower() != ".pdf":  # Markdown/text/EPUB have no first page to render
         raise HTTPException(404, "PDF not available on this computer")
     import pypdfium2 as pdfium
     cached.parent.mkdir(parents=True, exist_ok=True)
@@ -428,6 +429,100 @@ def cover(book_id: int):
     con.execute("UPDATE books SET cover_path=? WHERE id=?", (str(cached), book_id))
     con.commit()
     return FileResponse(cached, headers={"Cache-Control": "max-age=86400"})
+
+
+# ---- 原文阅读器 -------------------------------------------------------------------------------------
+class Position(BaseModel):
+    locator: dict
+    progression: float = 0
+    chapter_id: int | None = None
+    client_time: str | None = None
+    device: str | None = None
+
+
+class ReaderPrefs(BaseModel):
+    prefs: dict
+
+
+_FILE_TYPES = {"pdf": "application/pdf", "epub": "application/epub+zip", "md": "text/markdown; charset=utf-8",
+               "txt": "text/plain; charset=utf-8"}
+
+
+def _reader_book(book_id: int) -> dict:
+    r = con.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone()
+    if not r:
+        raise HTTPException(404, "没有这本书")
+    return dict(r)
+
+
+@app.get("/api/books/{book_id}/reader")
+def reader_meta(book_id: int):
+    _reader_book(book_id)
+    try:
+        return reader.meta(con, book_id, DATA)
+    except reader.ReaderError as e:
+        raise HTTPException(422, str(e))
+
+
+@app.get("/api/books/{book_id}/file", include_in_schema=False)
+def reader_file(book_id: int):
+    """The original file, with HTTP Range (pdf.js fetches only the pages it shows). Private: never cached by a
+    shared cache, only by this browser."""
+    book = _reader_book(book_id)
+    f = reader.source_file(book, DATA)
+    if not f:
+        raise HTTPException(404, "原始文件不在这里，只能阅读文字版")
+    fmt = reader.book_format(book) or ""
+    return FileResponse(f, media_type=_FILE_TYPES.get(fmt, "application/octet-stream"),
+                        headers={"Cache-Control": "private, max-age=86400", "Accept-Ranges": "bytes",
+                                 "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox"})
+
+
+@app.get("/api/books/{book_id}/text")
+def reader_text(book_id: int, start: int = 1, end: int = 1):
+    _reader_book(book_id)
+    return reader.text(con, book_id, start, end)
+
+
+@app.get("/api/books/{book_id}/search")
+def reader_search(book_id: int, q: str):
+    _reader_book(book_id)
+    return reader.search(con, book_id, q[:200])
+
+
+@app.get("/api/books/{book_id}/position")
+def reader_position(book_id: int):
+    _reader_book(book_id)
+    return reader.get_position(con, book_id)
+
+
+@app.put("/api/books/{book_id}/position")
+def reader_save_position(book_id: int, body: Position):
+    _reader_book(book_id)
+    try:
+        return reader.save_position(con, book_id, body.locator, body.progression, body.client_time, body.device,
+                                    body.chapter_id)
+    except reader.ReaderError as e:
+        raise HTTPException(422, str(e))
+
+
+@app.post("/api/books/{book_id}/position")
+def reader_save_position_beacon(book_id: int, body: Position):
+    """Same as PUT, for navigator.sendBeacon when the page is closed (a beacon can only POST)."""
+    return reader_save_position(book_id, body)
+
+
+@app.get("/api/reader/prefs")
+def reader_prefs():
+    return reader.get_prefs(con)
+
+
+@app.put("/api/reader/prefs")
+def reader_save_prefs(body: ReaderPrefs):
+    try:
+        return reader.save_prefs(con, body.prefs)
+    except reader.ReaderError as e:
+        raise HTTPException(422, str(e))
 
 
 @app.get("/api/maintenance/repair")

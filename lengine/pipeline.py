@@ -251,7 +251,23 @@ class Runner:
 
         text_src = bool(path) and ingest.is_text_source(path)
 
+        epub_src = bool(path) and str(path).lower().endswith(".epub")
+
+        def epub_parts():
+            if "epub" not in state:
+                from . import epub
+                b = epub.read(path)
+                state["epub_author"] = b.author
+                state["epub"] = epub.structure(b, book.get("title") or "正文")
+            return state["epub"]
+
         def validate():
+            if epub_src:
+                pages, chapters, _ = epub_parts()
+                self.con.execute("UPDATE books SET page_count=?, status='processing', format='epub', "
+                                 "author=coalesce(nullif(author, ''), ?) WHERE id=?",
+                                 (len(pages), state.get("epub_author") or None, book_id))
+                return f"EPUB，{len(chapters)} 章，切成 {len(pages)} 段"
             if text_src:
                 n = len(ingest.markdown_structure(ingest.read_text_source(path))[0])
                 self.con.execute("UPDATE books SET page_count=?, status='processing' WHERE id=?", (n, book_id))
@@ -269,6 +285,12 @@ class Runner:
         def extract():
             if self.con.execute("SELECT count(*) FROM pages WHERE book_id=?", (book_id,)).fetchone()[0]:
                 return "已提取（复用）"
+            if epub_src:
+                pages, _, hrefs = epub_parts()
+                self.con.executemany("INSERT OR REPLACE INTO pages(book_id, page, text, method, locator) VALUES (?,?,?,?,?)",
+                                     [(book_id, i + 1, t, "epub", h) for i, (t, h) in enumerate(zip(pages, hrefs))])
+                self.con.commit()
+                return f"{len(pages)} 段文字，无需 OCR"
             if text_src:
                 pages = [(t, "text") for t in ingest.markdown_structure(ingest.read_text_source(path))[0]]
                 self.con.executemany("INSERT OR REPLACE INTO pages(book_id, page, text, method) VALUES (?,?,?,?)",
@@ -292,7 +314,9 @@ class Runner:
             return state["pages"]
 
         def structure():
-            if text_src:  # chapters follow the file's headings; pages were cut the same way in extract
+            if epub_src:  # chapters follow the book's own table of contents
+                state["chapters"] = epub_parts()[1]
+            elif text_src:  # chapters follow the file's headings; pages were cut the same way in extract
                 state["chapters"] = ingest.markdown_structure(ingest.read_text_source(path))[1]
             else:
                 state["chapters"] = ingest.detect_structure(PdfReader(path), [t for t, _ in page_texts()])
@@ -304,7 +328,12 @@ class Runner:
                 return "已切分（复用）"
             if "chapters" not in state:
                 structure()
-            ingest.write_chapters(self.con, book_id, state["chapters"], [t for t, _ in page_texts()], clean=not text_src)
+            ingest.write_chapters(self.con, book_id, state["chapters"], [t for t, _ in page_texts()],
+                                  clean=not (text_src or epub_src))
+            if epub_src:  # a chapter opens at the EPUB document its first page came from
+                self.con.execute("UPDATE chapters SET locator=(SELECT p.locator FROM pages p WHERE p.book_id=chapters.book_id "
+                                 "AND p.page=chapters.page_start) WHERE book_id=?", (book_id,))
+                self.con.commit()
             return f"{len(state['chapters'])} 章"
 
         for stage, fn in (("validate", validate), ("extract", extract), ("structure", structure)):

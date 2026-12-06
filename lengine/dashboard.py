@@ -94,7 +94,7 @@ def _book_summary(b: dict, concepts: list[dict], chapters: list[dict], due_cut: 
     chapters = planned
     return {
         **{k: b.get(k) for k in ("id", "title", "author", "category", "domain", "created_at", "page_count", "status",
-                                 "kind", "collection_prefix", "source_type")},
+                                 "kind", "collection_prefix", "source_type", "format")},
         "category_suggestion": _suggestion(b),
         "chapters": len(chapters), "chapters_mapped": mapped, "concepts": total, "mastered": mastered,
         "started": started, "weak": sum(c["status"] in STATUS_WEAK for c in concepts),
@@ -133,6 +133,8 @@ def library(con: sqlite3.Connection, now: datetime | None = None, episodes: bool
     from .knowledge import chapters_needing_repair
     for ch in chapters_needing_repair(con):
         repair[ch["book_id"]] += 1
+    from .reader import shelf_state
+    reading = shelf_state(con)
     out = []
     for b in books:
         s = _book_summary(b, [c for c in concepts if c["book_id"] == b["id"]],
@@ -140,6 +142,7 @@ def library(con: sqlite3.Connection, now: datetime | None = None, episodes: bool
         s["last_studied"] = last.get(b["id"])
         s["needs_repair"] = repair.get(b["id"], 0)
         s["job"] = _job_brief(con, jobs[b["id"]]) if b["id"] in jobs else None
+        s["reading"] = reading.get(b["id"])
         out.append(s)
     return out
 
@@ -203,8 +206,11 @@ def book_detail(con: sqlite3.Connection, book_id: int, now: datetime | None = No
     now = now or datetime.now(timezone.utc)
     due_cut = _end_of_today(now).isoformat()
     book = dict(con.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone())
-    from .ingest import is_text_source
-    book["source_kind"] = "text" if is_text_source(book.get("source_path") or "") else "pdf"  # text: "pages" are paragraphs
+    from .reader import book_format, get_position
+    fmt = book_format(book)
+    book["format"] = fmt
+    book["source_kind"] = "pdf" if fmt == "pdf" else "text"  # text: "pages" are paragraphs (Markdown, text, EPUB)
+    book["reading"] = get_position(con, book_id)
     book["category_suggestion"] = _suggestion(book)
     chapters = rows(con.execute("SELECT * FROM chapters WHERE book_id=? ORDER BY ord", (book_id,)))
     concepts = _concepts(con, book_id, now)

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { PageLinks } from '../reader/PageLinks'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { DimScore, LEVEL_LABEL, Status, fmtDateTime, post, pct } from '../api'
 import { useApi } from '../hooks'
@@ -90,7 +91,7 @@ export default function ConceptPage() {
           {c.cites
             ? <p className="faint row" style={{ marginTop: 6, gap: 6 }}>听原话：{c.cites.filter(x => x.t != null).map(x => (
                 <Link key={x.page} className="time-chip" to={sourceLink(c.source_type, c.book_id, x.t)}>▶ {fmtTime(x.t)}</Link>))}　{KIND[c.kind] ?? c.kind}</p>
-            : <p className="faint mt-2">原文页码 p.{pages.join(', ')}，{KIND[c.kind] ?? c.kind}</p>}
+            : <p className="faint mt-2">原文页码 <PageLinks bookId={c.book_id} pages={pages} />，{KIND[c.kind] ?? c.kind}</p>}
         </div>
       </div>
 

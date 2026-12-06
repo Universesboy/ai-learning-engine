@@ -4,6 +4,7 @@ import { BrowserRouter } from 'react-router-dom'
 import '@fontsource-variable/manrope'
 import './fonts.css'
 import './styles.css'
+import './reading.css'
 import App from './App'
 
 createRoot(document.getElementById('root')!).render(
