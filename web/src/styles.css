@@ -565,7 +565,10 @@ a.ep-row:hover .ep-row-title { color: var(--accent); }
 .rec-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--m-relearn); margin-right: 6px; animation: pulse 1.2s ease-in-out infinite; }
 .pause-pref { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .note-list { display: grid; gap: 0; }
-.note-item { padding: 12px 0; border-top: 1px solid var(--line); display: grid; gap: 6px; }
+.note-item { padding: 12px 0; border-top: 1px solid var(--line); display: grid; gap: 6px;
+  /* an auto track grows to the longest unbreakable line (the nowrap source title) and pushed the page wider than
+     a 375 px phone; minmax(0, 1fr) keeps the column at the list's width so the title ellipsizes instead */
+  grid-template-columns: minmax(0, 1fr); }
 .note-item:first-child { border-top: 0; }
 .note-list.panel .note-item:first-child { padding-top: 0; }
 .note-item.deleted { opacity: .6; }
