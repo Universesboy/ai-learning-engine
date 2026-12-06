@@ -34,7 +34,7 @@ MEANING_WITH_WORDS = 0.45     # when the words themselves were found, only clear
 RELATED_MIN = 0.6             # a record in another book or document saying something close
 CONCEPT_MIN = 0.40
 INLINE_EMBED = 8              # a search embeds at most this many unindexed records itself; the rest go to the thread
-RETRY_AFTER = 120             # seconds: after the model failed to load, semantic work is skipped this long
+RETRY_AFTER = 600             # seconds: after the model failed to load, semantic work is skipped this long
 
 
 def _text(a: dict) -> str:
@@ -43,14 +43,15 @@ def _text(a: dict) -> str:
     return "\n".join(x for x in (a.get("quote") or "", note, tags) if x.strip())[: embed.MAX_CHARS]
 
 
-def _live_texts(con) -> list[tuple[int, str]]:
+def _live_texts(con) -> list[tuple[int, str, str]]:
+    """(id, text to embed, when last changed) of every live record with any text."""
     out = []
     for r in rows(con.execute(
-            "SELECT a.id, a.quote, a.tags, n.body FROM annotations a LEFT JOIN notes n ON n.id=a.note_id AND n.deleted_at IS NULL "
-            "WHERE a.deleted_at IS NULL")):
+            "SELECT a.id, a.quote, a.tags, n.body, max(coalesce(a.updated_at, ''), coalesce(n.updated_at, '')) changed "
+            "FROM annotations a LEFT JOIN notes n ON n.id=a.note_id AND n.deleted_at IS NULL WHERE a.deleted_at IS NULL")):
         t = _text({"quote": r["quote"], "note": {"body": r["body"]} if r["body"] else None, "tags": json.loads(r["tags"] or "[]")})
         if t.strip():
-            out.append((r["id"], t))
+            out.append((r["id"], t, r["changed"]))
     return out
 
 
@@ -59,14 +60,14 @@ def _index(con, limit: int | None = None, newest_first: bool = False, embedder=N
     deleted or have no text left. Returns (embedded, still waiting)."""
     have = {r[0]: r[1] for r in con.execute("SELECT owner_id, hash FROM vectors WHERE kind=? AND model=?", (KIND, embed.MODEL))}
     live = _live_texts(con)
-    gone = set(have) - {i for i, _ in live}
+    gone = set(have) - {i for i, _, _ in live}
     if gone:
         con.executemany("DELETE FROM vectors WHERE kind=? AND owner_id=?", [(KIND, i) for i in gone])
         con.commit()
-        embed._cache.pop(KIND, None)
-    todo = [(i, t) for i, t in live if have.get(i) != embed._hash(t)]
-    if newest_first:
-        todo.sort(key=lambda x: -x[0])
+        embed.changed(KIND)
+    todo = [(i, t, ch) for i, t, ch in live if have.get(i) != embed._hash(t)]
+    if newest_first:   # what was just saved or edited first
+        todo.sort(key=lambda x: (x[2], x[0]), reverse=True)
     waiting = len(todo)
     if limit is not None:
         todo = todo[:limit]
@@ -75,11 +76,11 @@ def _index(con, limit: int | None = None, newest_first: bool = False, embedder=N
     emb = embedder or _embedder()
     for s in range(0, len(todo), 32):
         part = todo[s:s + 32]
-        vecs = emb.passages([t for _, t in part])
+        vecs = emb.passages([t for _, t, _ in part])
         con.executemany("INSERT OR REPLACE INTO vectors(kind, owner_id, model, hash, vec) VALUES (?,?,?,?,?)",
-                        [(KIND, i, embed.MODEL, embed._hash(t), v.astype(np.float32).tobytes()) for (i, t), v in zip(part, vecs)])
+                        [(KIND, i, embed.MODEL, embed._hash(t), v.astype(np.float32).tobytes()) for (i, t, _), v in zip(part, vecs)])
         con.commit()
-        embed._cache.pop(KIND, None)   # a replaced row can reuse the rowid the cache key was taken from
+        embed.changed(KIND)   # an edit keeps the row count; a delete then insert can even reuse the top rowid
     return len(todo), waiting - len(todo)
 
 
@@ -150,8 +151,10 @@ def index_later(con) -> None:
 
 
 def _top_up(con) -> None:
-    """Before a search: embed the newest few unindexed records here (what was just saved is what gets searched
-    for), and hand the rest to the background thread."""
+    """Before a search: embed the few most recently changed records here (what was just written is what gets
+    searched for) and hand the rest to the background thread. While that thread is running it has them all."""
+    if _bg_lock.locked():
+        return
     _, waiting = _index(con, limit=INLINE_EMBED, newest_first=True)
     if waiting:
         index_later(con)
@@ -161,6 +164,11 @@ def _semantic(con, q: str):
     """(query vector, True) when the embedding model is usable, else (None, False)."""
     try:
         _top_up(con)
+    except EmbedderDown:
+        return None, False
+    except Exception:   # e.g. the database busy with the background thread: search what is indexed already
+        log.warning("topping up the record index failed", exc_info=True)
+    try:
         return _embedder().query(q), True
     except EmbedderDown:
         return None, False
@@ -292,10 +300,10 @@ def archive(con, book_id: int | None = None, doc_path: str | None = None) -> dic
     out["related"], out["concepts"], out["semantic"] = [], [], False
     try:
         _top_up(con)
-    except Exception as e:
-        if not isinstance(e, EmbedderDown):
-            log.warning("semantic links unavailable", exc_info=True)
+    except EmbedderDown:
         return out
+    except Exception:   # search what is indexed already
+        log.warning("topping up the record index failed", exc_info=True)
     ids = [a["id"] for a in items]
     vecs = {i: v for i in ids if (v := embed.vector_of(con, KIND, i)) is not None}
     if not vecs:
