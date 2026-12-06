@@ -20,9 +20,13 @@ export function DocAnnotator({ docPath, root, onToast }: {
   const [tapped, setTapped] = useState<{ id: Annotation['id']; rect: DOMRect } | null>(null)
   const [sheet, setSheet] = useState<{ key: number; ref: Annotation['id'] | null; draft: (Draft & { sel: Selected }) | null } | null>(null)
   const [listOpen, setListOpen] = useState(false)
+  // the sheet being written: kept after it closes, so that words typed just before closing are still saved to it
   const sheetRef = useRef(sheet)
-  sheetRef.current = sheet
+  if (sheet) sheetRef.current = sheet
+  const sheetOpen = useRef<number | null>(null)
+  sheetOpen.current = sheet?.key ?? null
   const painted = useRef<Painted[]>([])
+  const quietUntil = useRef(0)
   const [missing, setMissing] = useState<Set<Annotation['id']>>(() => new Set())
   const findAnn = (ref: Annotation['id'] | null | undefined) => (ref == null ? null : ann.items.find(x => x.id === ref || x.client_id === ref) ?? null)
 
@@ -43,7 +47,10 @@ export function DocAnnotator({ docPath, root, onToast }: {
     const onSel = () => { if (!down) later(300) }
     const onDown = () => { down = true }
     const onUp = () => { down = false; later(30) }
-    const onScroll = () => { setTapped(null); if (window.getSelection()?.isCollapsed === false) later(120) }
+    const onScroll = () => {
+      if (Date.now() < quietUntil.current) return    // our own scroll to a record
+      setTapped(null); if (window.getSelection()?.isCollapsed === false) later(120)
+    }
     document.addEventListener('selectionchange', onSel)
     document.addEventListener('pointerdown', onDown)
     document.addEventListener('pointerup', onUp)
@@ -118,13 +125,15 @@ export function DocAnnotator({ docPath, root, onToast }: {
     const s = sheetRef.current
     if (!s) return
     if (s.ref != null) { ann.update(s.ref, { text }); return }
-    if (s.draft && text.trim()) { const a = ann.create({ kind: s.draft.kind, text, ...fields(s.draft.sel) }); setSheet({ ...s, ref: a.id, draft: null }) }
+    if (s.draft && text.trim()) { const a = ann.create({ kind: s.draft.kind, text, ...fields(s.draft.sel) }); const next = { ...s, ref: a.id, draft: null }; sheetRef.current = next; if (sheetOpen.current === s.key) setSheet(next) }
   }
   const jump = (a: Annotation) => {
     const p = painted.current.find(x => x.id === a.id)
     const r = p?.range.getBoundingClientRect()
-    if (r) window.scrollBy({ top: r.top - window.innerHeight / 3, behavior: 'smooth' })
-    setTapped(p ? { id: a.id, rect: p.range.getBoundingClientRect() } : null)
+    if (!p || !r) { onToast('原文里找不到这段了（文档改过），记录本身还在'); return }
+    quietUntil.current = Date.now() + 900
+    window.scrollBy({ top: r.top - window.innerHeight / 3, behavior: 'smooth' })
+    window.setTimeout(() => setTapped({ id: a.id, rect: p.range.getBoundingClientRect() }), 700)
   }
   const docked = window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth < 700
   const tappedAnn = findAnn(tapped?.id)

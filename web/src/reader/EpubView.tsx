@@ -170,6 +170,7 @@ export const EpubView = forwardRef<ReaderViewHandle & { search(q: string): Promi
   cb.current = p
   const docs = useRef(new Map<number, Document>())                         // the sections loaded now
   const drawn = useRef(new Map<string, DrawnRecord['id']>())               // CFI drawn → record
+  const pendingTap = useRef(0)   // a tap waits a moment: if it was on a highlight, it opens that instead
 
   /** Draws the records of one loaded section. Found again by their words (robust to a re-imported book), the
    *  CFI saved with them is the fallback. */
@@ -243,7 +244,7 @@ export const EpubView = forwardRef<ReaderViewHandle & { search(q: string): Promi
           const { value, index, range } = e.detail
           const id = drawn.current.get(value), doc = docs.current.get(index)
           const box = range && boxOf(range)
-          if (id != null && doc && box) cb.current.onOpenRecord?.(id, onScreen(doc, box))
+          if (id != null && doc && box) { window.clearTimeout(pendingTap.current); cb.current.onOpenRecord?.(id, onScreen(doc, box)) }
         }) as EventListener)
         el.addEventListener('load', ((e: CustomEvent) => {
           const doc: Document = e.detail.doc
@@ -273,7 +274,9 @@ export const EpubView = forwardRef<ReaderViewHandle & { search(q: string): Promi
             const frame = doc.defaultView?.frameElement as HTMLElement | null
             const left = frame ? frame.getBoundingClientRect().left : 0
             const rel = (left + (ev as MouseEvent).clientX) / window.innerWidth
-            cb.current.onTap(rel < 0.3 ? 'left' : rel > 0.7 ? 'right' : 'center')
+            // foliate tells about a tapped highlight right after this handler (its own click listener)
+            window.clearTimeout(pendingTap.current)
+            pendingTap.current = window.setTimeout(() => cb.current.onTap?.(rel < 0.3 ? 'left' : rel > 0.7 ? 'right' : 'center'), 0)
           })
         }) as EventListener)
         const t = cb.current.initial

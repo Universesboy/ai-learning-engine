@@ -76,11 +76,13 @@ export function NoteSheet({ ann, draft, state, onText, onKind, onColor, onTags, 
   const [tags, setTags] = useState((ann?.tags ?? []).join(' '))
   const timer = useRef<number>()
   const latest = useRef({ text, dirty: false })
+  const save = useRef(onText)   // the newest: a draft becomes a record while the sheet is open
+  save.current = onText
   const area = useRef<HTMLTextAreaElement>(null)
   useEffect(() => { area.current?.focus() }, [])
   const flush = () => {
     window.clearTimeout(timer.current)
-    if (latest.current.dirty) { latest.current.dirty = false; onText(latest.current.text) }
+    if (latest.current.dirty) { latest.current.dirty = false; save.current(latest.current.text) }
   }
   // leaving (closing, a reload) saves what was typed
   useEffect(() => {
@@ -95,9 +97,10 @@ export function NoteSheet({ ann, draft, state, onText, onKind, onColor, onTags, 
     window.clearTimeout(timer.current)
     timer.current = window.setTimeout(flush, 700)
   }
-  const kinds: AnnKind[] = quote ? ['comment', 'thought', 'question', 'highlight', 'favorite'] : ['thought', 'question']
+  // a 想法 on no passage stays a 想法: the other kinds are about a passage
+  const kinds: AnnKind[] = quote ? ['comment', 'thought', 'question', 'highlight', 'favorite'] : ['thought']
   return (
-    <div className="rd-sheet" role="dialog" aria-label={KIND_LABEL[kind]} onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); onClose() } }}>
+    <div className="rd-sheet" role="dialog" aria-label={KIND_LABEL[kind]} onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); flush(); onClose() } }}>
       <div className="rd-sheet-head">
         <div className="rd-seg small" role="group" aria-label="记录类型">
           {kinds.map(k => <button key={k} aria-pressed={k === kind} disabled={!ann && k !== kind && !text.trim() && (k === 'highlight' || k === 'favorite')}

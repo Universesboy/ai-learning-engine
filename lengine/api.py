@@ -264,7 +264,8 @@ def delete_book(book_id: int, force: bool = False):
     _book_or_404(book_id)
     if con.execute("SELECT 1 FROM jobs WHERE book_id=? AND status IN ('queued','running')", (book_id,)).fetchone():
         raise HTTPException(409, "这本书正在处理中，等处理停下后再删除")
-    n = pipeline.learning_history(con, book_id)
+    # learning history and the learner's highlights/notes (a reprocess keeps those, a delete would orphan them)
+    n = pipeline.learning_history(con, book_id) + len(annotations.for_source(con, book_id=book_id))
     if n and not force:
         raise HTTPException(409, f"这本书已有 {n} 条学习记录，删除后无法恢复")
     src = _pdf_path(book_id)
@@ -1341,7 +1342,7 @@ def annotations_for_book(book_id: int):
 @app.get("/api/annotations/export.md", response_class=PlainTextResponse)
 def annotations_export_md(book_id: int | None = None, doc_path: str | None = None):
     items = (annotations.for_source(con, doc_path=doc_path) if doc_path
-             else annotations.search(con, book_id=book_id, limit=100000))
+             else annotations.search(con, book_id=book_id, limit=None))
     items.sort(key=lambda a: (a["source_title"] or "", a.get("page") or 0, a["id"]))
     return PlainTextResponse(annotations.to_markdown(items), media_type="text/markdown; charset=utf-8",
                              headers={"Content-Disposition": "attachment; filename=reading-records.md"})
@@ -1349,7 +1350,7 @@ def annotations_export_md(book_id: int | None = None, doc_path: str | None = Non
 
 @app.get("/api/annotations/export.json")
 def annotations_export_json():
-    return JSONResponse(annotations.search(con, limit=1000000),
+    return JSONResponse(annotations.search(con, limit=None),
                         headers={"Content-Disposition": "attachment; filename=reading-records.json"})
 
 
@@ -1366,8 +1367,10 @@ def annotations_edit(ann_id: int, body: AnnotationEdit):
     _annotation_or_404(ann_id)
     try:
         return annotations.update(con, ann_id, **body.model_dump(exclude_unset=True))
-    except annotations.AnnotationError as e:
-        raise HTTPException(409 if "别的设备" in str(e) else 422, str(e))
+    except annotations.AnnotationConflict as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:   # AnnotationError, NoteError (too long…)
+        raise HTTPException(422, str(e))
 
 
 @app.post("/api/annotations/{ann_id}/delete")

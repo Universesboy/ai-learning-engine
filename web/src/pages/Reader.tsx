@@ -79,8 +79,11 @@ export default function Reader() {
   const [sel, setSel] = useState<Selected | null>(null)
   const [tapped, setTapped] = useState<{ id: Annotation['id']; rect: DOMRect } | null>(null)
   const [sheet, setSheet] = useState<{ key: number; ref: Annotation['id'] | null; draft: (Draft & { sel: Selected }) | null } | null>(null)
+  // the sheet being written: kept after it closes, so that words typed just before closing are still saved to it
   const sheetRef = useRef(sheet)
-  sheetRef.current = sheet
+  if (sheet) sheetRef.current = sheet
+  const sheetOpen = useRef<number | null>(null)
+  sheetOpen.current = sheet?.key ?? null
   const stageRef = useRef<HTMLElement>(null)
   const painted = useRef<Painted[]>([])
   const [missing, setMissing] = useState<Set<Annotation['id']>>(() => new Set())
@@ -262,18 +265,20 @@ export default function Reader() {
     if (s.ref != null) { ann.update(s.ref, { text }); return }
     if (s.draft && text.trim()) {
       const a = ann.create({ kind: s.draft.kind, text, ...fields(s.draft.sel) })
-      setSheet({ ...s, ref: a.id, draft: null })
+      const next = { ...s, ref: a.id, draft: null }
+      sheetRef.current = next
+      if (sheetOpen.current === s.key) setSheet(next)
     }
   }
   const jump = (a: Annotation) => {
     if (!meta) return
     const q = a.quote.replace(/\s+/g, ' ').trim().slice(0, 30)
-    const page = a.anchor?.page ?? a.page ?? undefined
+    const page = a.page ?? a.anchor?.page ?? undefined
     if (epubOriginal) {
       const href = a.anchor?.href ?? (page ? docOf(meta, page) : undefined)
       if (a.anchor?.cfi && a.anchor.view === 'original') look({ cfi: a.anchor.cfi }, '这条记录')
       else if (href) look({ href, query: q }, '这条记录')
-    } else if (page) look({ page, query: q }, '这条记录')
+    } else if (page) look({ page, query: q, anywhere: !!a.anchor?.href }, '这条记录')
     setSheet(null)
   }
   const addThought = () => {
@@ -356,7 +361,7 @@ export default function Reader() {
   // the EPUB view draws its own: it gets each record with the EPUB document it belongs to
   const records = useMemo<DrawnRecord[]>(() => (!meta || !epubOriginal ? [] : ann.items.filter(a => a.quote).map(a => ({
     id: a.id, kind: a.kind, color: a.color, anchor: a.anchor,
-    href: a.anchor?.href ?? ((a.anchor?.page ?? a.page) ? docOf(meta, a.anchor?.page ?? a.page) : undefined),
+    href: a.anchor?.href ?? ((a.page ?? a.anchor?.page) ? docOf(meta, a.page ?? a.anchor?.page) : undefined),
   }))), [ann.items, meta, epubOriginal])
 
   if (error) return <div className="rd-root rd-fatal"><p>{error}</p><Link to={`/library/${bookId}`}>回到书的页面</Link></div>

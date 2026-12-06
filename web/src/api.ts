@@ -1,11 +1,13 @@
-export class ApiError extends Error {}
+export class ApiError extends Error {
+  constructor(message: string, readonly status = 0) { super(message) }
+}
 
 export async function api<T = any>(path: string, opts: RequestInit = {}): Promise<T> {
   const r = await fetch('/api' + path, opts)
   const text = await r.text()
   let data: any = null
   try { data = text ? JSON.parse(text) : null } catch { data = text }
-  if (!r.ok) throw new ApiError((data && data.detail) || `请求失败（${r.status}）`)
+  if (!r.ok) throw new ApiError((data && data.detail) || `请求失败（${r.status}）`, r.status)
   return data as T
 }
 export const post = <T = any>(path: string, body?: unknown) =>

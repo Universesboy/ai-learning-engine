@@ -25,6 +25,10 @@ class AnnotationError(ValueError):
     """Shown to the learner as is."""
 
 
+class AnnotationConflict(AnnotationError):
+    """Changed on another device since this one last saw it."""
+
+
 def _tags(tags) -> list[str]:
     return notes._clean_tags(tags)
 
@@ -113,7 +117,7 @@ def update(con, ann_id: int, *, color: str | None = None, kind: str | None = Non
     if a["deleted_at"]:
         raise AnnotationError("这条记录已删除，先恢复再修改")
     if base_version is not None and base_version != a["version"]:
-        raise AnnotationError("这条记录在别的设备上改过了，已为你载入最新版本")
+        raise AnnotationConflict("这条记录在别的设备上改过了，已为你载入最新版本")
     sets, args = [], []
     if color is not None:
         if color not in COLORS:
@@ -158,10 +162,24 @@ def update(con, ann_id: int, *, color: str | None = None, kind: str | None = Non
 
 
 def set_deleted(con, ann_id: int, deleted: bool) -> dict:
+    """Soft delete or restore, together with the learner's words on it (so they leave 我的想法 too). A restore brings
+    the words back only if they went with the record, not if they had been emptied before: words that go along
+    share the record's deleted_at exactly; otherwise the record's has milliseconds, which a note's never has."""
     a = _row(con, ann_id)
     if bool(a["deleted_at"]) != deleted:
-        con.execute("UPDATE annotations SET deleted_at=CASE WHEN ? THEN datetime('now') END, version=version+1, "
-                    "updated_at=datetime('now') WHERE id=?", (1 if deleted else 0, ann_id))
+        n = con.execute("SELECT id, deleted_at FROM notes WHERE id=?", (a["note_id"],)).fetchone() if a["note_id"] else None
+        if deleted:
+            if n and not n["deleted_at"]:
+                notes.set_deleted(con, n["id"], True)
+                stamp = con.execute("SELECT deleted_at FROM notes WHERE id=?", (n["id"],)).fetchone()["deleted_at"]
+            else:
+                stamp = con.execute("SELECT strftime('%Y-%m-%d %H:%M:%f', 'now')").fetchone()[0]
+        else:
+            if n and n["deleted_at"] and n["deleted_at"] == a["deleted_at"]:
+                notes.set_deleted(con, n["id"], False)
+            stamp = None
+        con.execute("UPDATE annotations SET deleted_at=?, version=version+1, updated_at=datetime('now') WHERE id=?",
+                    (stamp, ann_id))
         con.commit()
     return get(con, ann_id)
 
@@ -174,8 +192,9 @@ def for_source(con, book_id: int | None = None, doc_path: str | None = None) -> 
 
 
 def search(con, q: str = "", kind: str | None = None, tag: str | None = None, book_id: int | None = None,
-           color: str | None = None, open_questions: bool = False, limit: int = 200) -> list[dict]:
-    """The learner's records across every book, newest first. q matches the quote, the learner's words and tags."""
+           color: str | None = None, open_questions: bool = False, limit: int | None = 200) -> list[dict]:
+    """The learner's records across every book, newest first. q matches the quote, the learner's words and tags.
+    limit=None: all of them (exports)."""
     sql = ("SELECT a.* FROM annotations a LEFT JOIN notes n ON n.id = a.note_id AND n.deleted_at IS NULL "
            "WHERE a.deleted_at IS NULL")
     args: list = []
@@ -193,8 +212,9 @@ def search(con, q: str = "", kind: str | None = None, tag: str | None = None, bo
         sql += " AND EXISTS (SELECT 1 FROM json_each(a.tags) WHERE value=?)"; args.append(tag)
     if open_questions:
         sql += " AND a.kind='question' AND a.resolved_at IS NULL"
-    sql += " ORDER BY a.created_at DESC, a.id DESC LIMIT ?"
-    args.append(max(1, min(int(limit), 1000)))
+    sql += " ORDER BY a.created_at DESC, a.id DESC"
+    if limit is not None:
+        sql += " LIMIT ?"; args.append(max(1, min(int(limit), 1000)))
     return [_view(con, r) for r in rows(con.execute(sql, args))]
 
 

@@ -82,3 +82,35 @@ def test_migration_11_tables(tmp_path):
     names = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"annotations", "links", "ai_outputs"} <= names
     assert con.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 11
+
+
+def test_delete_takes_the_words_along_and_book_delete_warns(tmp_path, monkeypatch):
+    api, c = _app(tmp_path, monkeypatch, FakeLLM())
+    bid = _book(c)
+    a = c.post("/api/annotations", json={"kind": "comment", "anchor": ANCHOR, "quote": "能力圈", "book_id": bid,
+                                         "text": "批注原话"}).json()
+    note_live = lambda: api.con.execute("SELECT deleted_at FROM notes WHERE id=?", (a["note_id"],)).fetchone()["deleted_at"] is None
+    c.post(f"/api/annotations/{a['id']}/delete")
+    assert not note_live()                     # gone from 我的想法 too
+    c.post(f"/api/annotations/{a['id']}/restore")
+    assert note_live()
+    # emptied first, then deleted and restored: the emptied words stay emptied
+    c.patch(f"/api/annotations/{a['id']}", json={"text": ""})
+    c.post(f"/api/annotations/{a['id']}/delete"); c.post(f"/api/annotations/{a['id']}/restore")
+    assert not note_live()
+    # too long: a readable 422, not a 500
+    assert c.patch(f"/api/annotations/{a['id']}", json={"text": "字" * 30000}).status_code == 422
+    # deleting the book asks first
+    r = c.delete(f"/api/books/{bid}")
+    assert r.status_code == 409 and "学习记录" in r.json()["detail"]
+
+
+def test_export_has_every_record(tmp_path, monkeypatch):
+    api, c = _app(tmp_path, monkeypatch, FakeLLM())
+    bid = _book(c)
+    api.con.executemany("INSERT INTO annotations(book_id, source_title, kind, color, anchor, quote, tags) "
+                        "VALUES (?, 'n', 'highlight', 'yellow', '{}', ?, '[]')", [(bid, f"q{i}") for i in range(1203)])
+    api.con.commit()
+    assert len(c.get("/api/annotations/export.json").json()) == 1203
+    assert c.get("/api/annotations/export.md").text.count("> q") == 1203
+    assert len(c.get("/api/annotations").json()) == 200

@@ -20,7 +20,7 @@ export function locate(anns: Annotation[], roots: Map<number, Element>, viewHint
   for (const a of anns) {
     const anchor = a.anchor as Partial<TextAnchor> & { page?: number; href?: string; view?: string }
     if (!anchor?.quote?.exact) continue
-    const page = anchor.page ?? a.page
+    const page = a.page ?? anchor.page   // the record's page follows the book (merged into a collection); the anchor's is as made
     // its own page first; made in the other view it may sit a page off (page breaks differ a little); made in
     // the EPUB (one document = several text pages) anywhere in that chapter
     const near = page != null ? [page, page - 1, page + 1] : []

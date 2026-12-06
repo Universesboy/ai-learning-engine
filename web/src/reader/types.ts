@@ -54,6 +54,7 @@ export interface Target {
   fraction?: number
   query?: string               // flash this text after arriving (search hits)
   near?: string                // put this text at the top (switching 原版 ↔ 文字版), no flash
+  anywhere?: boolean           // the query may be anywhere in the chapter, not only on that page (records made in the EPUB)
 }
 
 /** What the shell can ask any view to do. */

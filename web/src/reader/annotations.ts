@@ -45,16 +45,23 @@ export interface NewAnnotation {
 }
 export interface AnnPatch { color?: AnnColor; kind?: AnnKind; tags?: string[]; text?: string; resolved?: boolean; status?: 'active' | 'orphaned' }
 
-type Op =
+type Op = { seq?: string } & (
   | { op: 'create'; client_id: string; body: Record<string, any> }
   | { op: 'patch'; ref: number | string; body: AnnPatch }
   | { op: 'delete'; ref: number | string }
-  | { op: 'restore'; ref: number | string }
+  | { op: 'restore'; ref: number | string })
 
 const QKEY = 'rd-ann-queue'
 const readQ = (): Op[] => { try { return JSON.parse(localStorage.getItem(QKEY) || '[]') } catch { return [] } }
 const writeQ = (q: Op[]) => { try { localStorage.setItem(QKEY, JSON.stringify(q)) } catch { /* private mode */ } }
 const newId = () => `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+/** Takes one sent op off the queue by its seq (the queue is shared by every tab: never by position), and points
+ *  ops waiting on a record that just got its server id at that id, so they survive a reload. */
+const done = (seq: string | undefined, created?: { client_id: string; id: number }) => writeQ(readQ()
+  .filter(o => o.seq !== seq)
+  .map(o => (created && 'ref' in o && o.ref === created.client_id ? { ...o, ref: created.id } : o)))
+/** One tab at a time sends the queue (Web Locks where there are, else this tab's own guard). */
+const locked = (f: () => Promise<void>) => ((navigator as any).locks?.request ? (navigator as any).locks.request('rd-ann-queue', f) : f())
 
 export type SaveState = 'saved' | 'saving' | 'offline'
 
@@ -81,20 +88,22 @@ export function useAnnotations(src: { bookId?: number; docPath?: string }) {
   const flush = useCallback(async () => {
     if (flushing.current) return
     flushing.current = true
-    try {
+    try { await locked(async () => {
       let q = readQ()
       if (q.length) setState('saving')
       while (q.length) {
         const o = q[0]
+        let created: { client_id: string; id: number } | undefined
         try {
           if (o.op === 'create') {
             inflight.current = o.client_id
             const saved = await api<Annotation>('/annotations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...o.body, client_id: o.client_id }) })
             ids.current.set(o.client_id, saved.id as number)
+            created = { client_id: o.client_id, id: saved.id as number }
             setItems(xs => xs.map(x => (x.id === o.client_id ? { ...saved, client_id: o.client_id } : x)))
           } else {
             const id = typeof o.ref === 'string' ? ids.current.get(o.ref) : o.ref
-            if (id == null) { q = q.slice(1); writeQ(q); continue }   // its create was refused: nothing to change
+            if (id == null) { done(o.seq); q = readQ(); continue }   // its create was refused: nothing to change
             const url = o.op === 'patch' ? `/annotations/${id}` : `/annotations/${id}/${o.op}`
             const saved = await api<Annotation>(url, o.op === 'patch'
               ? { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(o.body) }
@@ -102,16 +111,21 @@ export function useAnnotations(src: { bookId?: number; docPath?: string }) {
             if (o.op !== 'delete') setItems(xs => xs.map(x => (x.id === saved.id ? { ...saved, client_id: x.client_id } : x)))
           }
         } catch (e) {
-          if (e instanceof ApiError) {  // the server said no (bad input): drop it, say why, keep the rest going
+          // the server said no to this one (bad input, gone): drop it, say why, keep the rest going. Anything else
+          // (offline, the cloud app waking up: 5xx, 530) keeps it queued for the next try.
+          if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
             setError(e.message)
-            if (o.op === 'create') setItems(xs => xs.filter(x => x.id !== o.client_id))
-          } else { setState('offline'); return }       // network: keep it queued, try again later
+            if (o.op === 'create') {
+              setItems(xs => xs.filter(x => x.id !== o.client_id))
+              writeQ(readQ().filter(x => !('ref' in x && x.ref === o.client_id)))   // its later edits go with it
+            }
+          } else { setState('offline'); return }
         } finally { inflight.current = null }
-        q = readQ().slice(1)
-        writeQ(q)
+        done(o.seq, created)
+        q = readQ()
       }
       setState('saved')
-    } finally { flushing.current = false }
+    }) } finally { flushing.current = false }
   }, [])
 
   useEffect(() => {
@@ -122,7 +136,7 @@ export function useAnnotations(src: { bookId?: number; docPath?: string }) {
     return () => { window.clearInterval(t); window.removeEventListener('online', on) }
   }, [load, flush])
 
-  const enqueue = (o: Op) => { writeQ([...readQ(), o]); flush() }
+  const enqueue = (o: Op) => { writeQ([...readQ(), { ...o, seq: newId() }]); flush() }
 
   const create = useCallback((a: NewAnnotation): Annotation => {
     const client_id = newId()
