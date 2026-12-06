@@ -22,10 +22,13 @@ function cueAt(cues: EpisodeDetail['cues'], t: number) {
   return ans
 }
 
-/** Height covered by the sticky player block (player + 记一下 bar) at the top of the page. */
+/** Height the sticky player block covers at the top of the page once stuck: the whole block when the player stays
+ *  (audio, a pinned video), only the 记一下 bar when the video scrolls away above it (negative sticky top). */
 function stickyOffset() {
   const el = document.querySelector<HTMLElement>('.player-sticky')
-  return el && getComputedStyle(el).position === 'sticky' ? el.getBoundingClientRect().height : 0
+  if (!el) return 0
+  const cs = getComputedStyle(el)
+  return cs.position === 'sticky' ? Math.max(0, el.offsetHeight + Math.min(0, parseFloat(cs.top) || 0)) : 0
 }
 
 function Transcript({ cues, current, simplified, onPick, force, marks }: { cues: EpisodeDetail['cues']; current: number; simplified: boolean; onPick: (t: number) => void; force: number; marks: Set<number> }) {
@@ -193,6 +196,8 @@ function EditTitle({ id, title, onDone }: { id: number; title: string; onDone: (
 }
 
 const PAUSE_KEY = 'note-pause'
+/** 固定视频: a video scrolls with the page unless the reader pins it (remembered on this device). */
+const PIN_KEY = 'player-pinned'
 type Tab = 'script' | 'notes' | 'learn'
 
 export default function Episode({ type }: { type: SourceType }) {
@@ -220,6 +225,23 @@ export default function Episode({ type }: { type: SourceType }) {
   }, [id]) // eslint-disable-line react-hooks/exhaustive-deps
   const nav = useNavigate()
   const [autoNext, setAutoNext] = useState(() => { try { return localStorage.getItem('auto-next') !== 'no' } catch { return true } })
+  const [pinned, setPinned] = useState(() => { try { return localStorage.getItem(PIN_KEY) === 'yes' } catch { return false } })
+  const stage = useRef<HTMLDivElement>(null)
+  // the distance from the block's top to the 记一下 bar: an unpinned video sticks at minus that, so it scrolls away
+  // with the page and only the bar (subtitles/想法 tabs, 记一下) stays on screen
+  useEffect(() => {
+    const el = stage.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const set = () => {
+      const bar = el.querySelector<HTMLElement>(':scope > .note-bar')
+      el.style.setProperty('--bar-top', bar ? `${Math.min(0, Math.round(el.getBoundingClientRect().top - bar.getBoundingClientRect().top))}px` : '0px')
+    }
+    set()
+    const watch = new ResizeObserver(set)
+    watch.observe(el)
+    return () => watch.disconnect()
+  }, [!!d, !!composer]) // eslint-disable-line react-hooks/exhaustive-deps
+  const togglePin = () => { const next = !pinned; setPinned(next); try { localStorage.setItem(PIN_KEY, next ? 'yes' : 'no') } catch { /* private mode: this visit only */ } }
   useEffect(() => { try { localStorage.setItem('auto-next', autoNext ? 'yes' : 'no') } catch { /* private mode */ } }, [autoNext])
   // not while a thought is being written: moving on would close the box
   const onEnded = () => { if (up?.next && autoNext && !composer) nav(playlistLink(up.list.id, up.next, true)) }
@@ -294,9 +316,14 @@ export default function Episode({ type }: { type: SourceType }) {
   const jump = (t: number) => {
     player.current?.seek(t, true)
     setFollow(f => f + 1)
-    // wide screens: back up to the player; phones keep the sticky player in view and scroll to the line instead
-    if (window.matchMedia('(min-width: 761px)').matches) window.scrollTo({ top: 0, behavior: 'smooth' })
+    // a video that scrolled away above the 记一下 bar comes back into view (a pinned or audio player is already there)
+    const el = stage.current
+    if (el && (el.getBoundingClientRect().top < -1 || el.getBoundingClientRect().top > window.innerHeight * 0.6)) {
+      const before = el.previousElementSibling?.getBoundingClientRect().bottom ?? 0
+      window.scrollTo({ top: Math.max(0, before + window.scrollY - 8), behavior: 'smooth' })
+    }
   }
+  const isVideo = !!ep.embed || (type === 'video' && !!ep.media_url)
   const traditional = d.cues.some(c => c[2] !== c[3])
   const tab: Tab = tabPick ?? (d.cues.length ? 'script' : 'notes')
   const goTab = (t: Tab) => {
@@ -329,7 +356,7 @@ export default function Episode({ type }: { type: SourceType }) {
         <PlaylistMenu bookId={ep.id} inLists={ep.playlists} onChanged={reload} />
       </div>
       {ep.media_note && <p className="faint warn-note">{ep.media_note}</p>}
-      <div className="player-sticky">
+      <div ref={stage} className={`player-sticky${isVideo ? ' video' : ''}${isVideo && pinned ? ' pinned' : ''}${composer ? ' writing' : ''}`}>
         {ep.embed
           ? <EmbedPlayer key={ep.id} ref={player} episodeId={ep.id} embed={ep.embed} startAt={startAt} onTime={t => setCurrent(cueAt(d.cues, t))} onEnded={onEnded} autoPlay={autoPlay} />
           : ep.media_url
@@ -346,6 +373,8 @@ export default function Episode({ type }: { type: SourceType }) {
               </div>
               {d.notes.length > 0 && <button className="link-btn note-count" onClick={showNotes}>已记 {d.notes.length} 条</button>}
               <span className="spacer" />
+              {isVideo && <button className={`btn note-pin${pinned ? ' on' : ''}`} onClick={togglePin} aria-pressed={pinned} aria-label="固定视频"
+                title={pinned ? '视频固定在上方，往下翻也能看到；再点一下取消' : '往下翻时让视频（缩小）留在上方'}>📌<span className="note-pin-label">固定视频</span></button>}
               {voiceMode && voiceMode !== 'none' && <button className="btn note-mic" onClick={() => openNote(true)} aria-label="说一段想法">🎙</button>}
               <button className="btn primary note-btn" onClick={() => openNote()} aria-keyshortcuts="N" aria-label="记一下">✎ 记<span className="note-btn-more">一下</span><kbd className="kbd-hint">N</kbd></button>
             </div>

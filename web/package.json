@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "typecheck": "tsc -b"
+    "typecheck": "tsc -b",
+    "layout:audit": "node scripts/layout-audit.mjs",
+    "layout:interactions": "node scripts/layout-interactions.mjs"
   },
   "dependencies": {
     "@fontsource-variable/manrope": "^5.3.0",
