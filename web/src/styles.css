@@ -568,6 +568,8 @@ a.ep-row:hover .ep-row-title { color: var(--accent); }
 .player-sticky:has(.note-composer) .player-video { max-height: 30vh; }
 .player-sticky:has(.note-composer) .embed-box { max-height: 30vh; width: min(100%, calc(30vh * 16 / 9)); margin-inline: auto; }
 .ghost-chip { border-style: dashed; background: none; }
+.nc-quote-clamp { cursor: pointer; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.nc-quote-clamp.open { display: block; -webkit-line-clamp: unset; line-clamp: none; }
 @media (min-width: 761px) {
   /* a sticky video taller than about half the screen leaves no room to read the subtitles under it */
   .player-sticky .player-video { max-height: 46vh; }

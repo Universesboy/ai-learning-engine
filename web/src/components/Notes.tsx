@@ -21,6 +21,7 @@ export const NoteComposer = forwardRef<ComposerHandle, { ctx: NoteContext; onSav
   const [stance, setStance] = useState<Stance | null>(null)
   const [tags, setTags] = useState('')
   const [showTags, setShowTags] = useState(false)
+  const [quoteOpen, setQuoteOpen] = useState(false)
   const [time, setTime] = useState(ctx.t != null ? fmtTime(ctx.t) : '')
   const [origin, setOrigin] = useState<Note['origin']>('typed')
   const [voiceKey, setVoiceKey] = useState<string | null>(null)
@@ -82,7 +83,10 @@ export const NoteComposer = forwardRef<ComposerHandle, { ctx: NoteContext; onSav
         <span className="grow" />
         <button className="btn small ghost" onClick={onClose}>收起</button>
       </div>
-      {ctx.quote && <blockquote className="nc-quote">{ctx.quote}</blockquote>}
+      {ctx.quote && (
+        // a long subtitle line would push the text box under the keyboard: two lines, tap to see all
+        <blockquote className={`nc-quote nc-quote-clamp${quoteOpen ? ' open' : ''}`} onClick={() => setQuoteOpen(o => !o)} title={quoteOpen ? undefined : '点一下看全文'}>{ctx.quote}</blockquote>
+      )}
       <textarea ref={box} className="input nc-body" rows={4} value={body} onChange={e => { setBody(e.target.value); if (origin === 'typed' && e.nativeEvent instanceof InputEvent && (e.nativeEvent as InputEvent).inputType === 'insertFromDictation') setOrigin('dictation') }}
         placeholder="我的想法：同意什么、不同意什么、想到了什么……" aria-label="想法"
         onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) { e.preventDefault(); save() } }} />
