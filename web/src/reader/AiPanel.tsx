@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, ApiError } from '../api'
 
@@ -43,14 +43,16 @@ export function AiPanel({ bookId, docPath, selection, inline, onClearSelection, 
   const tz = new Date().getTimezoneOffset()
   const where = bookId != null ? `book_id=${bookId}` : `doc_path=${encodeURIComponent(docPath ?? '')}`
 
-  // another book or document: start from its own list
+  // another book or document: start from its own list; answers to requests made for the old one are dropped
+  const here = useRef(where)
+  here.current = where
   const same = useCallback((i: AiOutput) => bookId != null ? i.book_id === bookId : i.doc_path === docPath, [bookId, docPath])
   useEffect(() => { setItems(null); setOver(null); setError(null) }, [where])
   const load = useCallback(() => {
     api<AiOutput[]>(`/ai?${where}`)
       // a run started before this answer came back is kept (the list may have been read before it was saved)
-      .then(r => setItems(cur => [...(cur ?? []).filter(i => same(i) && !r.some(x => x.id === i.id)), ...r].sort((a, b) => b.id - a.id)))
-      .catch(e => setError(e.message))
+      .then(r => { if (here.current === where) setItems(cur => [...(cur ?? []).filter(i => same(i) && !r.some(x => x.id === i.id)), ...r].sort((a, b) => b.id - a.id)) })
+      .catch(e => { if (here.current === where) setError(e.message) })
     api<{ cap: number; spent: number }>(`/ai/budget?tz_offset=${tz}`).then(setBudget).catch(() => {})
   }, [where, tz, same])
   useEffect(load, [load])
@@ -70,11 +72,14 @@ export function AiPanel({ bookId, docPath, selection, inline, onClearSelection, 
 
   const run = async (body: Record<string, any>) => {
     setBusy(true); setError(null); setOver(null)
+    const w = where
     try {
       const out = await api<AiOutput>('/ai/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, tz_offset: tz }) })
+      if (here.current !== w) return
       setItems(cur => [out, ...(cur ?? []).filter(i => i.id !== out.id)])
       if (body.task === 'ask') setQuestion('')
     } catch (e: any) {
+      if (here.current !== w) return
       if (e instanceof ApiError && e.status === 402) setOver({ body, message: e.message })
       else setError(e.message)
     } finally { setBusy(false) }
@@ -143,7 +148,10 @@ function AiCard({ o, onOpenSource, onAct, onRetry }: {
 }) {
   const sources = new Map((o.citations.sources ?? []).map(s => [s.id, s]))
   const [open, setOpen] = useState<string | null>(null)
-  const shown = open ? sources.get(open) : null
+  // open = "<point index>:<source id>", so the source is shown around that point's checked quote
+  const [openPoint, openId] = open ? [Number(open.split(':')[0]), open.split(':')[1]] : [-1, '']
+  const shown = open ? sources.get(openId) : null
+  const shownQuote = open ? o.result?.points[openPoint]?.quote ?? '' : ''
   return (
     <article className={`rd-ai-card s-${o.status}`}>
       <header>
@@ -163,7 +171,8 @@ function AiCard({ o, onOpenSource, onAct, onRetry }: {
               <span>{p.text}</span>
               {p.cites.map(c => {
                 const s = sources.get(c)
-                return <button key={c} className="rd-ai-cite" aria-pressed={open === c} onClick={() => setOpen(o2 => o2 === c ? null : c)}
+                const k = `${i}:${c}`
+                return <button key={c} className="rd-ai-cite" aria-pressed={open === k} onClick={() => setOpen(o2 => o2 === k ? null : k)}
                   title={s ? `${SOURCE_KIND[c[0]]}：${s.title ?? ''}${s.page ? ` 第 ${s.page} 页` : ''}` : c}>{c}{s?.page ? ` · p.${s.page}` : ''}</button>
               })}
             </li>
@@ -172,7 +181,7 @@ function AiCard({ o, onOpenSource, onAct, onRetry }: {
         {shown && (
           <div className="rd-ai-src">
             <p className="faint">{SOURCE_KIND[shown.id[0]]} · {shown.title}{shown.chapter ? ` · ${shown.chapter}` : ''}{shown.page ? ` · 第 ${shown.page} 页` : ''}</p>
-            <p>{shown.text.length > 300 ? shown.text.slice(0, 300) + '…' : shown.text}</p>
+            <SourceText text={shown.text} quote={shownQuote} />
             {(shown.book_id || shown.doc_path) ? <SourceLink s={shown} onOpen={s => onOpenSource?.(s, o.quote) ?? false} /> : null}
           </div>
         )}
@@ -193,4 +202,12 @@ function AiCard({ o, onOpenSource, onAct, onRetry }: {
 function SourceLink({ s, onOpen }: { s: AiSource; onOpen: (s: AiSource) => boolean }) {
   return <Link className="rd-btn small" to={sourceHref(s)} state={{ back: true }} onClick={e => { if (onOpen(s)) e.preventDefault() }}>
     {s.doc_path ? '打开文档' : '去原文这一页'}</Link>
+}
+
+// about 300 characters of a source, around the point's checked quote (marked) when it has one
+function SourceText({ text, quote }: { text: string; quote: string }) {
+  const at = quote ? text.indexOf(quote) : -1
+  if (at < 0) return <p>{text.length > 300 ? text.slice(0, 300) + '…' : text}</p>
+  const from = Math.max(0, at - 120), to = Math.min(text.length, at + quote.length + 120)
+  return <p>{from > 0 && '…'}{text.slice(from, at)}<mark>{quote}</mark>{text.slice(at + quote.length, to)}{to < text.length && '…'}</p>
 }

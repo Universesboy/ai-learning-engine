@@ -44,7 +44,8 @@ CAP_USD = float(os.environ.get("AI_DAILY_CAP_USD", "1"))
 OUT_TOKENS = 1800             # what a run's answer is budgeted at, for the estimate
 CONTEXT_CHARS = 1400          # the selection with its surroundings
 PASSAGE_CHARS = 900
-STALE_MIN = 5                 # a run still 'running' after this long was cut off (a restart)
+STALE_MIN = 5                 # a run still 'running' after this long, that this process isn't running, was cut off (a restart)
+HARD_MIN = 15                 # no run takes this long, even one this process holds (a stalled connection)
 
 TASKS = {
     "explain": ("深度解读", """Explain the selected passage in depth: what it says, the key terms, the author's
@@ -260,13 +261,30 @@ def spent_today(con, tz_offset_min: int | None = None) -> float:
                          (PURPOSE, _day_start_utc(tz_offset_min))):
         total += _cost(r["model"], r["prompt_tokens"] or 0, r["completion_tokens"] or 0)
     # runs not finished yet count at their estimate, so quick clicks can't pass the cap together
-    for r in con.execute("SELECT citations FROM ai_outputs WHERE status='running' AND deleted_at IS NULL AND created_at >= ?",
-                         (_day_start_utc(tz_offset_min),)):
+    for r in con.execute("SELECT id, citations, created_at FROM ai_outputs WHERE status='running' AND deleted_at IS NULL "
+                         "AND created_at >= ?", (_day_start_utc(tz_offset_min),)):
+        if _stale(r["id"], r["created_at"]):
+            continue
         try:
-            total += float(json.loads(r["citations"] or "{}").get("est") or 0)
+            est = float(json.loads(r["citations"] or "{}").get("est") or 0)
         except (ValueError, AttributeError):
-            pass
+            continue
+        if _current.get("id") == r["id"]:   # its usage may be logged already: count what is left of the estimate
+            used = sum(_cost(u["model"], u["prompt_tokens"] or 0, u["completion_tokens"] or 0) for u in con.execute(
+                "SELECT model, prompt_tokens, completion_tokens FROM llm_usage WHERE id > ? AND purpose=?",
+                (_current["before"], PURPOSE)))
+            est = max(0.0, est - used)
+        total += est
     return round(total, 4)
+
+
+def _ago(minutes: int) -> str:
+    return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _stale(out_id: int, created_at: str) -> bool:
+    """A 'running' row nobody is working on any more: cut off by a restart, or stalled past HARD_MIN."""
+    return created_at < _ago(HARD_MIN) or (out_id not in _live and created_at < _ago(STALE_MIN))
 
 
 def budget(con, tz_offset_min: int | None = None) -> dict:
@@ -300,7 +318,7 @@ def get(con, out_id: int) -> dict:
     if not r:
         raise KeyError(out_id)
     d = dict(r)
-    if d["status"] == "running" and out_id not in _live and d["created_at"] < (datetime.now(timezone.utc) - timedelta(minutes=STALE_MIN)).strftime("%Y-%m-%d %H:%M:%S"):
+    if d["status"] == "running" and _stale(out_id, d["created_at"]):
         # the server restarted mid-run (a deploy): say so instead of spinning forever
         con.execute("UPDATE ai_outputs SET status='failed', body=? WHERE id=? AND status='running'",
                     ("生成中断了（服务器重启），请重试", out_id))
@@ -347,17 +365,17 @@ def start(con, llm: LLM, *, task: str, book_id: int | None = None, doc_path: str
     connection still finds the result when it asks again). The same request twice today returns the first."""
     g = gather(con, task=task, book_id=book_id, doc_path=doc_path, quote=quote, question=question, page=page)
     key = _key(g)
-    same = con.execute("SELECT id FROM ai_outputs WHERE deleted_at IS NULL AND status IN ('running','draft','saved') "
-                       "AND citations LIKE ? AND created_at >= ? ORDER BY id DESC LIMIT 1",
-                       (f'%"key": "{key}"%', _day_start_utc(tz_offset_min))).fetchone()
-    if same:
-        prev = get(con, same["id"])   # a run cut off by a restart turns 'failed' here and is run again
-        if prev["status"] != "failed":
-            return {**prev, "reused": True}
     model, est = estimate(llm, g)
     # the sources are kept whole (they are capped already): a checked quote must be findable where it is shown
     meta = {"key": key, "est": est, "sources": g["sources"]}
-    with _start_lock:
+    with _start_lock:   # the same-request check, the budget check and the 'running' row go in together
+        same = con.execute("SELECT id FROM ai_outputs WHERE deleted_at IS NULL AND status IN ('running','draft','saved') "
+                       "AND citations LIKE ? AND created_at >= ? ORDER BY id DESC LIMIT 1",
+                           (f'%"key": "{key}"%', _day_start_utc(tz_offset_min))).fetchone()
+        if same:
+            prev = get(con, same["id"])   # a run cut off by a restart turns 'failed' here and is run again
+            if prev["status"] != "failed":
+                return {**prev, "reused": True}
         spent = spent_today(con, tz_offset_min)
         if spent + est > CAP_USD and not confirm:
             raise BudgetExceeded(spent, est, CAP_USD)
@@ -369,7 +387,8 @@ def start(con, llm: LLM, *, task: str, book_id: int | None = None, doc_path: str
     return get(con, out_id)
 
 
-_start_lock = threading.Lock()   # the budget check and the 'running' row go in together
+_start_lock = threading.Lock()
+_current: dict = {}              # the run holding _run_lock: {"id", "before": last llm_usage id when it began}
 _live: set[int] = set()          # runs this process is working on (queued or in progress)
 
 
@@ -390,6 +409,8 @@ _run_lock = threading.Lock()   # one run at a time, so that a run's cost is exac
 def _run(con, llm: LLM, out_id: int, g: dict) -> None:
     try:
         with _run_lock:
+            if get(con, out_id)["status"] != "running":   # given up on while it waited (HARD_MIN): don't pay for it
+                return
             _run_locked(con, llm, out_id, g)
     finally:
         _live.discard(out_id)
@@ -397,6 +418,7 @@ def _run(con, llm: LLM, out_id: int, g: dict) -> None:
 
 def _run_locked(con, llm: LLM, out_id: int, g: dict) -> None:
     before = con.execute("SELECT coalesce(max(id), 0) FROM llm_usage").fetchone()[0]
+    _current.update(id=out_id, before=before)
     try:
         system, user = prompt(g)
         data = complete_json(llm, system, user, PURPOSE, book_id=g["book_id"])
@@ -409,12 +431,15 @@ def _run_locked(con, llm: LLM, out_id: int, g: dict) -> None:
     except Exception as e:
         log.warning("assistant run %s failed", out_id, exc_info=True)
         status, body = "failed", f"生成失败：{str(e)[:200]}"
-    cost = 0.0
+    _current.clear()
+    cost, priced = 0.0, True
     for r in con.execute("SELECT model, prompt_tokens, completion_tokens FROM llm_usage WHERE id > ? AND purpose=?",
                          (before, PURPOSE)):
         cost += _cost(r["model"], r["prompt_tokens"] or 0, r["completion_tokens"] or 0)
+        priced = priced and cost_usd(r["model"], 0, 0) is not None
+    # an unpriced model is capped at the fallback rate, but its card shows no made-up cost
     con.execute("UPDATE ai_outputs SET status=?, body=?, cost_usd=? WHERE id=? AND status='running'",
-                (status, body, round(cost, 5), out_id))
+                (status, body, round(cost, 5) if priced else None, out_id))
     con.commit()
 
 

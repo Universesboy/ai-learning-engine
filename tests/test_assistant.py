@@ -117,3 +117,8 @@ def test_running_runs_count_against_the_cap_and_unpriced_models_still_cost(tmp_p
     assert c.post("/api/ai/run", json={"task": "critique", "book_id": bid, "quote": "能力圈的边界", "page": 1}).status_code == 402
     # a model with no price is counted at the fallback rate, not as free
     assert assistant._cost("some-other-model", 1_000_000, 0) == 1.0
+    # a run cut off by a restart (old, and not running here) stops counting and shows as failed
+    api.con.execute("UPDATE ai_outputs SET created_at=datetime('now','-6 minutes') WHERE status='running'")
+    api.con.commit()
+    assert c.get("/api/ai/budget").json()["spent"] == 0.0
+    assert c.get("/api/ai", params={"book_id": bid}).json()[0]["status"] == "failed"
