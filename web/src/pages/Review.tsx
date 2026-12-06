@@ -114,7 +114,12 @@ export default function Review() {
               </div>
             </section>
           ) : (
-            <div className="empty">现在没有要复习的知识点。做过练习的知识点会按遗忘曲线自动回到这里，分数掉到 60 分以下也会回来。</div>
+            <div className="empty">现在没有要复习的知识点。做过练习的知识点会按遗忘曲线自动回到这里，分数掉到 60 分以下也会回来。
+              <div className="row wrap mt-3" style={{ justifyContent: 'center' }}>
+                <Link className="btn" to="/library">去知识库学新的</Link>
+                <Link className="btn" to="/media">去听看</Link>
+              </div>
+            </div>
           )}
         </div>
       )}

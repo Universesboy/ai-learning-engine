@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { patch, post } from '../api'
 import { useApi } from '../hooks'
@@ -9,6 +10,7 @@ import { EmbedPlayer } from '../components/EmbedPlayer'
 import { CategoryPicker, NextUp, PlaylistMenu, playlistLink, useNextUp } from '../components/Organize'
 import { NoteComposer, NoteContext, NoteItem } from '../components/Notes'
 import { EpisodeDetail, SourceType, SOURCE_LABEL, fmtDuration, fmtTime } from '../media'
+import { useVoiceMode } from '../voice'
 
 /** index of the cue playing at t (cues are sorted by start) */
 function cueAt(cues: EpisodeDetail['cues'], t: number) {
@@ -20,7 +22,7 @@ function cueAt(cues: EpisodeDetail['cues'], t: number) {
   return ans
 }
 
-/** Height covered by the sticky player at the top of the page (0 when it scrolls away, as for video on phones). */
+/** Height covered by the sticky player block (player + 记一下 bar) at the top of the page. */
 function stickyOffset() {
   const el = document.querySelector<HTMLElement>('.player-sticky')
   return el && getComputedStyle(el).position === 'sticky' ? el.getBoundingClientRect().height : 0
@@ -38,7 +40,8 @@ function Transcript({ cues, current, simplified, onPick, force, marks }: { cues:
     // a jump, or the first line once the page opens mid-episode (resume, a citation link)
     const isForced = forced.current !== force || (prev < 0 && current > 0)
     forced.current = force
-    if (!b || current < 0 || (!isForced && Date.now() - userScroll.current < 6000)) return
+    // offsetParent is null while the transcript is hidden (another tab on phones)
+    if (!b || b.offsetParent === null || current < 0 || (!isForced && Date.now() - userScroll.current < 6000)) return
     const node = b.querySelector<HTMLElement>(`[data-i="${current}"]`)
     if (!node) return
     if (b.scrollHeight > b.clientHeight + 1) {   // wide screens: the transcript scrolls in its own box
@@ -187,6 +190,7 @@ function EditTitle({ id, title, onDone }: { id: number; title: string; onDone: (
 }
 
 const PAUSE_KEY = 'note-pause'
+type Tab = 'script' | 'notes' | 'learn'
 
 export default function Episode({ type }: { type: SourceType }) {
   const { id } = useParams()
@@ -197,6 +201,9 @@ export default function Episode({ type }: { type: SourceType }) {
   const [follow, setFollow] = useState(0)   // bumped by a jump: the transcript scrolls to the new line once
   const [simplified, setSimplified] = useState(() => { try { return localStorage.getItem('cue-script') !== 'orig' } catch { return true } })
   const [composer, setComposer] = useState<NoteContext | null>(null)
+  const [composerVoice, setComposerVoice] = useState(false)
+  const [tabPick, setTab] = useState<Tab | null>(null)   // phones show one of 字幕 / 想法 / 学习 at a time
+  const voiceMode = useVoiceMode()
   const [editing, setEditing] = useState(false)
   const [pauseOnNote, setPauseOnNote] = useState(() => { try { return localStorage.getItem(PAUSE_KEY) !== 'no' } catch { return true } })
   const resumeAfter = useRef(false)
@@ -226,7 +233,7 @@ export default function Episode({ type }: { type: SourceType }) {
   // a citation link while already on this page (?t= changes) seeks without reloading
   useEffect(() => { if (d && tParam != null) player.current?.seek(Number(tParam), false) }, [tParam]) // eslint-disable-line
 
-  const openNote = useCallback(() => {
+  const openNote = useCallback((speak = false) => {
     if (!d) return
     const p = player.current
     const known = p?.timeKnown ?? false
@@ -234,7 +241,9 @@ export default function Episode({ type }: { type: SourceType }) {
     const i = t != null && d.cues.length ? cueAt(d.cues, t) : -1
     resumeAfter.current = false
     if (p?.playing() && pauseOnNote) { p.pause(); resumeAfter.current = true }
-    setComposer({ bookId: d.episode.id, t, timeKnown: known, quote: i >= 0 ? d.cues[i][3] : null })
+    // rendered now and focused inside this tap: iPhone shows the keyboard only for a focus made during the tap
+    flushSync(() => { setComposer({ bookId: d.episode.id, t, timeKnown: known, quote: i >= 0 ? d.cues[i][3] : null }); setComposerVoice(speak) })
+    if (!speak) document.querySelector<HTMLTextAreaElement>('.note-composer .nc-body')?.focus({ preventScroll: true })
   }, [d, pauseOnNote])
   const closeNote = (saved: boolean) => {
     setComposer(null)
@@ -263,6 +272,20 @@ export default function Episode({ type }: { type: SourceType }) {
     if (window.matchMedia('(min-width: 761px)').matches) window.scrollTo({ top: 0, behavior: 'smooth' })
   }
   const traditional = d.cues.some(c => c[2] !== c[3])
+  const tab: Tab = tabPick ?? (d.cues.length ? 'script' : 'notes')
+  const goTab = (t: Tab) => {
+    setTab(t)
+    // the new tab starts right under the sticky player, not wherever the old one was scrolled to
+    const g = document.querySelector<HTMLElement>('.ep-grid')
+    const top = g ? g.getBoundingClientRect().top - stickyOffset() - 8 : 0
+    if (top < 0) window.scrollBy({ top })
+  }
+  const showNotes = () => {
+    if (window.matchMedia('(max-width: 760px)').matches) { goTab('notes'); return }
+    const el = document.querySelector<HTMLElement>('.ep-notes')
+    if (el) window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY - stickyOffset() - 8, behavior: 'smooth' })
+  }
+  const tabs: [Tab, string][] = [['script', '字幕'], ['notes', d.notes.length ? `想法 ${d.notes.length}` : '想法'], ['learn', '学习']]
   return (
     <div className="fade-in episode">
       <p className="faint crumbs"><Link to={`/media?type=${type}`}>{SOURCE_LABEL[type]}</Link>{ep.series && <>，{ep.series}</>}</p>
@@ -271,7 +294,7 @@ export default function Episode({ type }: { type: SourceType }) {
       <p className="faint ep-meta">
         {ep.published_at && <span className="num">{ep.published_at}</span>}
         {ep.tier && <span className="tier">{ep.tier}</span>}
-        <span>{fmtDuration(ep.duration_sec)}</span>
+        {ep.duration_sec ? <span>{fmtDuration(ep.duration_sec)}</span> : null}
         {ep.external_url && <a href={ep.external_url} target="_blank" rel="noreferrer">{ep.embed ? (ep.embed.kind === 'youtube' ? '在 YouTube 打开' : '在 B 站打开') : '原帖'}</a>}
       </p>
       <div className="row ep-organize">
@@ -287,10 +310,22 @@ export default function Episode({ type }: { type: SourceType }) {
               artist={ep.series || SOURCE_LABEL[type]} startAt={startAt} durationHint={ep.duration_sec} onTime={t => setCurrent(cueAt(d.cues, t))}
               onEnded={onEnded} autoPlay={autoPlay} />
           : <div className="empty">这一集没有登记媒体文件。</div>}
+        {composer
+          ? <NoteComposer ctx={composer} autoVoice={composerVoice} onSaved={() => closeNote(true)} onClose={() => closeNote(false)} />
+          : (
+            <div className="note-bar">
+              <div className="theme-switch ep-tabs" role="group" aria-label="下面显示">
+                {tabs.map(([k, l]) => <button key={k} aria-pressed={tab === k} onClick={() => goTab(k)}>{l}</button>)}
+              </div>
+              {d.notes.length > 0 && <button className="link-btn note-count" onClick={showNotes}>已记 {d.notes.length} 条</button>}
+              <span className="spacer" />
+              {voiceMode && voiceMode !== 'none' && <button className="btn note-mic" onClick={() => openNote(true)} aria-label="说一段想法">🎙</button>}
+              <button className="btn primary note-btn" onClick={() => openNote()} aria-keyshortcuts="N">✎ 记一下<kbd className="kbd-hint">N</kbd></button>
+            </div>
+          )}
       </div>
       {up && <NextUp up={up} autoNext={autoNext} setAutoNext={setAutoNext} />}
-      {composer && <NoteComposer ctx={composer} onSaved={() => closeNote(true)} onClose={() => closeNote(false)} />}
-      <div className="ep-grid">
+      <div className="ep-grid" data-tab={tab}>
         <section className="panel ep-script">
           <div className="row">
             <h2 className="grow">字幕</h2>
@@ -313,12 +348,11 @@ export default function Episode({ type }: { type: SourceType }) {
             </div>
             {d.notes.length
               ? <div className="note-list">{d.notes.map(n => <NoteItem key={n.id} n={n} onJump={jump} onChange={reload} />)}</div>
-              : <p className="muted mt-2">边听边点右下角「记一下」（电脑上按 N），会自动记下当时的时间和那句原话，打字或直接说都行。</p>}
+              : <p className="muted mt-2">边听边点播放器下面的「记一下」（电脑上按 N），会自动记下当时的时间和那句原话，打字或点 🎙 直接说都行。</p>}
           </section>
-          <Learn d={d} reload={reload} jump={jump} />
+          <div className="ep-learn"><Learn d={d} reload={reload} jump={jump} /></div>
         </div>
       </div>
-      {!composer && <button className="note-fab" onClick={openNote} aria-label="记一下（快捷键 N）">✎ 记一下</button>}
     </div>
   )
 }

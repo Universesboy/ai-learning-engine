@@ -50,6 +50,19 @@ async function toWav16k(blob: Blob): Promise<Blob> {
 }
 
 export type VoiceMode = 'server' | 'browser' | 'none'
+
+/** How a note can be spoken here: the app's own speech-to-text, the browser's, or not at all. */
+export const detectMode = (): Promise<VoiceMode> => getConfig().then(c => {
+  const canRecord = !!navigator.mediaDevices?.getUserMedia && pickMime() !== null
+  return c.voice && canRecord ? 'server' : SpeechCtor() ? 'browser' : 'none'
+})
+
+/** The voice mode, for a button outside the note box (null until known). */
+export function useVoiceMode() {
+  const [mode, setMode] = useState<VoiceMode | null>(null)
+  useEffect(() => { let live = true; detectMode().then(m => { if (live) setMode(m) }); return () => { live = false } }, [])
+  return mode
+}
 export interface VoiceResult { text: string; key?: string }
 
 export function useVoice(onText: (r: VoiceResult) => void) {
@@ -63,11 +76,7 @@ export function useVoice(onText: (r: VoiceResult) => void) {
 
   useEffect(() => {
     let live = true
-    getConfig().then(c => {
-      if (!live) return
-      const canRecord = !!navigator.mediaDevices?.getUserMedia && pickMime() !== null
-      setMode(c.voice && canRecord ? 'server' : SpeechCtor() ? 'browser' : 'none')
-    })
+    detectMode().then(m => { if (live) setMode(m) })
     return () => { live = false; stopRef.current() }
   }, [])
 

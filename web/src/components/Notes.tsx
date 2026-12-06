@@ -12,11 +12,12 @@ export interface NoteContext { bookId: number | null; t: number | null; timeKnow
  * 记一下: one thought, typed or spoken. The second and the subtitle line playing are filled in when the
  * composer opens (the server fills the line too if it is missing). A draft survives closing the box by accident.
  */
-export function NoteComposer({ ctx, onSaved, onClose }: { ctx: NoteContext; onSaved: (n: Note) => void; onClose: () => void }) {
+export function NoteComposer({ ctx, onSaved, onClose, autoVoice }: { ctx: NoteContext; onSaved: (n: Note) => void; onClose: () => void; autoVoice?: boolean }) {
   const draftKey = `note-draft:${ctx.bookId ?? 'free'}`
   const [body, setBody] = useState(() => { try { return localStorage.getItem(draftKey) ?? '' } catch { return '' } })
   const [stance, setStance] = useState<Stance | null>(null)
   const [tags, setTags] = useState('')
+  const [showTags, setShowTags] = useState(false)
   const [time, setTime] = useState(ctx.t != null ? fmtTime(ctx.t) : '')
   const [origin, setOrigin] = useState<Note['origin']>('typed')
   const [voiceKey, setVoiceKey] = useState<string | null>(null)
@@ -30,16 +31,22 @@ export function NoteComposer({ ctx, onSaved, onClose }: { ctx: NoteContext; onSa
   useEffect(() => { try { body ? localStorage.setItem(draftKey, body) : localStorage.removeItem(draftKey) } catch { /* private mode */ } }, [body, draftKey])
   const panel = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    // bring the box into view just under the sticky player (which stays visible above it), then focus
+    // On an episode the box opens inside the sticky player block, so it is already in view; elsewhere bring it in.
+    // (iPhone shows the keyboard only for a focus made during the tap: the 记一下 button focuses the box itself.)
     const el = panel.current
-    const sticky = document.querySelector<HTMLElement>('.player-sticky')
-    const off = sticky && getComputedStyle(sticky).position === 'sticky' ? sticky.getBoundingClientRect().height : 0
-    if (el) {
+    if (el && !el.closest('.player-sticky')) {
       const top = el.getBoundingClientRect().top
-      if (top < off || top > window.innerHeight * 0.6) window.scrollTo({ top: top + window.scrollY - off - 8, behavior: 'smooth' })
+      if (top < 0 || top > window.innerHeight * 0.6) window.scrollTo({ top: top + window.scrollY - 8, behavior: 'smooth' })
     }
-    box.current?.focus({ preventScroll: true })
-  }, [])
+    if (!autoVoice) box.current?.focus({ preventScroll: true })
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  // 说一段 from the player bar: start recording as soon as the way to record is known
+  const autoStarted = useRef(false)
+  useEffect(() => {
+    if (!autoVoice || autoStarted.current || !voice.mode) return
+    autoStarted.current = true
+    if (voice.mode === 'none') box.current?.focus({ preventScroll: true }); else voice.start()
+  }, [autoVoice, voice.mode]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const save = async () => {
     if (!body.trim() || busy) return
@@ -76,8 +83,11 @@ export function NoteComposer({ ctx, onSaved, onClose }: { ctx: NoteContext; onSa
       {voice.interim && <p className="faint">{voice.interim}</p>}
       <div className="chips nc-stance" role="group" aria-label="标记">
         {STANCES.map(([k, l]) => <button key={k} type="button" className={`chip${stance === k ? ' on' : ''}`} aria-pressed={stance === k} onClick={() => setStance(s => s === k ? null : k)}>{l}</button>)}
+        {!showTags && !tags && <button type="button" className="chip ghost-chip" onClick={() => setShowTags(true)}>＋标签</button>}
       </div>
-      <input className="input nc-tags" value={tags} onChange={e => setTags(e.target.value)} placeholder="标签（空格分开，可不填）" aria-label="标签" />
+      {showTags || tags
+        ? <input className="input nc-tags" value={tags} onChange={e => setTags(e.target.value)} placeholder="标签（空格分开，可不填）" aria-label="标签" autoFocus={showTags && !tags} />
+        : null}
       <div className="row nc-actions">
         {voice.mode && voice.mode !== 'none' && (
           <button type="button" className={`btn mic${rec ? ' rec' : ''}`} disabled={voice.state === 'transcribing'}
