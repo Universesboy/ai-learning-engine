@@ -21,6 +21,8 @@ const sorted = (b: BookSummary) => !!b.category && (CATEGORIES as readonly strin
 
 function BookCard({ b, onAccept }: { b: BookSummary; onAccept: (b: BookSummary, cat: string) => void }) {
   const sug = !sorted(b) ? b.category_suggestion : null
+  const nav = useNavigate()
+  const r = b.reading
   return (
     <Link to={`/library/${b.id}`} className="panel book">
       <div className="book-top">
@@ -48,6 +50,15 @@ function BookCard({ b, onAccept }: { b: BookSummary; onAccept: (b: BookSummary, 
           {b.started ? `已测试 ${b.started} 个知识点，${b.weak} 个薄弱` : '还没有开始测试'}
         </p>
       </div>
+      {b.format && (
+        <div className="book-read">
+          <span className="faint">{r ? (r.finished_at ? '已读完' : `读到 ${Math.round(r.progression * 100)}%`) : '还没有读'}</span>
+          {r && !r.finished_at && <span className="read-bar" aria-hidden="true"><i style={{ width: `${Math.round(r.progression * 100)}%` }} /></span>}
+          <button className="btn small" onClick={e => { e.preventDefault(); e.stopPropagation(); nav(`/read/${b.id}`, { state: { back: true } }) }}>
+            {r && !r.finished_at ? '继续阅读' : '读原文'}
+          </button>
+        </div>
+      )}
     </Link>
   )
 }
@@ -60,12 +71,12 @@ function Upload({ onDone }: { onDone: (id: number, dup: boolean, collection: boo
   const [domain, setDomain] = useState('general')
   const send = async (f?: File) => {
     if (!f) return
-    if (!/\.(pdf|md|markdown|txt)$/i.test(f.name)) { setErr('支持 PDF，以及 Markdown 或纯文本笔记（.md / .txt）'); return }
+    if (!/\.(pdf|epub|md|markdown|txt)$/i.test(f.name)) { setErr('支持 PDF、EPUB，以及 Markdown 或纯文本笔记（.md / .txt）'); return }
     setErr(null); setBusy(`正在上传「${f.name}」……`)
     const fd = new FormData(); fd.append('file', f)
     try {
       const r = await api<{ book_id: number; duplicate: boolean; append_to?: number | null }>(
-        `/books?domain=${domain}&title=${encodeURIComponent(f.name.replace(/\.(pdf|md|markdown|txt)$/i, ''))}`, { method: 'POST', body: fd })
+        `/books?domain=${domain}&title=${encodeURIComponent(f.name.replace(/\.(pdf|epub|md|markdown|txt)$/i, ''))}`, { method: 'POST', body: fd })
       onDone(r.append_to ?? r.book_id, r.duplicate, !!r.append_to)
     } catch (e: any) { setErr(e.message) } finally { setBusy(null) }
   }
@@ -76,12 +87,12 @@ function Upload({ onDone }: { onDone: (id: number, dup: boolean, collection: boo
       onDrop={e => { e.preventDefault(); setOver(false); send(e.dataTransfer.files[0]) }}
     >
       <h3>导入书籍</h3>
-      <p className="faint">把 PDF 或 Markdown 笔记拖到这里，或选择文件。Markdown 按一级标题（# ）分章。上传后在后台识别章节，整理知识点前会先告诉你预计花费。同一个文件不会重复导入。文件名以合集前缀开头的（例如「X文章研读」）会自动追加到那个合集。</p>
+      <p className="faint">把 PDF、EPUB 或 Markdown 笔记拖到这里，或选择文件。Markdown 按一级标题（# ）分章。上传后在后台识别章节，整理知识点前会先告诉你预计花费。同一个文件不会重复导入。文件名以合集前缀开头的（例如「X文章研读」）会自动追加到那个合集。</p>
       <select className="select" value={domain} onChange={e => setDomain(e.target.value)} aria-label="领域">
         {DOMAINS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
       </select>
       <button className="btn" disabled={!!busy} onClick={() => input.current?.click()}>{Icon.upload}<span>选择文件</span></button>
-      <input ref={input} type="file" accept="application/pdf,.md,.markdown,.txt,text/markdown,text/plain" hidden onChange={e => send(e.target.files?.[0])} />
+      <input ref={input} type="file" accept="application/pdf,.epub,application/epub+zip,.md,.markdown,.txt,text/markdown,text/plain" hidden onChange={e => send(e.target.files?.[0])} />
       {busy && <p className="faint">{busy}</p>}
       {err && <p className="error" style={{ fontSize: 13 }}>{err}</p>}
     </div>

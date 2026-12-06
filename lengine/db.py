@@ -322,9 +322,34 @@ def _m9_media_categories_playlists(con) -> None:
                 "WHERE source_type IN ('podcast','video') AND series IS NOT NULL AND trim(series)<>'' GROUP BY series")
 
 
+def _m10_reader(con) -> None:
+    """原文阅读器. books.format says how the original file is shown (pdf / epub / md / txt; NULL for podcasts and
+    videos, which have no reading view). reading_state keeps one reading position per book so it follows to every
+    device: locator is the reader's own position (JSON: page, chapter, CFI, a short quote of the text there),
+    progression the share of the book read (0..1), device a short label of where it was saved; a save carries
+    the client's time and an older save never overwrites a newer one. chapters.locator and pages.locator hold the
+    EPUB document a chapter or page comes from, so search hits and citations open at the right place."""
+    _add_column(con, "books", "format", "TEXT")
+    _add_column(con, "chapters", "locator", "TEXT")
+    _add_column(con, "pages", "locator", "TEXT")
+    con.execute("UPDATE books SET format = CASE "
+                "WHEN lower(source_path) LIKE '%.pdf' THEN 'pdf' WHEN lower(source_path) LIKE '%.epub' THEN 'epub' "
+                "WHEN lower(source_path) LIKE '%.md' OR lower(source_path) LIKE '%.markdown' THEN 'md' "
+                "WHEN lower(source_path) LIKE '%.txt' THEN 'txt' END "
+                "WHERE format IS NULL AND coalesce(source_type, 'book') = 'book'")
+    _script(con, """
+    CREATE TABLE IF NOT EXISTS reading_state (
+      book_id INTEGER PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
+      locator TEXT NOT NULL DEFAULT '{}', progression REAL NOT NULL DEFAULT 0, chapter_id INTEGER,
+      device TEXT, client_time TEXT, started_at TEXT DEFAULT (datetime('now')), finished_at TEXT,
+      updated_at TEXT DEFAULT (datetime('now'))
+    )
+    """)
+
+
 MIGRATIONS = [_m1_book_metadata_and_chapter_scoped_keys, _m2_processing_pipeline, _m3_knowledge_links,
               _m4_mastery_dimensions, _m5_tutor_and_profile, _m6_shelf, _m7_media_sources, _m8_notes_and_uploads,
-              _m9_media_categories_playlists]
+              _m9_media_categories_playlists, _m10_reader]
 SCHEMA_VERSION = len(MIGRATIONS)
 
 

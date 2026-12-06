@@ -16,6 +16,7 @@ const MediaList = lazy(() => import('./pages/MediaList'))
 const Episode = lazy(() => import('./pages/Episode'))
 const NotesPage = lazy(() => import('./pages/Notes'))
 const Playlists = lazy(() => import('./pages/Playlists'))
+const Reader = lazy(() => import('./pages/Reader'))
 
 interface NavItem { to: string; label: string; icon: JSX.Element; end?: boolean; match?: string[] }
 const NAV: { group: string; items: NavItem[] }[] = [
@@ -99,6 +100,12 @@ function OldListRedirect({ type }: { type: 'podcast' | 'video' }) {
 
 export default function App() {
   const { pathname } = useLocation()
+  // the reader takes the whole screen: no sidebar, no tab bar
+  if (pathname.startsWith('/read/')) return (
+    <Suspense fallback={<div className="rd-boot" />}>
+      <Routes><Route path="/read/:id" element={<Reader />} /></Routes>
+    </Suspense>
+  )
   return (
     <div className="shell">
       <nav className="side" aria-label="主导航">
