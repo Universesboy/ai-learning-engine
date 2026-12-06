@@ -1,5 +1,5 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { getDocument, GlobalWorkerOptions, RenderingCancelledException, TextLayer } from 'pdfjs-dist'
+import { getDocument, GlobalWorkerOptions, PDFDataRangeTransport, RenderingCancelledException, TextLayer } from 'pdfjs-dist'
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { findRange, flashRange, pageScroll } from './find'
@@ -19,8 +19,27 @@ const GAP = 14
 const OVERSCAN = 2
 const MAX_CANVAS_PIXELS = 4096 * 4096  // iOS Safari drops canvases above ~16.7 MP
 
+/**
+ * Fetches the file in pieces with HTTP Range. Needed because the cloud app streams responses without a
+ * Content-Length, and pdf.js only uses ranges when the first response has one: it would download the whole book
+ * (40 MB for a 4440-page PDF) before showing page 1. The size comes from the server's book metadata.
+ */
+class RangeTransport extends PDFDataRangeTransport {
+  private stopped = false
+  constructor(private url: string, size: number) { super(size, null) }
+  requestDataRange(begin: number, end: number) {
+    const get = (attempt: number): Promise<void> => fetch(this.url, { headers: { Range: `bytes=${begin}-${end - 1}` }, credentials: 'same-origin' })
+      .then(r => { if (r.status !== 206) throw new Error(`HTTP ${r.status}`); return r.arrayBuffer() })
+      .then(b => { if (!this.stopped) this.onDataRange(begin, new Uint8Array(b)) })
+      .catch(e => { if (!this.stopped && attempt < 3) return new Promise(res => setTimeout(res, 800 * (attempt + 1))).then(() => get(attempt + 1)); throw e })
+    get(0).catch(() => { /* pdf.js shows the page as failed; scrolling back retries */ })
+  }
+  abort() { this.stopped = true }
+}
+
 interface Props {
   url: string
+  size?: number | null           // bytes, from the reader metadata: lets pdf.js fetch only the pages it needs
   prefs: ReaderPrefs
   dark: boolean
   toc: TocItem[]
@@ -51,7 +70,8 @@ export const PdfView = forwardRef<ReaderViewHandle, Props>(function PdfView(p, r
   useEffect(() => {
     let dead = false
     const task = getDocument({
-      url: p.url, rangeChunkSize: 262144, disableAutoFetch: true, disableStream: true,
+      ...(p.size ? { range: new RangeTransport(p.url, p.size), length: p.size } : { url: p.url }),
+      rangeChunkSize: 262144, disableAutoFetch: true, disableStream: true,
       cMapUrl: '/pdfjs/cmaps/', cMapPacked: true, standardFontDataUrl: '/pdfjs/standard_fonts/', wasmUrl: '/pdfjs/wasm/',
       withCredentials: true,
     })

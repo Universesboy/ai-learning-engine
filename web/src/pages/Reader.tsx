@@ -411,7 +411,7 @@ export default function Reader() {
         if (t.scrollHeight > t.clientHeight + 2 && e.nativeEvent.offsetX > t.clientWidth) userMove()
       }}><Suspense fallback={<div className="rd-loading">正在打开……</div>}>
         {view === 'original' && fmt === 'pdf' && meta.file.url && (
-          <PdfView key={viewKey} ref={viewRef} url={meta.file.url} prefs={prefs} dark={theme.dark} toc={meta.toc}
+          <PdfView key={viewKey} ref={viewRef} url={meta.file.url} size={meta.file.size} prefs={prefs} dark={theme.dark} toc={meta.toc}
             initial={initialFor(view)} onRelocate={onRelocate} onReady={i => setPdfPages(i.pages)} onTap={commonTap}
             onError={m => { setViewError(`${m} 已切换到文字版。`); if (meta.views.includes('text')) setView('text') }} />
         )}
