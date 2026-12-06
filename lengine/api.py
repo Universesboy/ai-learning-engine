@@ -11,13 +11,13 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
-from . import (crossbook, daily, dashboard, db, growth, ingest, insights, knowledge, maintenance, mastery, media, notes, organize, pipeline,
+from . import (annotations, crossbook, daily, dashboard, db, growth, ingest, insights, knowledge, maintenance, mastery, media, notes, organize, pipeline,
                practice, profile, reader, relations, shelf, teacher, transcribe, visuals)
 from .llm import cost_usd, make_llm
 
@@ -1290,6 +1290,95 @@ def notes_delete(note_id: int):
 def notes_restore(note_id: int):
     _note_or_404(note_id)
     return notes.set_deleted(con, note_id, False)
+
+
+# ---- reading records (highlights, comments, thoughts, favourites, questions) --------------------------------
+class AnnotationIn(BaseModel):
+    kind: str
+    anchor: dict
+    quote: str = ""
+    book_id: int | None = None
+    doc_path: str | None = None
+    color: str | None = None
+    text: str | None = None
+    tags: list[str] | None = None
+    page: int | None = None
+    chapter_id: int | None = None
+    client_id: str | None = None
+
+
+class AnnotationEdit(BaseModel):
+    color: str | None = None
+    kind: str | None = None
+    tags: list[str] | None = None
+    text: str | None = None
+    resolved: bool | None = None
+    anchor: dict | None = None
+    status: str | None = None
+    base_version: int | None = None
+
+
+def _annotation_or_404(ann_id: int) -> dict:
+    try:
+        return annotations.get(con, ann_id)
+    except KeyError:
+        raise HTTPException(404, "没有这条记录")
+
+
+@app.get("/api/annotations")
+def annotations_list(q: str = "", kind: str | None = None, tag: str | None = None, book_id: int | None = None,
+                     color: str | None = None, open_questions: bool = False, doc_path: str | None = None):
+    if doc_path is not None:
+        return annotations.for_source(con, doc_path=doc_path)
+    return annotations.search(con, q, kind, tag, book_id, color, open_questions)
+
+
+@app.get("/api/books/{book_id}/annotations")
+def annotations_for_book(book_id: int):
+    return annotations.for_source(con, book_id=book_id)
+
+
+@app.get("/api/annotations/export.md", response_class=PlainTextResponse)
+def annotations_export_md(book_id: int | None = None):
+    items = annotations.search(con, book_id=book_id, limit=100000)
+    items.sort(key=lambda a: (a["source_title"] or "", a.get("page") or 0, a["id"]))
+    return PlainTextResponse(annotations.to_markdown(items), media_type="text/markdown; charset=utf-8",
+                             headers={"Content-Disposition": "attachment; filename=reading-records.md"})
+
+
+@app.get("/api/annotations/export.json")
+def annotations_export_json():
+    return JSONResponse(annotations.search(con, limit=1000000),
+                        headers={"Content-Disposition": "attachment; filename=reading-records.json"})
+
+
+@app.post("/api/annotations")
+def annotations_create(body: AnnotationIn):
+    try:
+        return annotations.create(con, **body.model_dump())
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+
+@app.patch("/api/annotations/{ann_id}")
+def annotations_edit(ann_id: int, body: AnnotationEdit):
+    _annotation_or_404(ann_id)
+    try:
+        return annotations.update(con, ann_id, **body.model_dump(exclude_unset=True))
+    except annotations.AnnotationError as e:
+        raise HTTPException(409 if "别的设备" in str(e) else 422, str(e))
+
+
+@app.post("/api/annotations/{ann_id}/delete")
+def annotations_delete(ann_id: int):
+    _annotation_or_404(ann_id)
+    return annotations.set_deleted(con, ann_id, True)
+
+
+@app.post("/api/annotations/{ann_id}/restore")
+def annotations_restore(ann_id: int):
+    _annotation_or_404(ann_id)
+    return annotations.set_deleted(con, ann_id, False)
 
 
 _MEDIA_HEADERS = {"Cache-Control": "private, max-age=86400", "Accept-Ranges": "bytes"}
