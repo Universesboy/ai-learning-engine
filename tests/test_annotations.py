@@ -68,6 +68,8 @@ def test_validation_delete_restore_search_and_export(tmp_path, monkeypatch):
         api.con.execute("DELETE FROM annotations WHERE id=?", (t["id"],))
     api.con.rollback()
     c.post(f"/api/annotations/{t['id']}/restore")
+    one = c.get("/api/annotations/export.md", params={"doc_path": "resources/营销.md"}).text
+    assert "早期客户要亲手拉" in one and "能力圈" not in one
     md = c.get("/api/annotations/export.md").text
     assert "## n" in md and "> 能力圈" in md and "能力圈怎么划定？" in md and "#创业" in md and "早期客户要亲手拉" in md
     js = c.get("/api/annotations/export.json").json()

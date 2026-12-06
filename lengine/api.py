@@ -1339,8 +1339,9 @@ def annotations_for_book(book_id: int):
 
 
 @app.get("/api/annotations/export.md", response_class=PlainTextResponse)
-def annotations_export_md(book_id: int | None = None):
-    items = annotations.search(con, book_id=book_id, limit=100000)
+def annotations_export_md(book_id: int | None = None, doc_path: str | None = None):
+    items = (annotations.for_source(con, doc_path=doc_path) if doc_path
+             else annotations.search(con, book_id=book_id, limit=100000))
     items.sort(key=lambda a: (a["source_title"] or "", a.get("page") or 0, a["id"]))
     return PlainTextResponse(annotations.to_markdown(items), media_type="text/markdown; charset=utf-8",
                              headers={"Content-Disposition": "attachment; filename=reading-records.md"})

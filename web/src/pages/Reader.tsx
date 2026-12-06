@@ -4,8 +4,12 @@ import { api } from '../api'
 import { useReaderPrefs, themeOf, THEMES, FONTS, WIDTHS, ReaderPrefs } from '../reader/prefs'
 import { deviceLabel, pickStart, usePositionSaver } from '../reader/position'
 import { probe } from '../reader/find'
-import { EpubTocItem, Locator, ReaderMeta, ReaderViewHandle, Relocation, SavedPosition, SearchHit, Target, ViewKind } from '../reader/types'
+import { DrawnRecord, EpubTocItem, Locator, ReaderMeta, ReaderViewHandle, Relocation, SavedPosition, SearchHit, Selected, Target, ViewKind } from '../reader/types'
 import { TextView } from '../reader/TextView'
+import { boxOf, describe } from '../reader/anchor'
+import { AnnColor, AnnKind, Annotation, useAnnotations } from '../reader/annotations'
+import { clearPaint, hitTest, locate, paint, Painted } from '../reader/highlights'
+import { Draft, NoteSheet, NotesPanel, SelectionBar } from '../reader/NotesUI'
 
 // pdf.js (~400 KB) and foliate-js load only for the books that need them
 const PdfView = lazy(() => import('../reader/PdfView').then(m => ({ default: m.PdfView })))
@@ -16,10 +20,12 @@ import '../reader.css'
  * 原文阅读器. One shell for every format: top bar (back, title, contents, search, display, focus), the page,
  * and a bottom bar (progress, page or chapter, time left, previous / next). Three renderers sit inside:
  * pdf.js for 原版 PDF, foliate-js for EPUB, and the app's own typesetting for 文字版 and Markdown.
- * Keys: ← → / space turn pages, T contents, / search, A display, F focus, Esc closes or leaves focus.
+ * Keys: ← → / space turn pages, T contents, / search, A display, N records, F focus, Esc closes or leaves focus.
+ * Selecting text offers highlights in five colours, 批注 / 想法 / 疑问 / 收藏; the records are drawn over the text
+ * (never changing it) and listed in 本书记录.
  */
 
-type Panel = 'toc' | 'search' | 'settings' | null
+type Panel = 'toc' | 'search' | 'settings' | 'notes' | null
 
 const I = (d: JSX.Element) => <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{d}</svg>
 const Ic = {
@@ -31,6 +37,7 @@ const Ic = {
   prev: I(<path d="M15 6l-6 6 6 6" />),
   next: I(<path d="M9 6l6 6-6 6" />),
   close: I(<path d="M6 6l12 12M18 6 6 18" />),
+  notes: I(<><path d="M6 3.5h9l3.5 3.5v13.5H6z" /><path d="M9 11h6.5M9 14.5h6.5M9 18h4" /></>),
 }
 
 function useMeta(id: number) {
@@ -68,6 +75,16 @@ export default function Reader() {
   const viewRef = useRef<ReaderViewHandle & { search?: (q: string) => Promise<SearchHit[]> }>(null)
   const { save, lastLocalTime } = usePositionSaver(bookId)
   const theme = themeOf(prefs)
+  const ann = useAnnotations({ bookId })
+  const [sel, setSel] = useState<Selected | null>(null)
+  const [tapped, setTapped] = useState<{ id: Annotation['id']; rect: DOMRect } | null>(null)
+  const [sheet, setSheet] = useState<{ key: number; ref: Annotation['id'] | null; draft: (Draft & { sel: Selected }) | null } | null>(null)
+  const sheetRef = useRef(sheet)
+  sheetRef.current = sheet
+  const stageRef = useRef<HTMLElement>(null)
+  const painted = useRef<Painted[]>([])
+  const [missing, setMissing] = useState<Set<Annotation['id']>>(() => new Set())
+  const findAnn = (ref: Annotation['id'] | null | undefined) => (ref == null ? null : ann.items.find(x => x.id === ref || x.client_id === ref) ?? null)
 
   // which view: ?view=text|original, else the book's default; an original that fails falls back to text
   const [view, setView] = useState<ViewKind | null>(null)
@@ -174,10 +191,11 @@ export default function Reader() {
       case 't': case 'T': setPanel(p => p === 'toc' ? null : 'toc'); break
       case '/': setPanel('search'); e.preventDefault(); break
       case 'a': case 'A': setPanel(p => p === 'settings' ? null : 'settings'); break
+      case 'n': case 'N': setPanel(p => p === 'notes' ? null : 'notes'); break
       case 'f': case 'F': setChrome(c => !c); setPanel(null); break
-      case 'Escape': if (panel) setPanel(null); else if (!chrome) setChrome(true); break
+      case 'Escape': if (sel || tapped) { setSel(null); setTapped(null); window.getSelection()?.removeAllRanges() } else if (panel) setPanel(null); else if (!chrome) setChrome(true); break
     }
-  }, [panel, chrome, userMove])
+  }, [panel, chrome, userMove, sel, tapped])
   useEffect(() => { window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey) }, [onKey])
 
   const onTap = useCallback((zone: 'left' | 'center' | 'right') => {
@@ -196,10 +214,10 @@ export default function Reader() {
   }, [chrome])
 
   // a search hit is a lookup too: the reading position stays until the reader reads on from there
-  const look = (t: Target) => {
+  const look = (t: Target, what = '搜索结果') => {
     const back = reloc
     if (!lookup.current && back && meta) {
-      setToast({ text: '跳到了搜索结果，阅读进度还在原处', action: { label: '回到原处', run: () => {
+      setToast({ text: `跳到了${what}，阅读进度还在原处`, action: { label: '回到原处', run: () => {
         lookup.current = null
         const v = viewNow.current
         if (v) viewRef.current?.goTo(targetIn(v, back.locator, meta, back.progression, back.chapterId))
@@ -211,10 +229,142 @@ export default function Reader() {
   }
   const go = (t: Target) => { lookup.current = null; viewRef.current?.goTo(t); if (window.innerWidth < 1100 || !prefs.showToc) setPanel(null) }
 
+  // ——— records ———
+  const clearSel = () => { window.getSelection()?.removeAllRanges(); setSel(null) }
+  const fields = (s: Selected) => ({ anchor: s.anchor, quote: s.quote, page: s.page ?? (s.anchor.href && meta ? pageOfDoc(meta, s.anchor.href) : null), chapter_id: reloc?.chapterId ?? null })
+  const onColor = (c: AnnColor) => {
+    const cur = findAnn(tapped?.id)
+    if (cur) { ann.update(cur.id, { color: c }); setTapped(null); return }
+    if (sel) { ann.create({ kind: 'highlight', color: c, ...fields(sel) }); clearSel() }
+  }
+  const onKind = (k: AnnKind) => {
+    if (!sel) return
+    if (k === 'favorite') { ann.create({ kind: 'favorite', ...fields(sel) }); setToast({ text: '已收藏这段' }); clearSel(); return }
+    if (k === 'question') {
+      const a = ann.create({ kind: 'question', color: 'purple', ...fields(sel) })
+      setSheet({ key: Date.now(), ref: a.id, draft: null }); clearSel(); return
+    }
+    setSheet({ key: Date.now(), ref: null, draft: { kind: k, quote: sel.quote, sel } }); clearSel()
+  }
+  const copy = (text: string) => {
+    navigator.clipboard?.writeText(text).then(() => setToast({ text: '已复制' }), () => setToast({ text: '复制失败，请长按选择复制' }))
+  }
+  const del = (ref: Annotation['id']) => {
+    const a = findAnn(ref)
+    ann.remove(ref); setTapped(null); setSheet(null)
+    if (a) setToast({ text: '已删除这条记录', action: { label: '撤销', run: () => {
+      if (!ann.restore(a)) ann.create({ kind: a.kind, anchor: a.anchor, quote: a.quote, color: a.color, text: a.note?.body, tags: a.tags, page: a.page, chapter_id: a.chapter_id })
+    } } })
+  }
+  const sheetText = (text: string) => {
+    const s = sheetRef.current
+    if (!s) return
+    if (s.ref != null) { ann.update(s.ref, { text }); return }
+    if (s.draft && text.trim()) {
+      const a = ann.create({ kind: s.draft.kind, text, ...fields(s.draft.sel) })
+      setSheet({ ...s, ref: a.id, draft: null })
+    }
+  }
+  const jump = (a: Annotation) => {
+    if (!meta) return
+    const q = a.quote.replace(/\s+/g, ' ').trim().slice(0, 30)
+    const page = a.anchor?.page ?? a.page ?? undefined
+    if (epubOriginal) {
+      const href = a.anchor?.href ?? (page ? docOf(meta, page) : undefined)
+      if (a.anchor?.cfi && a.anchor.view === 'original') look({ cfi: a.anchor.cfi }, '这条记录')
+      else if (href) look({ href, query: q }, '这条记录')
+    } else if (page) look({ page, query: q }, '这条记录')
+    setSheet(null)
+  }
+  const addThought = () => {
+    const page = reloc?.locator.page ?? null
+    setSheet({ key: Date.now(), ref: null, draft: { kind: 'thought', quote: '', sel: { anchor: { view, page, chapter_id: reloc?.chapterId ?? null }, quote: '', page, rect: new DOMRect() } } })
+  }
+  const docked = window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth < 700
+
+  const epubOriginal = view === 'original' && meta?.book.format === 'epub'
+
+  // a selection in the 文字版 or on a PDF page: anchored to the text of its page
+  useEffect(() => {
+    if (!view || epubOriginal) return
+    let t = 0, down = false
+    const check = () => {
+      const s = window.getSelection()
+      if (!s || s.isCollapsed || !s.rangeCount) { setSel(null); return }
+      const r = s.getRangeAt(0)
+      const stage = stageRef.current
+      if (!stage || !stage.contains(r.commonAncestorContainer)) return
+      const el = r.startContainer.nodeType === Node.ELEMENT_NODE ? r.startContainer as Element : r.startContainer.parentElement
+      const holder = el?.closest<HTMLElement>('[data-page]')
+      const root = holder?.matches('.rd-pdf-page') ? holder.querySelector('.textLayer') : holder
+      if (!holder || !root) return
+      const d = describe(r, root), rect = boxOf(r)
+      if (!d || !rect) return
+      const page = Number(holder.dataset.page)
+      setTapped(null)
+      setSel({ anchor: { view, page, ...d }, quote: d.quote.exact, page, rect })
+    }
+    const later = (ms: number) => { window.clearTimeout(t); t = window.setTimeout(check, ms) }
+    const onSel = () => { if (!down) later(300) }
+    const onDown = () => { down = true }
+    const onUp = () => { down = false; later(30) }
+    const onScroll = () => { setTapped(null); if (window.getSelection()?.isCollapsed === false) later(120) }
+    document.addEventListener('selectionchange', onSel)
+    document.addEventListener('pointerdown', onDown)
+    document.addEventListener('pointerup', onUp)
+    document.addEventListener('pointercancel', onUp)
+    const stage = stageRef.current
+    stage?.addEventListener('scroll', onScroll, true)
+    return () => {
+      window.clearTimeout(t)
+      document.removeEventListener('selectionchange', onSel)
+      document.removeEventListener('pointerdown', onDown)
+      document.removeEventListener('pointerup', onUp)
+      document.removeEventListener('pointercancel', onUp)
+      stage?.removeEventListener('scroll', onScroll, true)
+    }
+  }, [view, epubOriginal, !!meta])  // eslint-disable-line react-hooks/exhaustive-deps
+
+  // drawing the records over the 文字版 / PDF text layer, again whenever pages come and go
+  const activeId = tapped?.id ?? sheet?.ref ?? null
+  const repaint = useCallback(() => {
+    const stage = stageRef.current
+    if (!stage || !view || epubOriginal) { painted.current = []; clearPaint(); return }
+    const roots = new Map<number, Element>()
+    stage.querySelectorAll<HTMLElement>('[data-page]').forEach(h => {
+      const root = h.matches('.rd-pdf-page') ? h.querySelector('.textLayer') : h
+      if (root?.textContent?.trim()) roots.set(Number(h.dataset.page), root)
+    })
+    painted.current = locate(ann.items, roots, view)
+    paint(painted.current, ann.items, activeId)
+    const got = new Set(painted.current.map(p => p.id))
+    const miss = new Set(ann.items.filter(a => a.quote && !got.has(a.id) && a.page != null && roots.has(a.page) && !a.anchor?.href).map(a => a.id))
+    setMissing(old => (old.size === miss.size && Array.from(miss).every(x => old.has(x)) ? old : miss))
+  }, [ann.items, view, epubOriginal, activeId])
+  const repaintRef = useRef(repaint)
+  repaintRef.current = repaint
+  useEffect(() => { repaint() }, [repaint])
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage) return
+    let t = 0
+    const mo = new MutationObserver(() => { window.clearTimeout(t); t = window.setTimeout(() => repaintRef.current(), 120) })
+    mo.observe(stage, { childList: true, subtree: true })
+    return () => { mo.disconnect(); window.clearTimeout(t); clearPaint() }
+  }, [!!meta, view])  // eslint-disable-line react-hooks/exhaustive-deps
+
+  // the EPUB view draws its own: it gets each record with the EPUB document it belongs to
+  const records = useMemo<DrawnRecord[]>(() => (!meta || !epubOriginal ? [] : ann.items.filter(a => a.quote).map(a => ({
+    id: a.id, kind: a.kind, color: a.color, anchor: a.anchor,
+    href: a.anchor?.href ?? ((a.anchor?.page ?? a.page) ? docOf(meta, a.anchor?.page ?? a.page) : undefined),
+  }))), [ann.items, meta, epubOriginal])
+
   if (error) return <div className="rd-root rd-fatal"><p>{error}</p><Link to={`/library/${bookId}`}>回到书的页面</Link></div>
   if (!meta || !view) return <div className="rd-root" style={{ background: theme.bg }}><div className="rd-loading">正在打开……</div></div>
 
-  const pinned = prefs.showToc && panel !== 'search' && panel !== 'settings'
+  const pinned = prefs.showToc && panel !== 'search' && panel !== 'settings' && panel !== 'notes'
+  const tappedAnn = findAnn(tapped?.id)
+  const sheetAnn = findAnn(sheet?.ref)
   const fmt = meta.book.format
   const commonTap = prefs.tapToTurn ? onTap : (z: 'left' | 'center' | 'right') => { if (z === 'center') onTap(z) }
   const viewKey = `${view}-${fmt}`
@@ -237,13 +387,21 @@ export default function Reader() {
         )}
         <button className="rd-icon" aria-pressed={panel === 'toc'} onClick={() => setPanel(p => p === 'toc' ? null : 'toc')} aria-label="目录 (T)" title="目录 (T)">{Ic.toc}</button>
         <button className="rd-icon" aria-pressed={panel === 'search'} onClick={() => setPanel(p => p === 'search' ? null : 'search')} aria-label="搜索 (/)" title="搜索 (/)">{Ic.search}</button>
+        <button className="rd-icon" aria-pressed={panel === 'notes'} onClick={() => setPanel(p => p === 'notes' ? null : 'notes')} aria-label="本书记录 (N)" title="本书记录 (N)">
+          {Ic.notes}{ann.items.length > 0 && <span className="rd-badge">{ann.items.length}</span>}</button>
         <button className="rd-icon" aria-pressed={panel === 'settings'} onClick={() => setPanel(p => p === 'settings' ? null : 'settings')} aria-label="显示设置 (A)" title="显示设置 (A)">{Ic.type}</button>
         <button className="rd-icon rd-hide-sm" onClick={() => { setChrome(false); setPanel(null) }} aria-label="专注阅读 (F)" title="专注阅读 (F)">{Ic.focus}</button>
       </header>
 
       {(meta.note || viewError) && chrome && <div className="rd-note" role="status">{viewError ?? meta.note}</div>}
 
-      <main className="rd-stage" onWheel={userMove} onTouchMove={userMove} onPointerDown={e => {
+      <main ref={stageRef} className="rd-stage" onClickCapture={e => {
+        // a click on drawn text opens that record instead of turning the page or showing the bars
+        if (epubOriginal || !window.getSelection()?.isCollapsed) return
+        const h = hitTest(painted.current, e.clientX, e.clientY)
+        if (h) { e.stopPropagation(); setSel(null); setTapped({ id: h.id, rect: boxOf(h.range) ?? new DOMRect(e.clientX, e.clientY, 0, 0) }) }
+        else if (tapped) { e.stopPropagation(); setTapped(null) }
+      }} onWheel={userMove} onTouchMove={userMove} onPointerDown={e => {
         const t = e.target as HTMLElement  // dragging a scroll bar is moving on too
         if (t.scrollHeight > t.clientHeight + 2 && e.nativeEvent.offsetX > t.clientWidth) userMove()
       }}><Suspense fallback={<div className="rd-loading">正在打开……</div>}>
@@ -255,6 +413,7 @@ export default function Reader() {
         {view === 'original' && fmt === 'epub' && meta.file.url && (
           <EpubView key={viewKey} ref={viewRef as any} url={meta.file.url} toc={meta.toc} prefs={prefs} initial={initialFor(view)}
             onRelocate={onRelocate} onReady={i => setEpubToc(i.toc)} onTap={commonTap} onKey={onKey}
+            records={records} onSelect={s => { setSel(s); if (s) setTapped(null) }} onOpenRecord={(id, rect) => { setSel(null); setTapped({ id, rect }) }}
             onError={m => { setViewError(`${m} 已切换到文字版。`); if (meta.views.includes('text')) setView('text') }} />
         )}
         {view === 'text' && (
@@ -283,8 +442,26 @@ export default function Reader() {
       ) : null}
       {panel === 'search' && <SearchPanel bookId={bookId} epub={view === 'original' && fmt === 'epub'} viewRef={viewRef}
         onClose={() => setPanel(null)} go={look} />}
+      {panel === 'notes' && <NotesPanel items={ann.items} showPage={fmt === 'pdf'} state={ann.state} error={ann.error} missing={missing}
+        exportUrl={`/api/annotations/export.md?book_id=${bookId}`} onClearError={ann.clearError}
+        onOpen={a => setSheet({ key: Date.now(), ref: a.id, draft: null })} onJump={jump} onAddThought={addThought} onClose={() => setPanel(null)} />}
       {panel === 'settings' && <SettingsPanel prefs={prefs} set={setPrefs} fmt={fmt} view={view} onClose={() => setPanel(null)} />}
       {panel && !pinned && <div className="rd-scrim" onClick={() => setPanel(null)} />}
+
+      {(sel || tappedAnn) && !sheet && (
+        <SelectionBar rect={(tappedAnn ? tapped!.rect : sel!.rect)} docked={docked} current={tappedAnn}
+          onColor={onColor} onKind={onKind} onCopy={() => { copy(tappedAnn?.quote ?? sel?.quote ?? ''); if (sel) clearSel(); setTapped(null) }}
+          onDelete={tappedAnn ? () => del(tappedAnn.id) : undefined}
+          onOpen={tappedAnn ? () => { setSheet({ key: Date.now(), ref: tappedAnn.id, draft: null }); setTapped(null) } : undefined} />
+      )}
+      {sheet && <>
+        <div className="rd-scrim sheet" onClick={() => setSheet(null)} />
+        <NoteSheet key={sheet.key} ann={sheetAnn} draft={sheet.draft} state={ann.state} onText={sheetText}
+          onKind={k => { if (sheetAnn) ann.update(sheetAnn.id, { kind: k }); else if (sheet.draft) setSheet({ ...sheet, draft: { ...sheet.draft, kind: k } }) }}
+          onColor={c => sheetAnn && ann.update(sheetAnn.id, { color: c })} onTags={t => sheetAnn && ann.update(sheetAnn.id, { tags: t })}
+          onResolve={r => sheetAnn && ann.update(sheetAnn.id, { resolved: r })} onDelete={() => sheetAnn && del(sheetAnn.id)}
+          onJump={sheetAnn?.quote && panel === 'notes' ? () => jump(sheetAnn) : undefined} onClose={() => setSheet(null)} />
+      </>}
 
       {toast && <div className="rd-toast" role="status">{toast.text}{toast.action && <button onClick={() => { toast.action!.run(); setToast(null) }}>{toast.action.label}</button>}</div>}
     </div>
@@ -469,6 +646,12 @@ function targetIn(to: ViewKind, l: Locator, meta: ReaderMeta, progression: numbe
   const doc = l.href?.split('#')[0]
   const ch = (chapterId != null ? meta.toc.find(c => c.id === chapterId) : undefined) ?? (doc ? meta.toc.find(c => c.locator === doc) : undefined)
   return ch ? { page: ch.page_start, chapterId: ch.id, near } : { page: Math.max(1, Math.round(progression * meta.book.pages)) }
+}
+
+/** The first text page of an EPUB document. */
+function pageOfDoc(meta: ReaderMeta, href: string): number | null {
+  const doc = href.split('#')[0]
+  return (meta.page_docs ?? []).find(([, h]) => h === doc)?.[0] ?? null
 }
 
 /** The EPUB document a text page came from. */

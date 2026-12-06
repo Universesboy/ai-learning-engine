@@ -69,3 +69,17 @@ export interface SearchHit {
   page: number; locator: string | null; chapter_id: number | null; chapter: string | null
   match: string; before: string; after: string; cfi?: string
 }
+
+/** A selection in the book, ready to become a record: its anchor (TextAnchor + view, page, EPUB href/cfi), the
+ *  selected words, and where it is on screen (for the toolbar). */
+export interface Selected {
+  anchor: Record<string, any>
+  quote: string
+  page: number | null
+  rect: DOMRect
+}
+
+/** A record as a view needs it to draw it. href: the EPUB document it is in. */
+export interface DrawnRecord {
+  id: number | string; kind: string; color: string | null; anchor: Record<string, any>; href?: string
+}

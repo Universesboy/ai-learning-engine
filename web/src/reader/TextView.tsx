@@ -216,7 +216,8 @@ function place(el: HTMLElement, t: Target, pad: number) {
   if (sec) el.scrollTop = sec.offsetTop + (t.offset ?? 0) * sec.offsetHeight - pad
   const want = t.query ?? t.near
   if (!want) return
-  const r = (sec && findRange(sec, want)) || (t.near ? findRange(el, t.near) : null)
+  // on its page; else anywhere in the chapter (a record made in the EPUB knows only its chapter)
+  const r = (sec && findRange(sec, want)) || findRange(el, want)
   if (!r) return
   const rect = r.getBoundingClientRect(), hb = el.getBoundingClientRect()
   el.scrollTop += rect.top - hb.top - (t.query ? hb.height / 3 : hb.height * 0.12)
