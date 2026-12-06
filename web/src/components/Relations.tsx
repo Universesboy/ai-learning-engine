@@ -25,7 +25,7 @@ export function RelationCard({ r, self }: { r: Relation; self: number }) {
         {outgoing ? '→ ' : '← '}<Link to={`/concept/${other.id}`} style={{ fontWeight: 600 }}>{other.name}</Link>
         {r.cross_book && <span className="faint">　跨书</span>}</p>
       <p className="faint">《{other.book}》{other.author ? ` ${other.author}` : ''}，{other.chapter}</p>
-      <p style={{ marginTop: 6 }}>{r.rationale}</p>
+      <p className="mt-2">{r.rationale}</p>
       <blockquote>“{r.source_quote}”<span className="faint">　{r.source_name}，p.{r.source_page}</span></blockquote>
       <blockquote>“{r.target_quote}”<span className="faint">　{r.target_name}，p.{r.target_page}</span></blockquote>
       <p className="faint">AI 根据两段原文判断，可信度 {Math.round(r.confidence * 100)}%，两处引用都已核对原文。</p>
@@ -43,7 +43,7 @@ function PairCard({ r }: { r: Relation }) {
         <Link to={`/concept/${r.target_id}`} style={{ fontWeight: 600 }}>{r.target_name}</Link></p>
       <p className="faint">{r.cross_book ? `《${r.source_book_title}》${r.source_chapter ?? ''} ↔ 《${r.target_book_title}》${r.target_chapter ?? ''}`
         : `${r.source_chapter ?? ''} ↔ ${r.target_chapter ?? ''}`}</p>
-      <p style={{ marginTop: 6 }}>{r.rationale}</p>
+      <p className="mt-2">{r.rationale}</p>
       <blockquote>“{r.source_quote}”<span className="faint">　p.{r.source_page}</span></blockquote>
       <blockquote>“{r.target_quote}”<span className="faint">　p.{r.target_page}</span></blockquote>
       <p className="faint">可信度 {Math.round(r.confidence * 100)}%</p>

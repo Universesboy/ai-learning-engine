@@ -39,7 +39,7 @@ export function LinkPanel({ onDone }: { onDone: () => void }) {
       <section className="panel job" aria-live="polite">
         <div className="row"><p className="grow"><b>正在建立关联。</b>{st?.label}{st?.total ? `：${st.done} / ${st.total}` : ''}。{st?.note ?? ''} 可以离开这个页面。</p>
           <b className="num job-pct">{pct(job.progress)}</b></div>
-        <div className="meter" style={{ marginTop: 10 }}><i style={{ width: pct(job.progress), background: 'var(--iris)' }} /></div>
+        <div className="meter mt-3"><i style={{ width: pct(job.progress), background: 'var(--accent)' }} /></div>
       </section>
     )
   }
@@ -48,7 +48,7 @@ export function LinkPanel({ onDone }: { onDone: () => void }) {
     return (
       <section className="panel job">
         <p><b>知识点已在本机向量化，等你确认。</b>{note}。章节要点和关系判断用 Claude Haiku，花费记在各本书的用量里。</p>
-        <div className="row" style={{ marginTop: 10 }}>
+        <div className="row mt-3">
           <button className="btn primary" disabled={busy} onClick={() => act(() => post(`/jobs/${job.id}/confirm`))}>开始建立关联，预计 ${(job.estimate_usd ?? 0).toFixed(2)}</button>
         </div>
         {err && <p className="error">{err}</p>}
@@ -58,7 +58,7 @@ export function LinkPanel({ onDone }: { onDone: () => void }) {
   if (job?.status === 'failed') return (
     <section className="panel job job-warn">
       <p><b>建立关联中断：</b>{job.error}</p>
-      <div className="row" style={{ marginTop: 10 }}><button className="btn primary small" disabled={busy} onClick={start}>重新开始（已判断过的不会重复付费）</button></div>
+      <div className="row mt-3"><button className="btn primary small" disabled={busy} onClick={start}>重新开始（已判断过的不会重复付费）</button></div>
       {err && <p className="error">{err}</p>}
     </section>
   )
@@ -67,7 +67,7 @@ export function LinkPanel({ onDone }: { onDone: () => void }) {
     <section className="panel job">
       <p><b>{unlinked.length} 本书还没有建立关联：</b>{unlinked.map(b => `《${b.title}》`).join('')}。
         先在本机计算知识点向量（不花钱），再告诉你章节要点和关系判断的预计花费。</p>
-      <div className="row" style={{ marginTop: 10 }}><button className="btn primary" disabled={busy} onClick={start}>{busy ? '正在开始……' : '建立关联'}</button></div>
+      <div className="row mt-3"><button className="btn primary" disabled={busy} onClick={start}>{busy ? '正在开始……' : '建立关联'}</button></div>
       {err && <p className="error">{err}</p>}
     </section>
   )

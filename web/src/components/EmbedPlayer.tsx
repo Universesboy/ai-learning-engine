@@ -104,7 +104,7 @@ export const EmbedPlayer = forwardRef<PlayerHandle, Props>(function EmbedPlayer(
           allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowFullScreen
           referrerPolicy="strict-origin-when-cross-origin" sandbox="allow-scripts allow-same-origin allow-presentation allow-popups" />
       </div>
-      {!yt && <p className="faint" style={{ marginTop: 8 }}>B 站的嵌入播放器不告诉网页当前播放到哪，记想法时请填一下时间（暂停后看播放器上的时间）。</p>}
+      {!yt && <p className="faint mt-2">B 站的嵌入播放器不告诉网页当前播放到哪，记想法时请填一下时间（暂停后看播放器上的时间）。</p>}
     </div>
   )
 })

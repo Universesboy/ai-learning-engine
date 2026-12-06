@@ -8,7 +8,7 @@ import { MediaPlayer, PlayerHandle } from '../components/MediaPlayer'
 import { EmbedPlayer } from '../components/EmbedPlayer'
 import { CategoryPicker, NextUp, PlaylistMenu, playlistLink, useNextUp } from '../components/Organize'
 import { NoteComposer, NoteContext, NoteItem } from '../components/Notes'
-import { EpisodeDetail, SourceType, SOURCE_LABEL, fmtDuration, fmtTime, sourceBase } from '../media'
+import { EpisodeDetail, SourceType, SOURCE_LABEL, fmtDuration, fmtTime } from '../media'
 
 /** index of the cue playing at t (cues are sorted by start) */
 function cueAt(cues: EpisodeDetail['cues'], t: number) {
@@ -265,9 +265,9 @@ export default function Episode({ type }: { type: SourceType }) {
   const traditional = d.cues.some(c => c[2] !== c[3])
   return (
     <div className="fade-in episode">
-      <p className="faint crumbs"><Link to={sourceBase(type)}>{SOURCE_LABEL[type]}</Link>{ep.series && <>，{ep.series}</>}</p>
+      <p className="faint crumbs"><Link to={`/media?type=${type}`}>{SOURCE_LABEL[type]}</Link>{ep.series && <>，{ep.series}</>}</p>
       {editing ? <EditTitle id={ep.id} title={ep.title} onDone={() => { setEditing(false); reload() }} />
-        : <h1 className="ep-title">{ep.title} <button className="link-btn edit-btn" onClick={() => setEditing(true)} aria-label="修改标题">改标题</button></h1>}
+        : <h1 className="ep-title">{ep.title} <button className="link-btn edit-btn" onClick={() => setEditing(true)}>改标题</button></h1>}
       <p className="faint ep-meta">
         {ep.published_at && <span className="num">{ep.published_at}</span>}
         {ep.tier && <span className="tier">{ep.tier}</span>}
@@ -303,7 +303,7 @@ export default function Episode({ type }: { type: SourceType }) {
           </div>
           {d.cues.length
             ? <Transcript cues={d.cues} current={current} simplified={simplified} force={follow} marks={marks} onPick={t => player.current?.seek(t, true)} />
-            : <p className="muted" style={{ marginTop: 10 }}>还没有字幕。</p>}
+            : <p className="muted mt-3">还没有字幕。</p>}
         </section>
         <div className="stack">
           <section className="panel ep-notes">
@@ -313,7 +313,7 @@ export default function Episode({ type }: { type: SourceType }) {
             </div>
             {d.notes.length
               ? <div className="note-list">{d.notes.map(n => <NoteItem key={n.id} n={n} onJump={jump} onChange={reload} />)}</div>
-              : <p className="muted" style={{ marginTop: 8 }}>边听边点右下角「记一下」（电脑上按 N），会自动记下当时的时间和那句原话，打字或直接说都行。</p>}
+              : <p className="muted mt-2">边听边点右下角「记一下」（电脑上按 N），会自动记下当时的时间和那句原话，打字或直接说都行。</p>}
           </section>
           <Learn d={d} reload={reload} jump={jump} />
         </div>

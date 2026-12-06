@@ -80,17 +80,17 @@ export default function ConceptPage() {
 
   return (
     <div className="fade-in">
-      <p style={{ marginBottom: 16 }} className="faint">
+      <p className="faint mb-4">
         <Link to={sourceLink(c.source_type, c.book_id)}>{c.book_title}</Link>，{c.chapter_title}
       </p>
       <div className="page-head">
         <div style={{ maxWidth: 760 }}>
           <div className="row"><h1>{c.name}</h1><Pill status={c.progress.status} /></div>
-          <p className="muted" style={{ marginTop: 10 }}>{c.summary}</p>
+          <p className="muted mt-3">{c.summary}</p>
           {c.cites
             ? <p className="faint row" style={{ marginTop: 6, gap: 6 }}>听原话：{c.cites.filter(x => x.t != null).map(x => (
                 <Link key={x.page} className="time-chip" to={sourceLink(c.source_type, c.book_id, x.t)}>▶ {fmtTime(x.t)}</Link>))}　{KIND[c.kind] ?? c.kind}</p>
-            : <p className="faint" style={{ marginTop: 6 }}>原文页码 p.{pages.join(', ')}，{KIND[c.kind] ?? c.kind}</p>}
+            : <p className="faint mt-2">原文页码 p.{pages.join(', ')}，{KIND[c.kind] ?? c.kind}</p>}
         </div>
       </div>
 
@@ -105,9 +105,9 @@ export default function ConceptPage() {
 
           {turns.length > 0 && (
             <section className="panel">
-              {tools.length > 0 && <p className="faint" style={{ marginBottom: 10 }}>推荐的学习方式：{tools.map(t => TOOL[t] ?? t).join('，')}{info?.style_label && `。这次用${info.style_label}来讲`}</p>}
+              {tools.length > 0 && <p className="faint mb-3">推荐的学习方式：{tools.map(t => TOOL[t] ?? t).join('，')}{info?.style_label && `。这次用${info.style_label}来讲`}</p>}
               {info && info.gaps.length > 0 && (
-                <p className="tutor-note gap" style={{ marginBottom: 12 }}>
+                <p className="tutor-note gap mb-3">
                   <b>先补前置知识。</b>老师会先简单讲一下{info.gaps.map((g, k) => <span key={g.id}>{k > 0 && '、'}<Link to={`/concept/${g.id}`}>{g.name}</Link></span>)}，
                   因为{info.gaps.length > 1 ? '它们' : '它'}是这个知识点的基础，而你{info.gaps.every(g => g.status === 'not_started') ? '还没学过' : '还没掌握牢'}。
                 </p>
@@ -129,16 +129,16 @@ export default function ConceptPage() {
               {lessonDone && (
                 <div className="lesson-done">
                   <p><b>这一课讲完了。</b>接下来用五维练习检验一下，五个维度都到 80 分才算掌握。</p>
-                  <div className="row" style={{ marginTop: 8 }}>
+                  <div className="row mt-2">
                     <button className="btn primary small" disabled={!!busy} onClick={() => loadQuiz()}>{busy === 'quiz' ? '正在出题……' : '做五维练习'}</button>
                     {c.required_by.slice(0, 2).map(r => <Link key={r.id} className="btn small" to={`/concept/${r.id}`}>下一个：{r.name}</Link>)}
                   </div>
                 </div>
               )}
-              <div style={{ marginTop: 12 }}>
+              <div className="mt-3">
                 <textarea className="textarea" value={msg} onChange={e => setMsg(e.target.value)} placeholder={lessonDone ? '还有疑问可以继续问老师。' : '写下你的回答或追问。试着用自己的话解释，而不是复述原文。'}
                   onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) reply() }} />
-                <div className="row" style={{ marginTop: 8 }}><button className="btn primary small" disabled={!!busy || !msg.trim()} onClick={reply}>{busy === 'reply' ? '老师在看你的回答……' : '发送'}</button><span className="faint">Ctrl + Enter 发送</span></div>
+                <div className="row mt-2"><button className="btn primary small" disabled={!!busy || !msg.trim()} onClick={reply}>{busy === 'reply' ? '老师在看你的回答……' : '发送'}</button><span className="faint">Ctrl + Enter 发送</span></div>
               </div>
             </section>
           )}
@@ -162,12 +162,12 @@ export default function ConceptPage() {
         <aside className="stack">
           <section className="panel">
             <h3>掌握情况</h3>
-            <p style={{ marginTop: 8 }}><b className="num" style={{ fontSize: 22 }}>{c.progress.status === 'not_started' ? '—' : pct(c.progress.mastery)}</b>
+            <p className="mt-2"><b className="num" style={{ fontSize: 22 }}>{c.progress.status === 'not_started' ? '—' : pct(c.progress.mastery)}</b>
               <span className="faint">　五维平均，没做过的维度算 0</span></p>
             <DimBars dims={c.progress.dims} />
-            {c.progress.next && <p className="faint" style={{ marginTop: 8 }}>下一步：{c.progress.next.why}</p>}
+            {c.progress.next && <p className="faint mt-2">下一步：{c.progress.next.why}</p>}
             {c.attempts.length > 0 && (
-              <div className="list" style={{ marginTop: 10 }}>
+              <div className="list mt-3">
                 {c.attempts.slice(0, 8).map((a, i) => (
                   <div key={i} className="list-item">
                     <span className="num" style={{ width: 40, fontWeight: 650, color: a.score >= 0.7 ? 'var(--m-mastered)' : 'var(--m-relearn)' }}>{pct(a.score)}</span>

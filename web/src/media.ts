@@ -94,3 +94,24 @@ export interface EpisodeDetail {
 }
 
 export interface SearchHit { book_id: number; page: number; t_start: number; title: string; source_type: SourceType; published_at: string | null; snippet: string }
+
+export type Ep = EpisodeSummary & { kind: SourceType }
+
+/** Podcasts and videos together, newest first; null while loading. */
+export function mergeEpisodes(pods: EpisodeSummary[] | undefined, vids: EpisodeSummary[] | undefined): Ep[] | null {
+  if (!pods || !vids) return null
+  return [...pods.map(e => ({ ...e, kind: 'podcast' as const })), ...vids.map(e => ({ ...e, kind: 'video' as const }))]
+    .sort((a, b) => (b.published_at ?? '').localeCompare(a.published_at ?? '') || b.id - a.id)
+}
+
+/** Started but not finished, most recently heard first. */
+export const inProgress = (eps: Ep[]) => eps.filter(e => !e.completed_at && (e.position_sec ?? 0) > 5)
+  .sort((a, b) => (b.listened_at ?? '').localeCompare(a.listened_at ?? ''))
+
+/** A stable tile colour per category, from the book palette (--b1…--b6). */
+export function seriesTone(s: string | null | undefined) {
+  if (!s) return 'var(--m-none)'
+  let h = 0
+  for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) >>> 0
+  return `var(--b${(h % 6) + 1})`
+}

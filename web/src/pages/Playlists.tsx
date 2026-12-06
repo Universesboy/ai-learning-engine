@@ -25,7 +25,7 @@ function PlaylistIndex() {
     <div className="fade-in">
       <div className="page-head">
         <div>
-          <p className="faint crumbs"><Link to="/podcasts">播客</Link>　<Link to="/videos">视频</Link></p>
+          <p className="faint crumbs"><Link to="/media">听看</Link></p>
           <h1>播放列表</h1>
           <p className="muted">按你想听的顺序把播客和视频排在一起，从列表里播放时会自动接下一集。</p>
         </div>

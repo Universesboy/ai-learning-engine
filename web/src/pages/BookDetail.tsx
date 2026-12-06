@@ -87,13 +87,13 @@ function ManageDialog({ d, onDone }: { d: Detail; onDone: () => void }) {
       <button className="btn small ghost" onClick={() => ref.current?.showModal()}>重新处理或删除</button>
       <dialog ref={ref}>
         <h2>重新处理或删除</h2>
-        <p className="muted" style={{ marginTop: 8 }}>
+        <p className="muted mt-2">
           重新处理会用最新的导入规则重新识别章节、切分内容，原来的章节和知识点会被替换，然后停在确认费用那一步。适合章节识别错了、扫描版没识别出文字的书。
         </p>
-        {history && <p className="error" style={{ marginTop: 8 }}>这本书已经有学习记录，为了不丢记录，重新处理和删除都不可用。</p>}
-        <label className="check faint" style={{ marginTop: 12 }}><input type="checkbox" checked={reocr} onChange={e => setReocr(e.target.checked)} />
+        {history && <p className="error mt-2">这本书已经有学习记录，为了不丢记录，重新处理和删除都不可用。</p>}
+        <label className="check faint mt-3"><input type="checkbox" checked={reocr} onChange={e => setReocr(e.target.checked)} />
           重新提取文字（扫描版重新做 OCR，较慢）</label>
-        {err && <p className="error" style={{ marginTop: 8 }}>{err}</p>}
+        {err && <p className="error mt-2">{err}</p>}
         <div className="row" style={{ marginTop: 18, justifyContent: 'flex-end' }}>
           <button className="btn ghost" onClick={() => ref.current?.close()}>取消</button>
           <button className="btn" disabled={history || !!busy} onClick={() => go('delete')} style={{ color: 'var(--m-relearn)' }}>{busy === 'delete' ? '正在删除……' : '删除这本书'}</button>
@@ -121,7 +121,7 @@ function ChapterCard({ ch, concepts, onMapped, text }: { ch: Chapter; concepts: 
         {concepts.length > 0 && <div className="chapter-dots" aria-hidden="true">{concepts.map(c => <Dot key={c.id} status={c.status} />)}</div>}
         <span className="faint num" style={{ minWidth: 92, textAlign: 'right' }}>{text ? `第 ${ch.page_start}–${ch.page_end} 段` : `p.${ch.page_start}–${ch.page_end}`}</span>
       </div>
-      <div className="row faint" style={{ marginTop: 6 }}>
+      <div className="row faint mt-2">
         {ch.concepts ? <span>{ch.mastered} / {ch.concepts} 已掌握{ch.weak ? `，${ch.weak} 个薄弱` : ''}{ch.due ? `，${ch.due} 个待复习` : ''}</span>
           : <span className={ch.map_status === 'failed' ? 'error' : undefined}>{
             ch.map_status === 'running' ? '正在整理本章……'
@@ -137,13 +137,13 @@ function ChapterCard({ ch, concepts, onMapped, text }: { ch: Chapter; concepts: 
         <div className="fade-in">
           {ch.summary ? (
             <div className="chapter-notes">
-              <p style={{ marginTop: 12 }}>{ch.summary}</p>
+              <p className="mt-3">{ch.summary}</p>
               {ch.core_ideas.length > 0 && <><h4>核心思想</h4><ul>{ch.core_ideas.map((x, i) => <li key={i}>{x.text}<span className="faint"> p.{x.pages.join(', ')}</span></li>)}</ul></>}
               {ch.arguments.length > 0 && <><h4>关键论证</h4><ul>{ch.arguments.map((x, i) => <li key={i}><b>{x.claim}</b> {x.evidence}<span className="faint"> p.{x.pages.join(', ')}</span></li>)}</ul></>}
               {ch.cases.length > 0 && <><h4>案例</h4><ul>{ch.cases.map((x, i) => <li key={i}><b>{x.name}</b>：{x.point}<span className="faint"> p.{x.pages.join(', ')}</span></li>)}</ul></>}
               <h4>知识点</h4>
             </div>
-          ) : <p className="faint" style={{ marginTop: 12 }}>本章还没有整理核心思想和论证，在知识图谱页建立关联时会一起整理。下面是已提取的知识点。</p>}
+          ) : <p className="faint mt-3">本章还没有整理核心思想和论证，在知识图谱页建立关联时会一起整理。下面是已提取的知识点。</p>}
           <div className="concept-grid">
             {concepts.map(c => (
               <Link key={c.id} to={`/concept/${c.id}`} className="concept-chip">
@@ -164,7 +164,7 @@ function ConceptTable({ concepts, chapters }: { concepts: Concept[]; chapters: C
   const list = concepts.filter(c => (st === 'all' || c.status === st) && (!q || c.name.includes(q) || c.summary?.includes(q)))
   return (
     <>
-      <div className="row" style={{ marginBottom: 12 }}>
+      <div className="row mb-3">
         <input className="input" style={{ maxWidth: 280 }} placeholder="搜索知识点" value={q} onChange={e => setQ(e.target.value)} aria-label="搜索知识点" />
         <select className="select" style={{ maxWidth: 160 }} value={st} onChange={e => setSt(e.target.value as Status | 'all')} aria-label="按状态筛选">
           <option value="all">全部状态</option>
@@ -189,7 +189,7 @@ function ConceptTable({ concepts, chapters }: { concepts: Concept[]; chapters: C
           </tbody>
         </table>
       </div>
-      {list.length > 300 && <p className="faint" style={{ marginTop: 8 }}>只显示前 300 个，用搜索缩小范围。</p>}
+      {list.length > 300 && <p className="faint mt-2">只显示前 300 个，用搜索缩小范围。</p>}
     </>
   )
 }
@@ -199,7 +199,7 @@ function BookRelations({ bookId }: { bookId: number }) {
   const [n, setN] = useState(30)
   if (error) return <ErrorBox message={error} />
   if (!data) return <Skeleton h={200} />
-  if (!data.length) return <div className="empty">还没有发现有原文依据的联系。到<Link to="/graph" style={{ color: 'var(--iris)' }}>知识图谱</Link>为这本书建立关联。</div>
+  if (!data.length) return <div className="empty">还没有发现有原文依据的联系。到<Link to="/graph" style={{ color: 'var(--accent)' }}>知识图谱</Link>为这本书建立关联。</div>
   const cross = data.filter(r => r.cross_book).length
   return (
     <div className="stack">
@@ -224,7 +224,7 @@ export default function BookDetail() {
 
   return (
     <div className="fade-in">
-      <p style={{ marginBottom: 16 }}><Link to="/library" className="faint">知识库</Link></p>
+      <p className="mb-4"><Link to="/library" className="faint">知识库</Link></p>
       <RepairBanner onDone={reload} />
       <section className="book-hero">
         <Cover id={d.book.id} title={d.book.title} large />
@@ -232,7 +232,7 @@ export default function BookDetail() {
           <h1>{d.book.title}</h1>
           <p className="muted">{d.book.author || '作者未填写'}，{d.book.category || '未分类'}，导入于 {fmtDate(d.book.created_at)}</p>
           {d.book.kind === 'collection' && <p className="faint">这是一个合集{d.book.collection_prefix ? `：文件名以「${d.book.collection_prefix}」开头的导入会自动追加到这里，按批次分组` : ''}。</p>}
-          <div className="figures" style={{ marginTop: 6 }}>
+          <div className="figures mt-2">
             <div className="figure"><b className="num">{s.chapters}</b><span className="faint">章，AI 已整理 {s.chapters_mapped}</span></div>
             <div className="figure"><b className="num">{s.concepts}</b><span className="faint">知识点</span></div>
             <div className="figure"><b className="num">{s.mastered}</b><span className="faint">已掌握，{pct(s.progress)}</span></div>
@@ -263,7 +263,7 @@ export default function BookDetail() {
       {tab === '知识点' && <ConceptTable concepts={d.concepts} chapters={d.chapters} />}
       {tab === '学习路径' && (
         <div className="panel">
-          <p className="faint" style={{ marginBottom: 10 }}>按前置知识排序：先学被依赖的知识点。目前只有章内的前置关系，跨章关系在 Phase 4 加入。</p>
+          <p className="faint mb-3">按前置知识排序：先学被依赖的知识点。目前只有章内的前置关系，跨章关系在 Phase 4 加入。</p>
           <ol style={{ margin: 0, paddingLeft: 22, columns: '260px', columnGap: 32 }}>
             {d.path.map(p => {
               const c = d.concepts.find(x => x.id === p.id)

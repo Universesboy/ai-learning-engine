@@ -29,12 +29,12 @@ function Flow({ onExit }: { onExit: () => void }) {
   }
   useEffect(() => { next([]) }, [])  // eslint-disable-line react-hooks/exhaustive-deps
   if (!cur && !err) return <Skeleton h={220} />
-  if (err) return <section className="panel"><p className="error">{err}</p><div className="row" style={{ marginTop: 10 }}><button className="btn" onClick={() => next()}>重试</button><button className="btn ghost" onClick={onExit}>返回</button></div></section>
+  if (err) return <section className="panel"><p className="error">{err}</p><div className="row mt-3"><button className="btn" onClick={() => next()}>重试</button><button className="btn ghost" onClick={onExit}>返回</button></div></section>
   if (!cur || cur.done) return (
     <section className="panel review-done fade-in">
       <h2>{cur?.reason === 'limit' ? '今天的 20 题做完了' : '今天要复习的都做完了'}</h2>
-      <p className="muted" style={{ marginTop: 6 }}>这一轮做了 {count} 题。明天到期的知识点会自动回到这里。</p>
-      <button className="btn primary" style={{ marginTop: 12 }} onClick={onExit}>返回复习列表</button>
+      <p className="muted mt-2">这一轮做了 {count} 题。明天到期的知识点会自动回到这里。</p>
+      <button className="btn primary mt-3" onClick={onExit}>返回复习列表</button>
     </section>
   )
   const it = cur.item!
@@ -48,16 +48,16 @@ function Flow({ onExit }: { onExit: () => void }) {
           </div>
           <span className="faint">本轮第 {graded ? count : count + 1} 题</span>
         </div>
-        <p style={{ marginTop: 6 }}><span className={`dim-tag d-${it.dim}`}>{LEVEL_LABEL[it.dim]}</span>{it.why}</p>
+        <p className="mt-2"><span className={`dim-tag d-${it.dim}`}>{LEVEL_LABEL[it.dim]}</span>{it.why}</p>
       </section>
       {cur.relearn && (
         <section className="panel relearn">
           <h3>先回顾一下</h3>
-          {cur.relearn.summary && <p style={{ marginTop: 6 }}>{cur.relearn.summary}</p>}
-          {cur.relearn.passage && <p className="passage" style={{ marginTop: 8 }}>{cur.relearn.passage}{cur.relearn.t != null && cur.relearn.book_id
+          {cur.relearn.summary && <p className="mt-2">{cur.relearn.summary}</p>}
+          {cur.relearn.passage && <p className="passage mt-2">{cur.relearn.passage}{cur.relearn.t != null && cur.relearn.book_id
             ? <Link className="time-chip" style={{ marginLeft: 6 }} to={sourceLink(cur.relearn.source_type, cur.relearn.book_id, cur.relearn.t)}>▶ {fmtTime(cur.relearn.t)} 听原话</Link>
             : <span className="faint">（原文 p.{cur.relearn.page}）</span>}</p>}
-          <p className="faint" style={{ marginTop: 8 }}>想完整重学，可以去<Link to={`/concept/${it.concept_id}`}>知识点页面</Link>听讲解。</p>
+          <p className="faint mt-2">想完整重学，可以去<Link to={`/concept/${it.concept_id}`}>知识点页面</Link>听讲解。</p>
         </section>
       )}
       {cur.question ? <QuestionCard q={cur.question} onGraded={g => { setGraded(g); setCount(count + 1) }} /> : <p className="error">这个知识点没能出题。</p>}
@@ -92,8 +92,8 @@ export default function Review() {
               <button className="btn primary" disabled={!data.queue.length || !data.remaining} onClick={() => setRunning(true)}>
                 {!data.remaining ? '今天的题量已满' : data.queue.length ? '开始今日复习' : '没有要复习的'}</button>
             </div>
-            <div className="meter" style={{ marginTop: 10 }}><i style={{ width: pct(Math.min(1, data.done / data.limit)) }} /></div>
-            <p className="faint" style={{ marginTop: 8 }}>出题和判分用 Claude Haiku，每题约 $0.002；已经出过但还没做的题会先用掉。</p>
+            <div className="meter mt-3"><i style={{ width: pct(Math.min(1, data.done / data.limit)) }} /></div>
+            <p className="faint mt-2">出题和判分用 Claude Haiku，每题约 $0.002；已经出过但还没做的题会先用掉。</p>
           </section>
           {data.queue.length ? (
             <section className="panel">

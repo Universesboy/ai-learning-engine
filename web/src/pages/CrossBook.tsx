@@ -77,7 +77,7 @@ export default function CrossBook() {
             <textarea className="textarea" value={q} onChange={e => setQ(e.target.value)} placeholder="例如：比较这几本书对风险的理解有什么不同"
               onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) ask() }} aria-label="问题" />
             {books.length > 1 && (
-              <div className="graph-filters" style={{ marginTop: 10 }}>
+              <div className="graph-filters mt-3">
                 {books.map(b => (
                   <button key={b.id} className="chip" aria-pressed={chosen.has(b.id)}
                     onClick={() => { const n = new Set(chosen); n.has(b.id) ? n.delete(b.id) : n.add(b.id); setSel(n) }}>
@@ -85,12 +85,12 @@ export default function CrossBook() {
                 ))}
               </div>
             )}
-            <div className="row" style={{ marginTop: 10 }}>
+            <div className="row mt-3">
               <button className="btn primary" disabled={busy || q.trim().length < 2 || !chosen.size} onClick={() => ask()}>{busy ? '正在查找原文并比较……' : '提问'}</button>
               <span className="faint">每个问题约 $0.03（Claude Sonnet），Ctrl + Enter 发送</span>
             </div>
-            {!ans && !busy && <div className="row" style={{ marginTop: 10 }}>{EXAMPLES.map(e => <button key={e} className="chip" onClick={() => { setQ(e); ask(e) }}>{e}</button>)}</div>}
-            {books.length < 2 && <p className="faint" style={{ marginTop: 8 }}>现在只有 {books.length} 本书整理了知识点，回答只会来自这一本。整理更多的书后就能比较不同作者。</p>}
+            {!ans && !busy && <div className="row mt-3">{EXAMPLES.map(e => <button key={e} className="chip" onClick={() => { setQ(e); ask(e) }}>{e}</button>)}</div>}
+            {books.length < 2 && <p className="faint mt-2">现在只有 {books.length} 本书整理了知识点，回答只会来自这一本。整理更多的书后就能比较不同作者。</p>}
             {err && <p className="error">{err}</p>}
           </section>
 
@@ -112,8 +112,8 @@ export default function CrossBook() {
                   <ul>{ans.synthesis.map((v, i) => <ItemView key={i} k={`ai-${i}`} it={v} by={by} open={open} setOpen={setOpen} />)}</ul>
                 </div>
               )}
-              {ans.gaps && <p className="faint" style={{ marginTop: 12 }}>原文没有覆盖的部分：{ans.gaps}</p>}
-              <button className="btn ghost small" style={{ marginTop: 10 }} onClick={() => setShowAll(!showAll)}>{showAll ? '收起原文' : `查看检索到的 ${ans.passages.length} 段原文`}</button>
+              {ans.gaps && <p className="faint mt-3">原文没有覆盖的部分：{ans.gaps}</p>}
+              <button className="btn ghost small mt-3" onClick={() => setShowAll(!showAll)}>{showAll ? '收起原文' : `查看检索到的 ${ans.passages.length} 段原文`}</button>
               {showAll && ans.passages.map(p => <PassageCard key={p.id} p={p} />)}
             </section>
           )}
@@ -121,10 +121,10 @@ export default function CrossBook() {
         <aside className="stack">
           <section className="panel">
             <h3>提问记录</h3>
-            {hist.data?.length ? <div className="list" style={{ marginTop: 6 }}>{hist.data.map(h => (
+            {hist.data?.length ? <div className="list mt-2">{hist.data.map(h => (
               <button key={h.id} className="list-item as-button" onClick={async () => { setAns(await api<Answer>(`/crossbook/${h.id}`)); setQ(h.question); setOpen(null) }}>
                 <span className="name">{h.question}</span></button>
-            ))}</div> : <p className="faint" style={{ marginTop: 6 }}>还没有提过问题。</p>}
+            ))}</div> : <p className="faint mt-2">还没有提过问题。</p>}
           </section>
         </aside>
       </div>
