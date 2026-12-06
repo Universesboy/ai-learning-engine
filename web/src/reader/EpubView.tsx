@@ -65,6 +65,8 @@ export function lockDocument(text: string, type: string): string {
   const xml = /xml|svg/i.test(type)
   let doc = new DOMParser().parseFromString(text, (xml ? (/svg/i.test(type) ? 'image/svg+xml' : 'application/xhtml+xml') : 'text/html') as DOMParserSupportedType)
   if (xml && doc.getElementsByTagName('parsererror').length) doc = new DOMParser().parseFromString(text, 'text/html')
+  // processing instructions go too: <?xml-stylesheet type="text/xsl"?> could run an XSLT that writes script
+  for (const n of Array.from(doc.childNodes)) if (n.nodeType === Node.PROCESSING_INSTRUCTION_NODE) n.remove()
   const isHtml = doc.documentElement.namespaceURI === XHTML_NS || doc instanceof HTMLDocument
   for (const el of Array.from(doc.getElementsByTagName('*'))) {
     if (DROP.has(el.localName.toLowerCase())) { el.remove(); continue }
@@ -86,16 +88,23 @@ export function lockDocument(text: string, type: string): string {
   if (doc instanceof HTMLDocument && !xml) return '<!DOCTYPE html>\n' + doc.documentElement.outerHTML
   return new XMLSerializer().serializeToString(doc)
 }
+const PASSIVE = /^(image\/(?!svg)|audio\/|video\/|font\/|application\/(x-)?font|application\/vnd\.ms-opentype|text\/css$)/
 function guard(book: FoliateView['book']) {
   const t = book.transformTarget
   if (!t) throw new Error('无法安全打开这本书（阅读器缺少内容过滤）')
   t.addEventListener('load', ((e: CustomEvent) => { if (e.detail.isScript) e.detail.allow = false }) as EventListener)
   t.addEventListener('data', ((e: CustomEvent) => {
+    // allowlist: passive media pass as they are; everything else (whatever type the book claims: text/xsl,
+    // application/xml, none…) is parsed, locked and given a type we chose, so no declared type can sneak a
+    // renderable document past the lock
     const d = e.detail
-    if (/html|xml|svg/i.test(String(d.type)))
-      d.data = Promise.resolve(d.data)
-        .then(async (x: unknown) => lockDocument(typeof x === 'string' ? x : x instanceof Blob ? await x.text() : '', String(d.type)))
-        .catch(() => '')
+    const type = String(d.type ?? '').toLowerCase().trim()
+    if (PASSIVE.test(type)) return
+    const svg = type === 'image/svg+xml'
+    d.data = Promise.resolve(d.data)
+      .then(async (x: unknown) => lockDocument(typeof x === 'string' ? x : x instanceof Blob ? await x.text() : '', svg ? type : 'application/xhtml+xml'))
+      .catch(() => '')
+    d.type = Promise.resolve(d.data).then((out: string) => svg ? 'image/svg+xml' : out.startsWith('<!DOCTYPE html>') ? 'text/html' : 'application/xhtml+xml')
   }) as EventListener)
 }
 
