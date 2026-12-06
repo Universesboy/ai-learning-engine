@@ -38,7 +38,8 @@ def test_run_is_grounded_checked_and_kept_apart(tmp_path, monkeypatch):
     assert good["verified"] and good["cites"] == ["S1"]
     assert not made_up["verified"] and made_up["cites"] == [] and made_up["quote"] == ""   # quote not in the source: 证据不足
     assert question["type"] == "question" and question["verified"]
-    assert any(p["cites"] and p["cites"][0].startswith("M") for p in pts)   # the learner's note, cited as a source
+    mine = next(p for p in pts if p["cites"] and p["cites"][0].startswith("M"))   # the learner's note, cited as a source
+    assert mine["type"] == "inference"   # called 'author' by the model, but a note is not what the book says
     srcs = {s["id"]: s for s in out["citations"]["sources"]}
     assert srcs["S1"]["title"] == "n" and srcs["S1"]["selected"] and srcs["S1"]["book_id"] == bid
     assert srcs["M1"]["annotation_id"] and "能力圈的边界要自己写下来" in srcs["M1"]["text"]
@@ -103,3 +104,16 @@ def test_day_starts_at_the_learners_midnight():
     now = datetime(2026, 12, 7, 5, 30, tzinfo=timezone.utc)   # 22:30 on Dec 6 in UTC-7
     assert assistant._day_start_utc(420, now) == "2026-12-06 07:00:00"
     assert assistant._day_start_utc(0, now) == "2026-12-07 00:00:00"
+
+
+def test_running_runs_count_against_the_cap_and_unpriced_models_still_cost(tmp_path, monkeypatch):
+    api, c = _app(tmp_path, monkeypatch, PricedFake())
+    bid = _book(c)
+    # a run still in progress counts at its estimate
+    api.con.execute("INSERT INTO ai_outputs(task, book_id, body, citations, status) VALUES ('explain', ?, '', ?, 'running')",
+                    (bid, '{"est": 1.0}'))
+    api.con.commit()
+    assert c.get("/api/ai/budget").json()["spent"] == 1.0
+    assert c.post("/api/ai/run", json={"task": "critique", "book_id": bid, "quote": "能力圈的边界", "page": 1}).status_code == 402
+    # a model with no price is counted at the fallback rate, not as free
+    assert assistant._cost("some-other-model", 1_000_000, 0) == 1.0

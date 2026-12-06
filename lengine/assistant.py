@@ -27,6 +27,16 @@ from . import crossbook, growth, ingest, records, relations
 from .db import rows
 from .llm import LLM, complete_json, cost_usd
 
+# a model without a price in llm.PRICES (e.g. another provider) is counted at this rate, so the cap still holds
+FALLBACK_USD_PER_M = (1.0, 5.0)
+
+
+def _cost(model: str | None, prompt_tokens: int, completion_tokens: int) -> float:
+    usd = cost_usd(model, prompt_tokens, completion_tokens) if model else None
+    if usd is None:
+        usd = (prompt_tokens * FALLBACK_USD_PER_M[0] + completion_tokens * FALLBACK_USD_PER_M[1]) / 1e6
+    return usd
+
 log = logging.getLogger(__name__)
 
 PURPOSE = "assistant"
@@ -121,16 +131,17 @@ def _book_context(con, book_id: int, page: int | None, quote: str) -> dict | Non
             "SELECT c.id, c.page, c.text, ch.title chapter FROM chunks c LEFT JOIN chapters ch ON ch.id=c.chapter_id "
             "WHERE c.book_id=? AND c.page BETWEEN ? AND ? ORDER BY c.page, c.ord", (book_id, page - 1, page + 1)))
     text = "\n".join(c["text"] for c in chunks)
+    moved = False
     if quote and _norm(quote)[:40] not in _norm(text):
         hits = ingest.search(con, book_id, quote[:60], k=1)
         if hits:
             h = con.execute("SELECT c.id, c.page, c.text, ch.title chapter FROM chunks c LEFT JOIN chapters ch "
                             "ON ch.id=c.chapter_id WHERE c.id=?", (hits[0]["id"],)).fetchone()
-            chunks, text = [dict(h)], h["text"]
+            chunks, text, moved = [dict(h)], h["text"], True
     if not chunks:
         return None
     on_page = next((c for c in chunks if c["page"] == page), chunks[0])
-    return {"text": _window(text, quote, CONTEXT_CHARS), "page": page or on_page["page"], "chapter": on_page["chapter"],
+    return {"text": _window(text, quote, CONTEXT_CHARS), "page": on_page["page"] if moved or not page else page, "chapter": on_page["chapter"],
             "chunk_ids": [c["id"] for c in chunks]}
 
 
@@ -229,8 +240,7 @@ def estimate(llm: LLM, g: dict) -> tuple[str | None, float]:
     system, user = prompt(g)
     model = llm.model_for(PURPOSE) if hasattr(llm, "model_for") else None
     # Chinese runs close to one token per character; counting characters errs on the high side
-    usd = cost_usd(model, len(system) + len(user), OUT_TOKENS) if model else None
-    return model, round(usd if usd is not None else 0.0, 4)
+    return model, round(_cost(model, len(system) + len(user), OUT_TOKENS), 4)
 
 
 # ---- budget ------------------------------------------------------------------------------------------------
@@ -248,7 +258,14 @@ def spent_today(con, tz_offset_min: int | None = None) -> float:
     total = 0.0
     for r in con.execute("SELECT model, prompt_tokens, completion_tokens FROM llm_usage WHERE purpose=? AND created_at >= ?",
                          (PURPOSE, _day_start_utc(tz_offset_min))):
-        total += cost_usd(r["model"], r["prompt_tokens"] or 0, r["completion_tokens"] or 0) or 0.0
+        total += _cost(r["model"], r["prompt_tokens"] or 0, r["completion_tokens"] or 0)
+    # runs not finished yet count at their estimate, so quick clicks can't pass the cap together
+    for r in con.execute("SELECT citations FROM ai_outputs WHERE status='running' AND deleted_at IS NULL AND created_at >= ?",
+                         (_day_start_utc(tz_offset_min),)):
+        try:
+            total += float(json.loads(r["citations"] or "{}").get("est") or 0)
+        except (ValueError, AttributeError):
+            pass
     return round(total, 4)
 
 
@@ -266,7 +283,10 @@ def _check(points, by_id: dict[str, dict]) -> list[dict]:
         typ = p.get("type") if p.get("type") in POINT_TYPES else "inference"
         cites = [c for c in (p.get("cites") or []) if isinstance(c, str) and c in by_id]
         quote = str(p.get("quote") or "")
-        ok = bool(quote) and any(relations.quote_in(quote, by_id[c]["text"]) for c in cites)
+        found = [c for c in cites if quote and relations.quote_in(quote, by_id[c]["text"])]
+        ok = bool(found)
+        if typ in NEEDS_QUOTE and ok and not any(c[0] in "SB" for c in found):
+            typ = "inference"   # the quote is the learner's own note or growth file, not what a book says
         if typ in NEEDS_QUOTE and not ok:
             out.append({"text": str(p["text"]).strip(), "type": typ, "cites": [], "quote": "", "verified": False})
         else:
@@ -280,7 +300,7 @@ def get(con, out_id: int) -> dict:
     if not r:
         raise KeyError(out_id)
     d = dict(r)
-    if d["status"] == "running" and d["created_at"] < (datetime.now(timezone.utc) - timedelta(minutes=STALE_MIN)).strftime("%Y-%m-%d %H:%M:%S"):
+    if d["status"] == "running" and out_id not in _live and d["created_at"] < (datetime.now(timezone.utc) - timedelta(minutes=STALE_MIN)).strftime("%Y-%m-%d %H:%M:%S"):
         # the server restarted mid-run (a deploy): say so instead of spinning forever
         con.execute("UPDATE ai_outputs SET status='failed', body=? WHERE id=? AND status='running'",
                     ("生成中断了（服务器重启），请重试", out_id))
@@ -335,18 +355,13 @@ def start(con, llm: LLM, *, task: str, book_id: int | None = None, doc_path: str
         if prev["status"] != "failed":
             return {**prev, "reused": True}
     model, est = estimate(llm, g)
-    spent = spent_today(con, tz_offset_min)
-    if spent + est > CAP_USD and not confirm:
-        raise BudgetExceeded(spent, est, CAP_USD)
-    meta = {"key": key, "sources": [{k: v for k, v in s.items() if k != "text"} | {"text": s["text"][:400]}
-                                    for s in g["sources"]]}
-    cur = con.execute(
-        "INSERT INTO ai_outputs(task, book_id, doc_path, annotation_id, anchor, quote, question, body, citations, model, status) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?, 'running')",
-        (task, book_id, doc_path, annotation_id, json.dumps(anchor, ensure_ascii=False) if anchor else None,
-         g["quote"] or None, g["question"] or None, "", json.dumps(meta, ensure_ascii=False), model))
-    con.commit()
-    out_id = cur.lastrowid
+    # the sources are kept whole (they are capped already): a checked quote must be findable where it is shown
+    meta = {"key": key, "est": est, "sources": g["sources"]}
+    with _start_lock:
+        spent = spent_today(con, tz_offset_min)
+        if spent + est > CAP_USD and not confirm:
+            raise BudgetExceeded(spent, est, CAP_USD)
+        out_id = _insert(con, task, book_id, doc_path, annotation_id, anchor, g, meta, model)
     if run_in_thread:
         threading.Thread(target=_run, args=(con, llm, out_id, g), name=f"assistant-{out_id}", daemon=True).start()
     else:
@@ -354,12 +369,30 @@ def start(con, llm: LLM, *, task: str, book_id: int | None = None, doc_path: str
     return get(con, out_id)
 
 
+_start_lock = threading.Lock()   # the budget check and the 'running' row go in together
+_live: set[int] = set()          # runs this process is working on (queued or in progress)
+
+
+def _insert(con, task, book_id, doc_path, annotation_id, anchor, g, meta, model) -> int:
+    cur = con.execute(
+        "INSERT INTO ai_outputs(task, book_id, doc_path, annotation_id, anchor, quote, question, body, citations, model, status) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?, 'running')",
+        (task, book_id, doc_path, annotation_id, json.dumps(anchor, ensure_ascii=False) if anchor else None,
+         g["quote"] or None, g["question"] or None, "", json.dumps(meta, ensure_ascii=False), model))
+    con.commit()
+    _live.add(cur.lastrowid)
+    return cur.lastrowid
+
+
 _run_lock = threading.Lock()   # one run at a time, so that a run's cost is exactly the usage rows it added
 
 
 def _run(con, llm: LLM, out_id: int, g: dict) -> None:
-    with _run_lock:
-        _run_locked(con, llm, out_id, g)
+    try:
+        with _run_lock:
+            _run_locked(con, llm, out_id, g)
+    finally:
+        _live.discard(out_id)
 
 
 def _run_locked(con, llm: LLM, out_id: int, g: dict) -> None:
@@ -379,8 +412,9 @@ def _run_locked(con, llm: LLM, out_id: int, g: dict) -> None:
     cost = 0.0
     for r in con.execute("SELECT model, prompt_tokens, completion_tokens FROM llm_usage WHERE id > ? AND purpose=?",
                          (before, PURPOSE)):
-        cost += cost_usd(r["model"], r["prompt_tokens"] or 0, r["completion_tokens"] or 0) or 0.0
-    con.execute("UPDATE ai_outputs SET status=?, body=?, cost_usd=? WHERE id=?", (status, body, round(cost, 5), out_id))
+        cost += _cost(r["model"], r["prompt_tokens"] or 0, r["completion_tokens"] or 0)
+    con.execute("UPDATE ai_outputs SET status=?, body=?, cost_usd=? WHERE id=? AND status='running'",
+                (status, body, round(cost, 5), out_id))
     con.commit()
 
 

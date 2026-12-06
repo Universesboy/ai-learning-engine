@@ -24,13 +24,14 @@ export interface AiOutput {
   id: number; task: AiTask; label: string; status: 'running' | 'draft' | 'saved' | 'failed'; quote: string | null; question: string | null
   result: { summary: string; points: AiPoint[]; gaps: string; stats: { points: number; verified: number } } | null
   error: string | null; citations: { sources?: AiSource[] }; cost_usd: number | null; model: string | null; created_at: string; reused?: boolean
+  book_id: number | null; doc_path: string | null; anchor: Record<string, any> | null
 }
 export interface AiSelection { quote: string; page: number | null; anchor?: Record<string, any> }
 
 export function AiPanel({ bookId, docPath, selection, inline, onClearSelection, onOpenSource, onClose }: {
   bookId?: number; docPath?: string; selection: AiSelection | null; inline?: boolean
   onClearSelection: () => void
-  onOpenSource?: (s: AiSource) => boolean   // true: handled in place (a page of this book); else a link is followed
+  onOpenSource?: (s: AiSource, quote: string | null) => boolean   // true: handled in place (a page of this book); else a link is followed
   onClose: () => void
 }) {
   const [items, setItems] = useState<AiOutput[] | null>(null)
@@ -42,13 +43,16 @@ export function AiPanel({ bookId, docPath, selection, inline, onClearSelection, 
   const tz = new Date().getTimezoneOffset()
   const where = bookId != null ? `book_id=${bookId}` : `doc_path=${encodeURIComponent(docPath ?? '')}`
 
+  // another book or document: start from its own list
+  const same = useCallback((i: AiOutput) => bookId != null ? i.book_id === bookId : i.doc_path === docPath, [bookId, docPath])
+  useEffect(() => { setItems(null); setOver(null); setError(null) }, [where])
   const load = useCallback(() => {
     api<AiOutput[]>(`/ai?${where}`)
       // a run started before this answer came back is kept (the list may have been read before it was saved)
-      .then(r => setItems(cur => [...(cur ?? []).filter(i => !r.some(x => x.id === i.id)), ...r].sort((a, b) => b.id - a.id)))
+      .then(r => setItems(cur => [...(cur ?? []).filter(i => same(i) && !r.some(x => x.id === i.id)), ...r].sort((a, b) => b.id - a.id)))
       .catch(e => setError(e.message))
     api<{ cap: number; spent: number }>(`/ai/budget?tz_offset=${tz}`).then(setBudget).catch(() => {})
-  }, [where, tz])
+  }, [where, tz, same])
   useEffect(load, [load])
 
   // runs in progress: ask again until they finish (the server keeps going if the phone drops the connection)
@@ -117,7 +121,8 @@ export function AiPanel({ bookId, docPath, selection, inline, onClearSelection, 
       <div className="rd-panel-body">
         {items && !items.length && <p className="rd-empty">还没有用过 AI 助手。</p>}
         {items?.map(o => <AiCard key={o.id} o={o} onOpenSource={onOpenSource} onAct={act}
-          onRetry={() => run({ task: o.task, book_id: bookId ?? null, doc_path: docPath ?? null, quote: o.quote ?? '', question: o.question ?? '' })} />)}
+          onRetry={() => run({ task: o.task, book_id: bookId ?? null, doc_path: docPath ?? null, quote: o.quote ?? '', question: o.question ?? '',
+            page: o.citations.sources?.find(s => s.selected)?.page ?? null, anchor: o.anchor ?? null })} />)}
       </div>
     </aside>
   )
@@ -134,7 +139,7 @@ function sourceHref(s: AiSource): string {
 const SOURCE_KIND: Record<string, string> = { S: '原文', B: '书库', M: '你的记录', G: '成长笔记' }
 
 function AiCard({ o, onOpenSource, onAct, onRetry }: {
-  o: AiOutput; onOpenSource?: (s: AiSource) => boolean; onAct: (o: AiOutput, what: 'save' | 'unsave' | 'delete') => void; onRetry: () => void
+  o: AiOutput; onOpenSource?: (s: AiSource, quote: string | null) => boolean; onAct: (o: AiOutput, what: 'save' | 'unsave' | 'delete') => void; onRetry: () => void
 }) {
   const sources = new Map((o.citations.sources ?? []).map(s => [s.id, s]))
   const [open, setOpen] = useState<string | null>(null)
@@ -168,9 +173,7 @@ function AiCard({ o, onOpenSource, onAct, onRetry }: {
           <div className="rd-ai-src">
             <p className="faint">{SOURCE_KIND[shown.id[0]]} · {shown.title}{shown.chapter ? ` · ${shown.chapter}` : ''}{shown.page ? ` · 第 ${shown.page} 页` : ''}</p>
             <p>{shown.text.length > 300 ? shown.text.slice(0, 300) + '…' : shown.text}</p>
-            {onOpenSource && (shown.book_id || shown.doc_path)
-              ? <SourceLink s={shown} onOpenSource={onOpenSource} />
-              : null}
+            {(shown.book_id || shown.doc_path) ? <SourceLink s={shown} onOpen={s => onOpenSource?.(s, o.quote) ?? false} /> : null}
           </div>
         )}
         {o.result.gaps && <p className="faint rd-ai-gaps">资料里没有覆盖：{o.result.gaps}</p>}
@@ -187,7 +190,7 @@ function AiCard({ o, onOpenSource, onAct, onRetry }: {
   )
 }
 
-function SourceLink({ s, onOpenSource }: { s: AiSource; onOpenSource: (s: AiSource) => boolean }) {
-  return <Link className="rd-btn small" to={sourceHref(s)} state={{ back: true }} onClick={e => { if (onOpenSource(s)) e.preventDefault() }}>
+function SourceLink({ s, onOpen }: { s: AiSource; onOpen: (s: AiSource) => boolean }) {
+  return <Link className="rd-btn small" to={sourceHref(s)} state={{ back: true }} onClick={e => { if (onOpen(s)) e.preventDefault() }}>
     {s.doc_path ? '打开文档' : '去原文这一页'}</Link>
 }

@@ -245,9 +245,10 @@ export default function Reader() {
     else if (sel) { const f = fields(sel); setAiSel({ quote: f.quote, page: f.page, anchor: f.anchor }) }
     clearSel(); setTapped(null); setPanel('ai')
   }
-  const openAiSource = (s: AiSource): boolean => {
+  useEffect(() => { setAiSel(null) }, [bookId])
+  const openAiSource = (s: AiSource, quote: string | null): boolean => {
     if (s.book_id !== bookId || !s.page) return false
-    const q = (s.selected && aiSel?.quote ? aiSel.quote : '').replace(/\s+/g, ' ').trim().slice(0, 30)
+    const q = (s.selected && quote ? quote : '').replace(/\s+/g, ' ').trim().slice(0, 30)
     look({ page: s.page, query: q || undefined, anywhere: true }, 'AI 引用的原文')
     return true
   }
