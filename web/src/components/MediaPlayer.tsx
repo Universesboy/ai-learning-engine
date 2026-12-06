@@ -112,7 +112,7 @@ export const MediaPlayer = forwardRef<PlayerHandle, Props>(function MediaPlayer(
     const ms = navigator.mediaSession
     if (!ms) return
     try {
-      ms.metadata = new MediaMetadata({ title, artist, album: 'AI Learning Engine',
+      ms.metadata = new MediaMetadata({ title, artist, album: '明辨',
         artwork: [{ src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' }] })
       const handlers: [MediaSessionAction, MediaSessionActionHandler][] = [
         ['play', () => el.current?.play()],
