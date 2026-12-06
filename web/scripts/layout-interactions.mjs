@@ -1,7 +1,8 @@
 // npm run layout:interactions: real-browser checks of the episode player (固定视频, 记一下 while scrolled down, jump
 // back to the player) at 1366×768, 390×844 and a phone on its side. Same local server as layout:audit.
 import { createRequire } from "node:module";
-const { chromium } = createRequire(import.meta.url)("playwright");
+let chromium;
+try { ({ chromium } = createRequire(import.meta.url)("playwright")); } catch { throw new Error("needs Playwright: npm i -g playwright && npx playwright install chromium"); }
 const b = await chromium.launch(); let fail = 0;
 const ok = (c, m) => { console.log(`${c ? "✓" : "✗"} ${m}`); if (!c) fail++; };
 for (const [w, h] of [[1366, 768], [390, 844], [844, 390]]) {
@@ -9,7 +10,8 @@ for (const [w, h] of [[1366, 768], [390, 844], [844, 390]]) {
   await p.goto("http://localhost:8000/videos/1", { waitUntil: "networkidle" });
   const bottom = async () => { await p.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight)); await p.waitForTimeout(250); };
   await bottom();
-  const st = () => p.evaluate(() => { const el = document.querySelector(".player-sticky"); const r = el.getBoundingClientRect(); const bar = el.querySelector(".note-bar")?.getBoundingClientRect(); return { cls: el.className, top: Math.round(r.top), barTop: bar ? Math.round(bar.top) : null }; });
+  const st = () => p.evaluate(() => { const el = document.querySelector(".player-sticky"); if (!el) return { cls: "", top: 0, barTop: null }; const r = el.getBoundingClientRect(); const bar = el.querySelector(".note-bar")?.getBoundingClientRect(); return { cls: el.className, top: Math.round(r.top), barTop: bar ? Math.round(bar.top) : null }; });
+  if (!(await p.$(".player-sticky .player-video, .player-sticky .embed-box"))) { ok(false, `${w}x${h} 页面上没有视频（需要导入一个视频）`); await p.close(); continue; }
   const s0 = await st();
   ok(s0.barTop !== null && s0.barTop >= -1 && s0.barTop < h, `${w}x${h} 翻到底「记一下」条仍在屏幕上 (bar top ${s0.barTop})`);
   // 记一下 while scrolled down
@@ -37,7 +39,7 @@ for (const [w, h] of [[1366, 768], [390, 844], [844, 390]]) {
   const chip = await p.$(".ep-learn .time-chip");
   if (chip && await chip.isVisible()) {
     await chip.click(); await p.waitForTimeout(900);
-    const r = await p.evaluate(() => { const v = document.querySelector(".player-sticky .player-video, .player-sticky .embed-box").getBoundingClientRect(); return { top: Math.round(v.top), bottom: Math.round(v.bottom) }; });
+    const r = await p.evaluate(() => { const v = document.querySelector(".player-sticky .player-video, .player-sticky .embed-box")?.getBoundingClientRect(); return v ? { top: Math.round(v.top), bottom: Math.round(v.bottom) } : { top: -9999 }; });
     ok(r.top >= -2 && r.top < h * 0.6, `${w}x${h} 点「▶ 00:00」跳转后视频回到屏幕上 (top ${r.top})`);
   } else console.log(`- ${w}x${h} 学习时间按钮不在当前标签，跳过`);
   await p.close();

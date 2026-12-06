@@ -835,23 +835,27 @@ h2 { font-weight: 700; }
    it (📌 固定视频, remembered on this device) or is writing a note under it; audio keeps its small control bar.
    2026-12-06: the sticky video covered 65–73% of a desktop screen and 51–66% of a phone. */
 .player-sticky.video:not(.pinned):not(.writing) { top: var(--bar-top, 0px); }
-.player-sticky.video.pinned:not(.writing) .player-video { max-height: 26vh; object-fit: contain; }
-.player-sticky.video.pinned:not(.writing) .embed-box { max-height: 26vh; width: min(100%, calc(26vh * 16 / 9)); margin-inline: auto; }
-/* pinned = compact: at least 45% of the screen keeps showing the page */
-.player-sticky.video.pinned:not(.writing) .player { padding: 8px 12px 6px; }
-.player-sticky.video.pinned:not(.writing) .player-video { margin-bottom: 4px; }
-.player-sticky.video.pinned:not(.writing) .player-times { display: none; }
-.player-sticky.video.pinned:not(.writing) .player-controls { margin-top: 0; gap: 8px; }
-.player-sticky.video.pinned:not(.writing) .pbtn { width: 40px; height: 40px; }
-.player-sticky.video.pinned:not(.writing) .pbtn.play { width: 44px; height: 44px; }
-.player-sticky.video.pinned:not(.writing) .pbtn svg { width: 24px; height: 24px; }
+/* pinned = compact, so at least 45% of the screen keeps showing the page; only where pinning works (see max-height below) */
+@media (min-height: 561px) {
+  .player-sticky.video.pinned:not(.writing) .player-video { max-height: 26vh; object-fit: contain; }
+  .player-sticky.video.pinned:not(.writing) .embed-box { max-height: 26vh; width: min(100%, calc(26vh * 16 / 9)); margin-inline: auto; }
+  .player-sticky.video.pinned:not(.writing) .player { padding: 8px 12px 6px; }
+  .player-sticky.video.pinned:not(.writing) .player-video { margin-bottom: 4px; }
+  .player-sticky.video.pinned:not(.writing) .player-times { display: none; }
+  .player-sticky.video.pinned:not(.writing) .player-controls { margin-top: 0; gap: 8px; }
+  .player-sticky.video.pinned:not(.writing) .pbtn { width: 40px; height: 40px; }
+  .player-sticky.video.pinned:not(.writing) .pbtn.play { width: 44px; height: 44px; }
+  .player-sticky.video.pinned:not(.writing) .pbtn svg { width: 24px; height: 24px; }
+  @media (max-width: 760px) {
+    .player-sticky.video.pinned:not(.writing) .player-video { max-height: 22vh; }
+    .player-sticky.video.pinned:not(.writing) .embed-box { max-height: 22vh; width: min(100%, calc(22vh * 16 / 9)); }
+  }
+}
 .note-pin { gap: 4px; height: 40px; padding: 0 12px; border-radius: 99px; font-size: 14px; }
 .note-pin.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
 @media (max-width: 760px) {
   .note-pin { width: 40px; padding: 0; justify-content: center; }
   .note-pin-label { display: none; }
-  .player-sticky.video.pinned:not(.writing) .player-video { max-height: 22vh; }
-  .player-sticky.video.pinned:not(.writing) .embed-box { max-height: 22vh; width: min(100%, calc(22vh * 16 / 9)); }
 }
 /* too short to share (a phone on its side, a small window): only the 记一下 bar (or the note box) stays on screen */
 @media (max-height: 560px) {

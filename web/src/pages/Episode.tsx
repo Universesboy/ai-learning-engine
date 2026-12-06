@@ -31,7 +31,17 @@ function stickyOffset() {
   return cs.position === 'sticky' ? Math.max(0, el.offsetHeight + Math.min(0, parseFloat(cs.top) || 0)) : 0
 }
 
-function Transcript({ cues, current, simplified, onPick, force, marks }: { cues: EpisodeDetail['cues']; current: number; simplified: boolean; onPick: (t: number) => void; force: number; marks: Set<number> }) {
+/** Brings a video that scrolled away above the 记一下 bar back into view; returns whether it scrolled. */
+function revealPlayer(el: HTMLElement | null) {
+  if (!el) return false
+  const top = el.getBoundingClientRect().top
+  if (top >= -1 && top <= window.innerHeight * 0.6) return false   // in view (pinned, audio, or near the top)
+  const before = el.previousElementSibling?.getBoundingClientRect().bottom ?? 0
+  window.scrollTo({ top: Math.max(0, before + window.scrollY - 8), behavior: 'smooth' })
+  return true
+}
+
+function Transcript({ cues, current, simplified, onPick, force, marks, holdWindow }: { cues: EpisodeDetail['cues']; current: number; simplified: boolean; onPick: (t: number) => void; force: number; marks: Set<number>; holdWindow: { current: number } }) {
   const box = useRef<HTMLDivElement>(null)
   const userScroll = useRef(0)
   const last = useRef(-1)
@@ -54,7 +64,9 @@ function Transcript({ cues, current, simplified, onPick, force, marks }: { cues:
       b.scrollTo({ top: node.offsetTop - b.clientHeight / 3, behavior: 'smooth' })
       return
     }
-    // phones: the transcript is part of the page; follow only while the reader is looking at it
+    // phones: the transcript is part of the page; follow only while the reader is looking at it, and not while the
+    // page is on its way back up to the video (a jump from a note or the 学习 tab)
+    if (Date.now() - holdWindow.current < 1500) return
     const top = stickyOffset()
     if (!isForced) {
       const r = b.querySelector<HTMLElement>(`[data-i="${prev}"]`)?.getBoundingClientRect()
@@ -227,6 +239,7 @@ export default function Episode({ type }: { type: SourceType }) {
   const [autoNext, setAutoNext] = useState(() => { try { return localStorage.getItem('auto-next') !== 'no' } catch { return true } })
   const [pinned, setPinned] = useState(() => { try { return localStorage.getItem(PIN_KEY) === 'yes' } catch { return false } })
   const stage = useRef<HTMLDivElement>(null)
+  const holdWindow = useRef(0)   // when jump() scrolled up to the video: the subtitles must not pull the page back down
   // the distance from the block's top to the 记一下 bar: an unpinned video sticks at minus that, so it scrolls away
   // with the page and only the bar (subtitles/想法 tabs, 记一下) stays on screen
   useEffect(() => {
@@ -258,7 +271,7 @@ export default function Episode({ type }: { type: SourceType }) {
     return null
   }, [d?.episode.id, tParam]) // eslint-disable-line react-hooks/exhaustive-deps
   // a citation link while already on this page (?t= changes) seeks without reloading
-  useEffect(() => { if (d && tParam != null) player.current?.seek(Number(tParam), false) }, [tParam]) // eslint-disable-line
+  useEffect(() => { if (d && tParam != null) { player.current?.seek(Number(tParam), false); revealPlayer(stage.current) } }, [tParam]) // eslint-disable-line
 
   const openNote = useCallback((speak = false) => {
     if (!d) return
@@ -316,12 +329,9 @@ export default function Episode({ type }: { type: SourceType }) {
   const jump = (t: number) => {
     player.current?.seek(t, true)
     setFollow(f => f + 1)
-    // a video that scrolled away above the 记一下 bar comes back into view (a pinned or audio player is already there)
-    const el = stage.current
-    if (el && (el.getBoundingClientRect().top < -1 || el.getBoundingClientRect().top > window.innerHeight * 0.6)) {
-      const before = el.previousElementSibling?.getBoundingClientRect().bottom ?? 0
-      window.scrollTo({ top: Math.max(0, before + window.scrollY - 8), behavior: 'smooth' })
-    }
+    // a video that scrolled away above the 记一下 bar comes back into view (a pinned or audio player is already there);
+    // the subtitles then follow inside their own box only. A tap on a subtitle line keeps the reader at that line.
+    if (revealPlayer(stage.current)) holdWindow.current = Date.now()
   }
   const isVideo = !!ep.embed || (type === 'video' && !!ep.media_url)
   const traditional = d.cues.some(c => c[2] !== c[3])
@@ -393,7 +403,7 @@ export default function Episode({ type }: { type: SourceType }) {
             )}
           </div>
           {d.cues.length
-            ? <Transcript cues={d.cues} current={current} simplified={simplified} force={follow} marks={marks} onPick={t => player.current?.seek(t, true)} />
+            ? <Transcript cues={d.cues} current={current} simplified={simplified} force={follow} marks={marks} holdWindow={holdWindow} onPick={t => player.current?.seek(t, true)} />
             : <p className="muted mt-3">还没有字幕。</p>}
         </section>
         <div className="stack">

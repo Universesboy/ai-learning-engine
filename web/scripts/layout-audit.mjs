@@ -4,7 +4,8 @@
 // imported: python scripts/import_podcasts.py --video fixtures/sample-video/sample.mp4 --title 样例
 // Playwright is not a dependency; Claude cloud sessions have it.
 import { createRequire } from "node:module";
-const { chromium } = createRequire(import.meta.url)("playwright");
+let chromium;
+try { ({ chromium } = createRequire(import.meta.url)("playwright")); } catch { throw new Error("needs Playwright: npm i -g playwright && npx playwright install chromium"); }
 const url = process.argv[2] || "http://localhost:8000/videos/1";
 if (!/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//.test(url)) throw new Error("layout:audit runs against a local server only");
 const shots = process.argv[3];
@@ -21,15 +22,18 @@ for (const [w,h] of VPS) {
     await p.evaluate((f) => window.scrollTo(0, (document.documentElement.scrollHeight - innerHeight) * f), f);
     await p.waitForTimeout(200);
     res.push(await p.evaluate(() => {
-      const vh = innerHeight; let cov = 0;
+      const vh = innerHeight; const spans = [];
       for (const el of document.querySelectorAll("body *")) {
         const s = getComputedStyle(el); if (s.position !== "fixed" && s.position !== "sticky") continue;
         const r = el.getBoundingClientRect(); if (r.height < 4 || r.bottom <= 0 || r.top >= vh || s.display === "none") continue;
         if (el.closest(".sidebar, nav.side, aside")) continue;
         if (s.position === "sticky" && Math.abs(r.top - (parseFloat(s.top) || 0)) > 1.5 && Math.abs(vh - r.bottom - (parseFloat(s.bottom)||0)) > 1.5) continue;
         if (r.left > innerWidth * 0.6 || r.right < innerWidth * 0.3) continue;
-        cov = Math.max(cov, 0); cov += Math.min(vh, r.bottom) - Math.max(0, r.top);
+        spans.push([Math.max(0, r.top), Math.min(vh, r.bottom)]);
       }
+      // union of the covered rows, so nested or overlapping pinned things count once
+      spans.sort((a, b) => a[0] - b[0]); let cov = 0, end = 0;
+      for (const [a, b] of spans) { if (b > end) { cov += b - Math.max(a, end); end = b; } }
       return Math.round(cov / vh * 100);
     }));
   }
