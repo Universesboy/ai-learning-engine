@@ -34,7 +34,7 @@ MEANING_WITH_WORDS = 0.45     # when the words themselves were found, only clear
 RELATED_MIN = 0.6             # a record in another book or document saying something close
 CONCEPT_MIN = 0.40
 INLINE_EMBED = 8              # a search embeds at most this many unindexed records itself; the rest go to the thread
-RETRY_AFTER = 600             # seconds: after the model failed to load, semantic work is skipped this long
+RETRY_AFTER = 120             # seconds: after the model failed to load, semantic work is skipped this long
 
 
 def _text(a: dict) -> str:
@@ -54,20 +54,24 @@ def _live_texts(con) -> list[tuple[int, str]]:
     return out
 
 
-def index(con, limit: int | None = None, embedder=None) -> int:
+def _index(con, limit: int | None = None, newest_first: bool = False, embedder=None) -> tuple[int, int]:
     """Embeds records that have no vector yet or whose text changed, and drops the vectors of records that are
-    deleted or have no text left. Returns how many were embedded."""
+    deleted or have no text left. Returns (embedded, still waiting)."""
     have = {r[0]: r[1] for r in con.execute("SELECT owner_id, hash FROM vectors WHERE kind=? AND model=?", (KIND, embed.MODEL))}
     live = _live_texts(con)
     gone = set(have) - {i for i, _ in live}
     if gone:
         con.executemany("DELETE FROM vectors WHERE kind=? AND owner_id=?", [(KIND, i) for i in gone])
         con.commit()
+        embed._cache.pop(KIND, None)
     todo = [(i, t) for i, t in live if have.get(i) != embed._hash(t)]
+    if newest_first:
+        todo.sort(key=lambda x: -x[0])
+    waiting = len(todo)
     if limit is not None:
         todo = todo[:limit]
     if not todo:
-        return 0
+        return 0, waiting
     emb = embedder or _embedder()
     for s in range(0, len(todo), 32):
         part = todo[s:s + 32]
@@ -75,13 +79,13 @@ def index(con, limit: int | None = None, embedder=None) -> int:
         con.executemany("INSERT OR REPLACE INTO vectors(kind, owner_id, model, hash, vec) VALUES (?,?,?,?,?)",
                         [(KIND, i, embed.MODEL, embed._hash(t), v.astype(np.float32).tobytes()) for (i, t), v in zip(part, vecs)])
         con.commit()
-    return len(todo)
+        embed._cache.pop(KIND, None)   # a replaced row can reuse the rowid the cache key was taken from
+    return len(todo), waiting - len(todo)
 
 
-def pending(con) -> int:
-    """Records whose vector is missing or out of date."""
-    have = {r[0]: r[1] for r in con.execute("SELECT owner_id, hash FROM vectors WHERE kind=? AND model=?", (KIND, embed.MODEL))}
-    return sum(1 for i, t in _live_texts(con) if have.get(i) != embed._hash(t))
+def index(con, limit: int | None = None, embedder=None) -> int:
+    """Embeds what is missing or changed (see _index). Returns how many were embedded."""
+    return _index(con, limit, embedder=embedder)[0]
 
 
 _down_until = 0.0
@@ -91,6 +95,8 @@ def _embedder():
     """The embedding model, or EmbedderDown for a while after it failed to load (no model, no network), so that
     every save and keystroke does not try again."""
     global _down_until
+    if embed._model is not None:   # loaded, or set by hand (tests, a model that came back)
+        return embed._model
     if time.monotonic() < _down_until:
         raise EmbedderDown()
     try:
@@ -144,11 +150,10 @@ def index_later(con) -> None:
 
 
 def _top_up(con) -> None:
-    """Before a search: embed a few unindexed records here, and hand the rest to the background thread."""
-    if _bg_lock.locked():   # the thread is on it; don't embed the same rows twice
-        return
-    index(con, limit=INLINE_EMBED)
-    if pending(con):
+    """Before a search: embed the newest few unindexed records here (what was just saved is what gets searched
+    for), and hand the rest to the background thread."""
+    _, waiting = _index(con, limit=INLINE_EMBED, newest_first=True)
+    if waiting:
         index_later(con)
 
 
@@ -206,14 +211,18 @@ def search(con, q: str = "", kind: str | None = None, color: str | None = None, 
         return out
     # only live records that pass the filters compete for the nearest places
     allowed = _ids(con, kind, color, tag, book_id, doc_path, open_questions) - {a["id"] for a in items}
-    cands = embed.nearest(con, KIND, vec, k=max(0, limit - len(items)), allowed=allowed) if allowed else []
+    room = limit - len(items)
+    cands = embed.nearest(con, KIND, vec, k=room, allowed=allowed) if allowed and room > 0 else []
     cands = [(i, sc) for i, sc in cands if sc >= MEANING_MIN]
     floor = MEANING_WITH_WORDS if items else MEANING_MIN
     cut = max(floor, cands[0][1] * MEANING_REL) if cands else 1
     for oid, score in cands:
         if score < cut:
             break
-        items.append({**annotations.get(con, oid), "match": "meaning", "score": round(score, 3)})
+        try:
+            items.append({**annotations.get(con, oid), "match": "meaning", "score": round(score, 3)})
+        except KeyError:
+            continue
     out["concepts"] = _concepts_near(con, vec)
     return out
 
@@ -302,8 +311,12 @@ def archive(con, book_id: int | None = None, doc_path: str | None = None) -> dic
         for oid, sc in embed.nearest(con, KIND, v, k=4, allowed=elsewhere):
             if sc >= RELATED_MIN and (oid not in other or other[oid][0] < sc):
                 other[oid] = (sc, i)
-    related = [{**annotations.get(con, oid), "score": round(sc, 3), "near": near}
-               for oid, (sc, near) in sorted(other.items(), key=lambda kv: -kv[1][0])[:12]]
+    related = []
+    for oid, (sc, near) in sorted(other.items(), key=lambda kv: -kv[1][0])[:12]:
+        try:
+            related.append({**annotations.get(con, oid), "score": round(sc, 3), "near": near})
+        except KeyError:   # gone meanwhile
+            continue
     out["related"] = related
     centre = np.mean(np.vstack(list(vecs.values())), axis=0)
     centre /= (np.linalg.norm(centre) or 1)
