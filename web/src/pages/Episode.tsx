@@ -8,7 +8,7 @@ import { JobPanel } from '../components/JobPanel'
 import { MediaPlayer, PlayerHandle } from '../components/MediaPlayer'
 import { EmbedPlayer } from '../components/EmbedPlayer'
 import { CategoryPicker, NextUp, PlaylistMenu, playlistLink, useNextUp } from '../components/Organize'
-import { NoteComposer, NoteContext, NoteItem } from '../components/Notes'
+import { ComposerHandle, NoteComposer, NoteContext, NoteItem } from '../components/Notes'
 import { EpisodeDetail, SourceType, SOURCE_LABEL, fmtDuration, fmtTime } from '../media'
 import { useVoiceMode } from '../voice'
 
@@ -35,13 +35,13 @@ function Transcript({ cues, current, simplified, onPick, force, marks }: { cues:
   const forced = useRef(force)
   useEffect(() => {
     const b = box.current
+    if (b && b.offsetParent === null) return   // hidden (another tab on phones): keep the jump for when it shows again
     const prev = last.current
     last.current = current
     // a jump, or the first line once the page opens mid-episode (resume, a citation link)
     const isForced = forced.current !== force || (prev < 0 && current > 0)
     forced.current = force
-    // offsetParent is null while the transcript is hidden (another tab on phones)
-    if (!b || b.offsetParent === null || current < 0 || (!isForced && Date.now() - userScroll.current < 6000)) return
+    if (!b || current < 0 || (!isForced && Date.now() - userScroll.current < 6000)) return
     const node = b.querySelector<HTMLElement>(`[data-i="${current}"]`)
     if (!node) return
     if (b.scrollHeight > b.clientHeight + 1) {   // wide screens: the transcript scrolls in its own box
@@ -202,6 +202,7 @@ export default function Episode({ type }: { type: SourceType }) {
   const [simplified, setSimplified] = useState(() => { try { return localStorage.getItem('cue-script') !== 'orig' } catch { return true } })
   const [composer, setComposer] = useState<NoteContext | null>(null)
   const [composerVoice, setComposerVoice] = useState(false)
+  const composerRef = useRef<ComposerHandle>(null)
   const [tabPick, setTab] = useState<Tab | null>(null)   // phones show one of 字幕 / 想法 / 学习 at a time
   const voiceMode = useVoiceMode()
   const [editing, setEditing] = useState(false)
@@ -235,6 +236,7 @@ export default function Episode({ type }: { type: SourceType }) {
 
   const openNote = useCallback((speak = false) => {
     if (!d) return
+    if (composer) { if (speak) composerRef.current?.startVoice(); else composerRef.current?.focus(); return }
     const p = player.current
     const known = p?.timeKnown ?? false
     const t = p && (known || p.time() > 0) ? p.time() : null
@@ -243,8 +245,18 @@ export default function Episode({ type }: { type: SourceType }) {
     if (p?.playing() && pauseOnNote) { p.pause(); resumeAfter.current = true }
     // rendered now and focused inside this tap: iPhone shows the keyboard only for a focus made during the tap
     flushSync(() => { setComposer({ bookId: d.episode.id, t, timeKnown: known, quote: i >= 0 ? d.cues[i][3] : null }); setComposerVoice(speak) })
-    if (!speak) document.querySelector<HTMLTextAreaElement>('.note-composer .nc-body')?.focus({ preventScroll: true })
-  }, [d, pauseOnNote])
+    if (speak) composerRef.current?.startVoice(); else composerRef.current?.focus()
+  }, [d, pauseOnNote, composer])
+  // while writing on a phone the keyboard covers part of the screen: the sticky block is kept within what is visible
+  // (visualViewport), and scrolls inside itself, so 保存 can always be reached
+  useEffect(() => {
+    const vv = window.visualViewport
+    if (!composer || !vv) return
+    const root = document.documentElement
+    const set = () => root.style.setProperty('--vvh', `${Math.round(vv.height)}px`)
+    set(); vv.addEventListener('resize', set)
+    return () => { vv.removeEventListener('resize', set); root.style.removeProperty('--vvh') }
+  }, [!!composer]) // eslint-disable-line react-hooks/exhaustive-deps
   const closeNote = (saved: boolean) => {
     setComposer(null)
     if (saved) reload()
@@ -275,6 +287,7 @@ export default function Episode({ type }: { type: SourceType }) {
   const tab: Tab = tabPick ?? (d.cues.length ? 'script' : 'notes')
   const goTab = (t: Tab) => {
     setTab(t)
+    if (t === 'script') setFollow(f => f + 1)   // back on the subtitles: show the line playing now
     // the new tab starts right under the sticky player, not wherever the old one was scrolled to
     const g = document.querySelector<HTMLElement>('.ep-grid')
     const top = g ? g.getBoundingClientRect().top - stickyOffset() - 8 : 0
@@ -311,7 +324,7 @@ export default function Episode({ type }: { type: SourceType }) {
               onEnded={onEnded} autoPlay={autoPlay} />
           : <div className="empty">这一集没有登记媒体文件。</div>}
         {composer
-          ? <NoteComposer ctx={composer} autoVoice={composerVoice} onSaved={() => closeNote(true)} onClose={() => closeNote(false)} />
+          ? <NoteComposer ref={composerRef} ctx={composer} speak={composerVoice} voiceMode={voiceMode} onSaved={() => closeNote(true)} onClose={() => closeNote(false)} />
           : (
             <div className="note-bar">
               <div className="theme-switch ep-tabs" role="group" aria-label="下面显示">
@@ -320,7 +333,7 @@ export default function Episode({ type }: { type: SourceType }) {
               {d.notes.length > 0 && <button className="link-btn note-count" onClick={showNotes}>已记 {d.notes.length} 条</button>}
               <span className="spacer" />
               {voiceMode && voiceMode !== 'none' && <button className="btn note-mic" onClick={() => openNote(true)} aria-label="说一段想法">🎙</button>}
-              <button className="btn primary note-btn" onClick={() => openNote()} aria-keyshortcuts="N">✎ 记一下<kbd className="kbd-hint">N</kbd></button>
+              <button className="btn primary note-btn" onClick={() => openNote()} aria-keyshortcuts="N">✎ 记<span className="note-btn-more">一下</span><kbd className="kbd-hint">N</kbd></button>
             </div>
           )}
       </div>

@@ -65,8 +65,9 @@ export function useVoiceMode() {
 }
 export interface VoiceResult { text: string; key?: string }
 
-export function useVoice(onText: (r: VoiceResult) => void) {
-  const [mode, setMode] = useState<VoiceMode | null>(null)
+/** known: the mode when the caller already has it, so start() works in the very tap that opens the box */
+export function useVoice(onText: (r: VoiceResult) => void, known?: VoiceMode | null) {
+  const [mode, setMode] = useState<VoiceMode | null>(known ?? null)
   const [state, setState] = useState<'idle' | 'recording' | 'transcribing'>('idle')
   const [seconds, setSeconds] = useState(0)
   const [interim, setInterim] = useState('')

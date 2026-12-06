@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, fmtDateTime, patch, post } from '../api'
 import { Note, NoteVersion, STANCES, Stance, fmtTime, parseTime, sourceLink, stanceLabel } from '../media'
-import { useVoice } from '../voice'
+import { VoiceMode, useVoice } from '../voice'
 
 const parseTags = (s: string) => Array.from(new Set(s.split(/[\s,，、#]+/).map(t => t.trim()).filter(Boolean))).slice(0, 12)
 
@@ -12,7 +12,10 @@ export interface NoteContext { bookId: number | null; t: number | null; timeKnow
  * 记一下: one thought, typed or spoken. The second and the subtitle line playing are filled in when the
  * composer opens (the server fills the line too if it is missing). A draft survives closing the box by accident.
  */
-export function NoteComposer({ ctx, onSaved, onClose, autoVoice }: { ctx: NoteContext; onSaved: (n: Note) => void; onClose: () => void; autoVoice?: boolean }) {
+export interface ComposerHandle { focus(): void; startVoice(): void }
+
+export const NoteComposer = forwardRef<ComposerHandle, { ctx: NoteContext; onSaved: (n: Note) => void; onClose: () => void; voiceMode?: VoiceMode | null; speak?: boolean }>(
+  function NoteComposer({ ctx, onSaved, onClose, voiceMode, speak }, ref) {
   const draftKey = `note-draft:${ctx.bookId ?? 'free'}`
   const [body, setBody] = useState(() => { try { return localStorage.getItem(draftKey) ?? '' } catch { return '' } })
   const [stance, setStance] = useState<Stance | null>(null)
@@ -27,7 +30,9 @@ export function NoteComposer({ ctx, onSaved, onClose, autoVoice }: { ctx: NoteCo
   const voice = useVoice(r => {
     if (r.text) { setBody(b => (b && !/\s$/.test(b) ? b + ' ' : b) + r.text); setOrigin('voice') }
     if (r.key) setVoiceKey(r.key)
-  })
+  }, voiceMode)
+  // called by the opener inside the tap itself: iPhone shows the keyboard, and Safari lets recording start, only then
+  useImperativeHandle(ref, () => ({ focus: () => box.current?.focus({ preventScroll: true }), startVoice: () => { if (voice.state === 'idle') voice.start() } }))
   useEffect(() => { try { body ? localStorage.setItem(draftKey, body) : localStorage.removeItem(draftKey) } catch { /* private mode */ } }, [body, draftKey])
   const panel = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -38,15 +43,8 @@ export function NoteComposer({ ctx, onSaved, onClose, autoVoice }: { ctx: NoteCo
       const top = el.getBoundingClientRect().top
       if (top < 0 || top > window.innerHeight * 0.6) window.scrollTo({ top: top + window.scrollY - 8, behavior: 'smooth' })
     }
-    if (!autoVoice) box.current?.focus({ preventScroll: true })
+    if (!speak) box.current?.focus({ preventScroll: true })
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
-  // 说一段 from the player bar: start recording as soon as the way to record is known
-  const autoStarted = useRef(false)
-  useEffect(() => {
-    if (!autoVoice || autoStarted.current || !voice.mode) return
-    autoStarted.current = true
-    if (voice.mode === 'none') box.current?.focus({ preventScroll: true }); else voice.start()
-  }, [autoVoice, voice.mode]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const save = async () => {
     if (!body.trim() || busy) return
@@ -64,7 +62,7 @@ export function NoteComposer({ ctx, onSaved, onClose, autoVoice }: { ctx: NoteCo
   }
   const rec = voice.state === 'recording'
   return (
-    <div ref={panel} className="note-composer panel fade-in" role="dialog" aria-label="记一下">
+    <div ref={panel} className="note-composer panel fade-in" role="dialog" aria-label="记一下" onKeyDown={e => { if (e.key === 'Escape') onClose() }}>
       <div className="row nc-head">
         {ctx.bookId != null && (
           <label className="nc-time">
@@ -79,7 +77,7 @@ export function NoteComposer({ ctx, onSaved, onClose, autoVoice }: { ctx: NoteCo
       {ctx.quote && <blockquote className="nc-quote">{ctx.quote}</blockquote>}
       <textarea ref={box} className="input nc-body" rows={4} value={body} onChange={e => { setBody(e.target.value); if (origin === 'typed' && e.nativeEvent instanceof InputEvent && (e.nativeEvent as InputEvent).inputType === 'insertFromDictation') setOrigin('dictation') }}
         placeholder="我的想法：同意什么、不同意什么、想到了什么……" aria-label="想法"
-        onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save() } if (e.key === 'Escape') onClose() }} />
+        onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save() } }} />
       {voice.interim && <p className="faint">{voice.interim}</p>}
       <div className="chips nc-stance" role="group" aria-label="标记">
         {STANCES.map(([k, l]) => <button key={k} type="button" className={`chip${stance === k ? ' on' : ''}`} aria-pressed={stance === k} onClick={() => setStance(s => s === k ? null : k)}>{l}</button>)}
@@ -101,7 +99,7 @@ export function NoteComposer({ ctx, onSaved, onClose, autoVoice }: { ctx: NoteCo
       {(err || voice.error) && <p className="error">{err || voice.error}</p>}
     </div>
   )
-}
+})
 
 /** One saved note: its words, where it came from, edit with a reason, history, delete / restore. */
 export function NoteItem({ n, onJump, onChange, showSource }: { n: Note; onJump?: (t: number) => void; onChange: () => void; showSource?: boolean }) {

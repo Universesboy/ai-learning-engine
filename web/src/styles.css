@@ -556,8 +556,9 @@ a.ep-row:hover .ep-row-title { color: var(--accent); }
 .note-bar { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
 .ep-tabs { display: none; }
 .note-bar > :not(.spacer) { flex: none; }
+.note-bar > .ep-tabs { flex: 0 1 auto; min-width: 0; }
 .note-count { font-size: 13px; white-space: nowrap; }
-.note-btn { height: 40px; padding: 0 16px; font-size: 15px; font-weight: 600; border-radius: 99px; }
+.note-btn { gap: 0; height: 40px; padding: 0 16px; font-size: 15px; font-weight: 600; border-radius: 99px; }
 .note-mic { width: 40px; height: 40px; padding: 0; border-radius: 50%; font-size: 17px; justify-content: center; }
 .kbd-hint { margin-left: 8px; padding: 0 5px; font: 600 11px/16px var(--font); border: 1px solid currentColor; border-radius: 4px; opacity: .65; }
 .note-composer { position: relative; margin: -4px 0 20px; display: grid; gap: 10px; border-color: var(--accent); }
@@ -609,6 +610,11 @@ a.ep-row:hover .ep-row-title { color: var(--accent); }
   .note-count, .kbd-hint { display: none; }
   .player-sticky .note-composer { margin: 6px 8px 0; padding: 12px; gap: 8px; }
   .player-sticky .nc-body { min-height: 76px; }
+  /* writing: smaller video, no player controls (playback is paused), and never taller than the visible screen */
+  .player-sticky:has(.note-composer) { max-height: var(--vvh, 100dvh); overflow-y: auto; overscroll-behavior: contain; }
+  .player-sticky:has(.note-composer) .player-video { max-height: 24vh; object-fit: contain; }
+  .player-sticky:has(.note-composer) .embed-box { max-height: 24vh; width: min(100%, calc(24vh * 16 / 9)); }
+  .player-sticky:has(.note-composer) .player.video .player-bar { display: none; }
   .ep-grid[data-tab="script"] .ep-notes, .ep-grid[data-tab="script"] .ep-learn,
   .ep-grid[data-tab="notes"] .ep-script, .ep-grid[data-tab="notes"] .ep-learn,
   .ep-grid[data-tab="learn"] .ep-script, .ep-grid[data-tab="learn"] .ep-notes { display: none; }
@@ -812,3 +818,10 @@ h2 { font-weight: 700; }
 .filter-selects .select.small { height: 32px; font-size: 13px; padding: 0 28px 0 10px; width: auto; }
 .chip.on .num.faint { color: inherit; opacity: .75; }
 .ep-tile { color: color-mix(in srgb, var(--tone) 40%, var(--ink)); }
+
+/* very narrow phones (iPhone SE 1st gen, 320px): the 记一下 bar must still fit on one line */
+@media (max-width: 370px) {
+  .note-btn-more { display: none; }
+  .ep-tabs button { padding: 6px 8px; }
+  .note-btn { padding: 0 12px; }
+}
