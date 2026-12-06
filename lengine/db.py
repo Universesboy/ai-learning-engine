@@ -405,9 +405,38 @@ def _m11_annotations(con) -> None:
                 "BEGIN SELECT RAISE(ABORT, '阅读记录只能软删除'); END")
 
 
+def _m12_record_review(con) -> None:
+    """回顾: the learner's highlights, notes and questions come back in 今日复习 on a forgetting curve.
+    record_cards holds one FSRS card per record (created on its first review; a record without one is new).
+    record_reviews logs every review, append-only: how well the learner remembered it, and, when they wrote down
+    how they see it now, the new 想法 record that holds those words (reflection_id)."""
+    _script(con, """
+    CREATE TABLE IF NOT EXISTS record_cards (
+      annotation_id INTEGER PRIMARY KEY REFERENCES annotations(id),
+      state TEXT NOT NULL, due TEXT NOT NULL,
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_record_cards_due ON record_cards(due);
+    CREATE TABLE IF NOT EXISTS record_reviews (
+      id INTEGER PRIMARY KEY,
+      annotation_id INTEGER NOT NULL REFERENCES annotations(id),
+      rating TEXT NOT NULL,
+      reflection_id INTEGER REFERENCES annotations(id),
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_record_reviews_ann ON record_reviews(annotation_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_record_reviews_day ON record_reviews(created_at)
+    """)
+    con.execute("CREATE TRIGGER IF NOT EXISTS record_reviews_no_update BEFORE UPDATE ON record_reviews "
+                "BEGIN SELECT RAISE(ABORT, '回顾记录只追加'); END")
+    con.execute("CREATE TRIGGER IF NOT EXISTS record_reviews_no_delete BEFORE DELETE ON record_reviews "
+                "BEGIN SELECT RAISE(ABORT, '回顾记录只追加'); END")
+
+
 MIGRATIONS = [_m1_book_metadata_and_chapter_scoped_keys, _m2_processing_pipeline, _m3_knowledge_links,
               _m4_mastery_dimensions, _m5_tutor_and_profile, _m6_shelf, _m7_media_sources, _m8_notes_and_uploads,
-              _m9_media_categories_playlists, _m10_reader, _m11_annotations]
+              _m9_media_categories_playlists, _m10_reader, _m11_annotations,
+              _m12_record_review]
 SCHEMA_VERSION = len(MIGRATIONS)
 
 

@@ -28,3 +28,8 @@
   .rec-src { max-width: 14em; }
 }
 .arch-ai-points { margin: 4px 0 0; padding-left: 18px; font-size: 13.5px; line-height: 1.6; display: flex; flex-direction: column; gap: 4px; }
+
+/* 今日复习: looking back at one's own records */
+.recall-card .rec-quote { font-size: 16px; }
+.recall-views, .recall-list { margin: 4px 0 0; padding-left: 18px; display: grid; gap: 4px; }
+.recall-list li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

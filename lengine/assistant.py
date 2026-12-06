@@ -19,6 +19,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -66,6 +67,12 @@ Be concrete: an action, a test, a habit, tied to what they wrote."""),
 author's claim (cite [S…]), what the learner has written so far [M…], tensions or contradictions between them,
 counter-evidence from other sources, and 3-5 sharp questions (type "question") that would decide the matter.
 End without a verdict."""),
+    "wrapup": ("读完总结", """The learner finished (or paused) this text. From THEIR records — each [S…] is a
+passage they marked (the author's words) and the [M…] with the same number is what they wrote about it —
+summarize what they took from it: the main ideas they engaged with (cite), how their own thinking moved, and
+where their notes disagree with the author. Then return "actions": 2-5 concrete next steps tied to their records
+(cite them), each something they can do in the next week or month ("when"). Put their open questions and what
+the records don't cover in "gaps". Do not add ideas from the text they did not mark."""),
     "ask": ("提问", """Answer the learner's question about the passage or the text, using only the sources.
 If the sources do not answer it, say so in "gaps"."""),
 }
@@ -77,7 +84,7 @@ SYSTEM = """You are a reading assistant for one learner. You work ONLY from the 
 [G…] the learner's growth notes. No outside knowledge presented as fact, no web.
 Task: {task}
 Return JSON: {{"summary": "one or two sentences", "points": [{{"text": "...", "type": "fact|author|inference|hypothesis|question",
- "cites": ["S1"], "quote": "copied EXACTLY from one cited source, 8-80 characters"}}], "gaps": "what the sources do not cover, or empty"}}
+ "cites": ["S1"], "quote": "copied EXACTLY from one cited source, 8-80 characters"}}], "gaps": "what the sources do not cover, or empty"{actions}}}
 Rules:
 - type "fact" = what the text literally states; "author" = the author's opinion or argument; "inference" = your
   own reasoning from the sources; "hypothesis" = a guess that would need checking; "question" = a question for
@@ -85,6 +92,8 @@ Rules:
 - "fact" and "author" points MUST cite sources and carry an exact quote from one of them. Other types cite when
   they rest on a source.
 - Quote the learner's notes [M…] as theirs ("你写过…"); never rewrite or correct them.
+- Never write source ids (S1, M3, …) inside "text", "summary" or "gaps": put them only in "cites". Refer to
+  a note as "你写的…" or by what it says.
 - 4-9 points, each one or two sentences. Write in Chinese."""
 
 
@@ -165,6 +174,8 @@ def gather(con, *, task: str, book_id: int | None, doc_path: str | None, quote: 
     if (book_id is None) == (doc_path is None):
         raise AssistantError("要指明是哪本书或哪篇文档")
     quote, question = (quote or "").strip()[:2000], (question or "").strip()[:1000]
+    if task == "wrapup":
+        return _gather_wrapup(con, book_id, doc_path)
     if task == "ask" and not question:
         raise AssistantError("先写下你的问题")
     if not quote and not question:
@@ -223,9 +234,47 @@ def gather(con, *, task: str, book_id: int | None, doc_path: str | None, quote: 
             "question": question, "sources": src}
 
 
+WRAPUP_RECORDS = 30
+
+
+def _gather_wrapup(con, book_id: int | None, doc_path: str | None) -> dict:
+    """读完总结: the learner's records on this text, each as the passage they marked [S n] and what they wrote [M n]."""
+    from . import annotations
+    if book_id is not None:
+        b = con.execute("SELECT title FROM books WHERE id=?", (book_id,)).fetchone()
+        if not b:
+            raise AssistantError("没有这本书")
+        title = b["title"]
+    else:
+        _doc_text(doc_path)
+        title = doc_path.rsplit("/", 1)[-1].removesuffix(".md")
+    items = [a for a in annotations.for_source(con, book_id=book_id, doc_path=doc_path) if not a.get("deleted_at")]
+    if not items:
+        raise AssistantError("这里还没有阅读记录：先划线、写批注或想法，再来总结")
+    # the ones with the learner's own words first, then the rest in reading order, up to WRAPUP_RECORDS
+    items.sort(key=lambda a: (not (a.get("note") or {}).get("body"), a.get("page") or 0, a["id"]))
+    items = sorted(items[:WRAPUP_RECORDS], key=lambda a: (a.get("page") or 0, a["id"]))
+    src: list[dict] = []
+    quotes: set[str] = set()   # a later 想法 on a passage already marked: the passage once
+    for n, a in enumerate(items, 1):
+        meta = {"annotation_id": a["id"], "book_id": book_id, "doc_path": doc_path, "title": title, "page": a.get("page")}
+        q = (a.get("quote") or "").strip()
+        if q and q not in quotes:
+            quotes.add(q)
+            src.append({"id": f"S{n}", "text": a["quote"][:600], **meta})
+        body = (a.get("note") or {}).get("body") or ""
+        kind = {"question": "（疑问）", "favorite": "（收藏）"}.get(a["kind"], "")
+        if body.strip() or kind:
+            src.append({"id": f"M{n}", "text": (kind + body)[:600], **meta})
+    stamp = max((a.get("updated_at") or a.get("created_at") or "") for a in items)
+    return {"task": "wrapup", "book_id": book_id, "doc_path": doc_path, "title": title, "quote": "",
+            "question": "", "version": f"{len(items)}/{stamp}", "sources": src}
+
+
 def prompt(g: dict) -> tuple[str, str]:
     label, how = TASKS[g["task"]]
-    system = SYSTEM.format(task=f"{label}. {how}")
+    system = SYSTEM.format(task=f"{label}. {how}", actions=', "actions": [{"text": "...", "when": "...", "cites": ["M1"]}]'
+                           if g["task"] == "wrapup" else "")
     blocks = []
     for s in g["sources"]:
         where = " | ".join(x for x in (f"《{s['title']}》" if s.get("title") else "", s.get("chapter") or "",
@@ -314,11 +363,36 @@ def _check(points, by_id: dict[str, dict]) -> list[dict]:
         if typ in NEEDS_QUOTE and ok and not any(c[0] in "SB" for c in found):
             typ = "inference"   # the quote is the learner's own note or growth file, not what a book says
         if typ in NEEDS_QUOTE and not ok:
-            out.append({"text": str(p["text"]).strip(), "type": typ, "cites": [], "quote": "", "verified": False})
+            out.append({"text": _plain(p["text"]), "type": typ, "cites": [], "quote": "", "verified": False})
         else:
-            out.append({"text": str(p["text"]).strip(), "type": typ, "cites": cites, "quote": quote if ok else "",
+            out.append({"text": _plain(p["text"]), "type": typ, "cites": cites, "quote": quote if ok else "",
                         "verified": ok or typ not in NEEDS_QUOTE})
     return out
+
+
+_ID = r"(?<![A-Za-z0-9])[SBMG]\d{1,3}(?![A-Za-z0-9])"
+_IDS_PAREN = re.compile(rf"\s*[（(\[]\s*{_ID}(?:\s*[、,，和与/]\s*{_ID})*\s*[)）\]]")
+_IDS_BARE = re.compile(rf"{_ID}(?:\s*[、,，和与/]\s*{_ID})*")
+_ID_WORD = {"S": "原文", "B": "书库里的书", "M": "你的记录", "G": "你的成长笔记"}
+
+
+def _plain(text) -> str:
+    """The model sometimes names sources by id in its prose; the ids belong in cites (the reader sees chips there).
+    "(S7)" goes; a bare "M3" in a sentence becomes what it is ("你的记录")."""
+    t = _IDS_PAREN.sub("", str(text or ""))
+    return _IDS_BARE.sub(lambda m: _ID_WORD[m.group(0)[0]], t).strip()
+
+
+def _actions(actions, by_id: dict[str, dict]) -> list[dict]:
+    """读完总结's next steps: kept only when they rest on the learner's records (an unsupported one is dropped)."""
+    out = []
+    for a in actions or []:
+        if not isinstance(a, dict) or not str(a.get("text", "")).strip():
+            continue
+        cites = [c for c in (a.get("cites") or []) if isinstance(c, str) and c in by_id]
+        if cites:
+            out.append({"text": _plain(a["text"]), "when": str(a.get("when") or "").strip()[:40], "cites": cites})
+    return out[:5]
 
 
 def get(con, out_id: int) -> dict:
@@ -361,7 +435,7 @@ def listing(con, book_id: int | None = None, doc_path: str | None = None, saved_
 
 
 def _key(g: dict) -> str:
-    return hashlib.sha1(json.dumps([g["task"], g["book_id"], g["doc_path"], g["quote"], g["question"]],
+    return hashlib.sha1(json.dumps([g["task"], g["book_id"], g["doc_path"], g["quote"], g["question"], g.get("version")],
                                    ensure_ascii=False).encode()).hexdigest()
 
 
@@ -437,8 +511,9 @@ def _run_locked(con, llm: LLM, out_id: int, g: dict) -> None:
         data = complete_json(llm, system, user, PURPOSE, book_id=g["book_id"])
         by_id = {s["id"]: s for s in g["sources"]}
         points = _check(data.get("points"), by_id)
-        result = {"summary": str(data.get("summary") or "").strip(), "points": points,
-                  "gaps": str(data.get("gaps") or "").strip(),
+        result = {"summary": _plain(data.get("summary")), "points": points,
+                  "gaps": _plain(data.get("gaps")),
+                  **({"actions": _actions(data.get("actions"), by_id)} if g["task"] == "wrapup" else {}),
                   "stats": {"points": len(points), "verified": sum(1 for p in points if p["verified"] and p["cites"])}}
         status, body = "draft", json.dumps(result, ensure_ascii=False)
     except Exception as e:

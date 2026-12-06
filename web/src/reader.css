@@ -412,3 +412,8 @@
 /* .rd-root button drops borders; the AI panel's buttons need theirs back */
 .rd-ai-tasks .rd-btn, .rd-ai-card footer .rd-btn { border: 1px solid var(--rd-line); border-radius: 8px; }
 .rd-ai-src mark { background: color-mix(in srgb, #f5d547 45%, transparent); color: inherit; border-radius: 2px; }
+
+.rd-ai-h { margin: 10px 0 4px; font-size: 13px; }
+.rd-ai-actions .rd-btn.small { margin-left: 6px; padding: 1px 8px; font-size: 12px; border: 1px solid var(--rd-line); border-radius: 8px; }
+.arch-wrapup .rd-ai.inline { max-height: none; margin: 0; }
+.rd-ai-card footer .rd-btn, .rd-ai-actions .rd-btn { white-space: nowrap; }

@@ -13,7 +13,7 @@ import re
 import sqlite3
 from datetime import datetime, time, timezone
 
-from . import mastery, practice, review
+from . import mastery, practice, recall, review
 from .db import rows
 
 DAILY_LIMIT = int(os.environ.get("REVIEW_DAILY_LIMIT", "20"))
@@ -27,7 +27,8 @@ def _start_of_day_utc(now: datetime) -> str:
 
 def answered_today(con: sqlite3.Connection, now: datetime | None = None) -> int:
     now = now or datetime.now(timezone.utc)
-    return con.execute("SELECT count(*) FROM attempts WHERE created_at >= ?", (_start_of_day_utc(now),)).fetchone()[0]
+    n = con.execute("SELECT count(*) FROM attempts WHERE created_at >= ?", (_start_of_day_utc(now),)).fetchone()[0]
+    return n + recall.reviewed_today(con, now)   # a look back at one of the learner's records counts as one
 
 
 def queue(con: sqlite3.Connection, now: datetime | None = None, book_id: int | None = None) -> list[dict]:
@@ -81,16 +82,28 @@ def today(con: sqlite3.Connection, now: datetime | None = None, book_id: int | N
     now = now or datetime.now(timezone.utc)
     done = answered_today(con, now)
     q = queue(con, now, book_id)
-    return {"limit": DAILY_LIMIT, "done": done, "remaining": max(0, DAILY_LIMIT - done), "queue": q}
+    rec_left = max(0, recall.RECORDS_PER_DAY - recall.reviewed_today(con, now))
+    recs = recall.due(con, now, limit=rec_left) if rec_left and not book_id else []
+    return {"limit": DAILY_LIMIT, "done": done, "remaining": max(0, DAILY_LIMIT - done), "queue": q,
+            "records": [{"id": r["record"]["id"], "kind": r["record"]["kind"], "quote": r["record"]["quote"][:80],
+                         "text": ((r["record"].get("note") or {}).get("body") or "")[:80],
+                         "source_title": r["record"].get("source_title"), "new": r["new"]} for r in recs],
+            "records_per_day": recall.RECORDS_PER_DAY}
 
 
-def next_item(con: sqlite3.Connection, llm_factory, skip: list[int] | None = None, now: datetime | None = None) -> dict:
-    """The next question of today's review, writing it only if no open one exists for that dimension."""
+def next_item(con: sqlite3.Connection, llm_factory, skip: list[int] | None = None, now: datetime | None = None,
+              skip_records: list[int] | None = None) -> dict:
+    """The next question of today's review, writing it only if no open one exists for that dimension. Every
+    fourth turn (or when no question is left) it is one of the learner's own records to look back at."""
     now = now or datetime.now(timezone.utc)
     t = today(con, now)
     if t["remaining"] <= 0:
         return {"done": True, "reason": "limit", "limit": t["limit"], "answered": t["done"]}
     items = [i for i in t["queue"] if i["concept_id"] not in set(skip or [])]
+    recs = [r for r in t["records"] if r["id"] not in set(skip_records or [])]
+    if recs and (not items or t["done"] % 4 == 3):
+        return {"done": False, "record": recall.item(con, recs[0]["id"]), "remaining": t["remaining"],
+                "answered": t["done"], "limit": t["limit"]}
     if not items:
         return {"done": True, "reason": "empty", "limit": t["limit"], "answered": t["done"]}
     item = items[0]
