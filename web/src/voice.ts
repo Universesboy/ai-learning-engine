@@ -140,7 +140,7 @@ export function useVoice(onText: (r: VoiceResult) => void, known?: VoiceMode | n
     try { r.start(); setError(null); setState('recording') } catch (e: any) { setError(e.message) }
   }
 
-  const start = () => { if (mode === 'server') void startServer(); else if (mode === 'browser') startBrowser() }
+  const start = () => { setError(null); if (mode === 'server') void startServer(); else if (mode === 'browser') startBrowser() }
   const stop = () => stopRef.current()
   return { mode, state, seconds, interim, error, start, stop, setError }
 }

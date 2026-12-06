@@ -67,7 +67,10 @@ export const NoteComposer = forwardRef<ComposerHandle, { ctx: NoteContext; onSav
   }
   const rec = voice.state === 'recording'
   return (
-    <div ref={panel} className="note-composer panel fade-in" role="dialog" aria-label="记一下" onKeyDown={e => { if (e.key === 'Escape' && !e.nativeEvent.isComposing && voice.state === 'idle') onClose() }}>
+    <div ref={panel} className="note-composer panel fade-in" role="dialog" aria-label="记一下" onKeyDown={e => {
+        if (e.key !== 'Escape' || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return   // 229: Safari ending an IME composition
+        if (voice.state === 'recording') voice.stop(); else onClose()
+      }}>
       <div className="row nc-head">
         {ctx.bookId != null && (
           <label className="nc-time">
@@ -82,7 +85,7 @@ export const NoteComposer = forwardRef<ComposerHandle, { ctx: NoteContext; onSav
       {ctx.quote && <blockquote className="nc-quote">{ctx.quote}</blockquote>}
       <textarea ref={box} className="input nc-body" rows={4} value={body} onChange={e => { setBody(e.target.value); if (origin === 'typed' && e.nativeEvent instanceof InputEvent && (e.nativeEvent as InputEvent).inputType === 'insertFromDictation') setOrigin('dictation') }}
         placeholder="我的想法：同意什么、不同意什么、想到了什么……" aria-label="想法"
-        onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) { e.preventDefault(); save() } }} />
+        onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) { e.preventDefault(); save() } }} />
       {voice.interim && <p className="faint">{voice.interim}</p>}
       <div className="chips nc-stance" role="group" aria-label="标记">
         {STANCES.map(([k, l]) => <button key={k} type="button" className={`chip${stance === k ? ' on' : ''}`} aria-pressed={stance === k} onClick={() => setStance(s => s === k ? null : k)}>{l}</button>)}

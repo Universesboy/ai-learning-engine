@@ -557,7 +557,7 @@ a.ep-row:hover .ep-row-title { color: var(--accent); }
 .ep-tabs { display: none; }
 .note-bar > :not(.spacer) { flex: none; }
 .note-bar > .ep-tabs { flex: 0 1 auto; min-width: 0; overflow: hidden; }
-.ep-tabs button { min-width: 0; white-space: nowrap; }
+.ep-tabs button { min-width: 2.6em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .note-count { font-size: 13px; white-space: nowrap; }
 .note-btn { gap: 0; height: 40px; padding: 0 16px; font-size: 15px; font-weight: 600; border-radius: 99px; }
 .note-mic { width: 40px; height: 40px; padding: 0; border-radius: 50%; font-size: 17px; justify-content: center; }
@@ -615,7 +615,8 @@ a.ep-row:hover .ep-row-title { color: var(--accent); }
   .player-sticky:has(.note-composer) { top: var(--vvtop, 0px); max-height: var(--vvh, 100dvh); overflow-y: auto; overscroll-behavior: contain; }
   .player-sticky:has(.note-composer) .player-video { max-height: 24vh; object-fit: contain; }
   .player-sticky:has(.note-composer) .embed-box { max-height: 24vh; width: min(100%, calc(24vh * 16 / 9)); }
-  .player-sticky.note-paused .player.video .player-bar { display: none; }   /* paused for the note; shown if it keeps playing */
+  .player-sticky:has(.note-composer) .player.video :is(.player-seek, .player-times) { display: none; }   /* play/pause stays */
+  .shell:has(.player-sticky .note-composer) .tabbar { display: none; }   /* writing: the tab bar would cover 保存 */
   .ep-grid[data-tab="script"] .ep-notes, .ep-grid[data-tab="script"] .ep-learn,
   .ep-grid[data-tab="notes"] .ep-script, .ep-grid[data-tab="notes"] .ep-learn,
   .ep-grid[data-tab="learn"] .ep-script, .ep-grid[data-tab="learn"] .ep-notes { display: none; }

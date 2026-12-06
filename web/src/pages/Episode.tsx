@@ -205,7 +205,6 @@ export default function Episode({ type }: { type: SourceType }) {
   const [simplified, setSimplified] = useState(() => { try { return localStorage.getItem('cue-script') !== 'orig' } catch { return true } })
   const [composer, setComposer] = useState<NoteContext | null>(null)
   const [composerVoice, setComposerVoice] = useState(false)
-  const [pausedForNote, setPausedForNote] = useState(false)   // not playing while the box is open: its controls can go
   const composerRef = useRef<ComposerHandle>(null)
   const [tabPick, setTab] = useState<Tab | null>(null)   // phones show one of 字幕 / 想法 / 学习 at a time
   const voiceMode = useVoiceMode()
@@ -222,7 +221,8 @@ export default function Episode({ type }: { type: SourceType }) {
   const nav = useNavigate()
   const [autoNext, setAutoNext] = useState(() => { try { return localStorage.getItem('auto-next') !== 'no' } catch { return true } })
   useEffect(() => { try { localStorage.setItem('auto-next', autoNext ? 'yes' : 'no') } catch { /* private mode */ } }, [autoNext])
-  const onEnded = () => { if (up?.next && autoNext) nav(playlistLink(up.list.id, up.next, true)) }
+  // not while a thought is being written: moving on would close the box
+  const onEnded = () => { if (up?.next && autoNext && !composer) nav(playlistLink(up.list.id, up.next, true)) }
   useEffect(() => { try { localStorage.setItem('cue-script', simplified ? 'simp' : 'orig') } catch { /* private mode */ } }, [simplified])
   useEffect(() => { try { localStorage.setItem(PAUSE_KEY, pauseOnNote ? 'yes' : 'no') } catch { /* private mode */ } }, [pauseOnNote])
   const tParam = params.get('t')
@@ -248,7 +248,7 @@ export default function Episode({ type }: { type: SourceType }) {
     resumeAfter.current = false
     if (p?.playing() && pauseOnNote) { p.pause(); resumeAfter.current = true }
     // rendered now and focused inside this tap: iPhone shows the keyboard only for a focus made during the tap
-    flushSync(() => { setComposer({ bookId: d.episode.id, t, timeKnown: known, quote: i >= 0 ? d.cues[i][3] : null }); setComposerVoice(speak); setPausedForNote(!p?.playing()) })
+    flushSync(() => { setComposer({ bookId: d.episode.id, t, timeKnown: known, quote: i >= 0 ? d.cues[i][3] : null }); setComposerVoice(speak) })
     if (speak) composerRef.current?.startVoice(); else composerRef.current?.focus()
   }, [d, pauseOnNote, composer])
   // while writing on a phone the keyboard covers part of the screen: the sticky block is kept within what is visible
@@ -258,15 +258,19 @@ export default function Episode({ type }: { type: SourceType }) {
     const vv = window.visualViewport
     if (!composer || !vv) return
     const root = document.documentElement
-    const set = () => {
-      root.style.setProperty('--vvh', `${Math.round(vv.height)}px`)
-      root.style.setProperty('--vvtop', `${Math.max(0, Math.round(vv.offsetTop))}px`)
+    let frame = 0, h = -1, top = -1
+    const apply = () => {   // once a frame, and only when the numbers change (each write restyles the page)
+      frame = 0
+      const nh = Math.round(vv.height), nt = Math.max(0, Math.round(vv.offsetTop))
+      if (nh !== h) { h = nh; root.style.setProperty('--vvh', `${nh}px`) }
+      if (nt !== top) { top = nt; root.style.setProperty('--vvtop', `${nt}px`) }
     }
-    set(); vv.addEventListener('resize', set); vv.addEventListener('scroll', set)
-    return () => { vv.removeEventListener('resize', set); vv.removeEventListener('scroll', set); root.style.removeProperty('--vvh'); root.style.removeProperty('--vvtop') }
+    const set = () => { if (!frame) frame = requestAnimationFrame(apply) }
+    apply(); vv.addEventListener('resize', set); vv.addEventListener('scroll', set)
+    return () => { cancelAnimationFrame(frame); vv.removeEventListener('resize', set); vv.removeEventListener('scroll', set); root.style.removeProperty('--vvh'); root.style.removeProperty('--vvtop') }
   }, [!!composer]) // eslint-disable-line react-hooks/exhaustive-deps
   // another episode (auto-next, a link) starts with the box closed: a note must not go to the previous one
-  useEffect(() => { setComposer(null); resumeAfter.current = false }, [d?.episode.id])
+  useEffect(() => { setComposer(null); resumeAfter.current = false }, [id])
   const closeNote = (saved: boolean) => {
     setComposer(null)
     if (saved) reload()
@@ -325,7 +329,7 @@ export default function Episode({ type }: { type: SourceType }) {
         <PlaylistMenu bookId={ep.id} inLists={ep.playlists} onChanged={reload} />
       </div>
       {ep.media_note && <p className="faint warn-note">{ep.media_note}</p>}
-      <div className={`player-sticky${composer && pausedForNote ? ' note-paused' : ''}`}>
+      <div className="player-sticky">
         {ep.embed
           ? <EmbedPlayer key={ep.id} ref={player} episodeId={ep.id} embed={ep.embed} startAt={startAt} onTime={t => setCurrent(cueAt(d.cues, t))} onEnded={onEnded} autoPlay={autoPlay} />
           : ep.media_url
