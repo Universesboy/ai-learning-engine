@@ -11,13 +11,13 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
-from . import (crossbook, daily, dashboard, db, growth, ingest, insights, knowledge, maintenance, mastery, media, notes, organize, pipeline,
+from . import (annotations, crossbook, daily, dashboard, db, growth, ingest, insights, knowledge, maintenance, mastery, media, notes, organize, pipeline,
                practice, profile, reader, relations, shelf, teacher, transcribe, visuals)
 from .llm import cost_usd, make_llm
 
@@ -264,12 +264,14 @@ def delete_book(book_id: int, force: bool = False):
     _book_or_404(book_id)
     if con.execute("SELECT 1 FROM jobs WHERE book_id=? AND status IN ('queued','running')", (book_id,)).fetchone():
         raise HTTPException(409, "这本书正在处理中，等处理停下后再删除")
-    n = pipeline.learning_history(con, book_id)
+    # learning history and the learner's highlights/notes (a reprocess keeps those, a delete would orphan them)
+    n = pipeline.learning_history(con, book_id) + len(annotations.for_source(con, book_id=book_id))
     if n and not force:
         raise HTTPException(409, f"这本书已有 {n} 条学习记录，删除后无法恢复")
     src = _pdf_path(book_id)
     merged_srcs = [Path(r["source_path"]) for r in con.execute(
         "SELECT source_path FROM merged_files WHERE book_id=? AND source_path IS NOT NULL", (book_id,))]
+    records = [a["id"] for a in annotations.for_source(con, book_id=book_id)]
     pipeline.clear_book(con, book_id, keep_pages=False)
     con.execute("DELETE FROM job_stages WHERE job_id IN (SELECT id FROM jobs WHERE book_id=?)", (book_id,))
     con.execute("DELETE FROM jobs WHERE book_id=?", (book_id,))
@@ -277,6 +279,9 @@ def delete_book(book_id: int, force: bool = False):
     con.execute("DELETE FROM merged_files WHERE book_id=?", (book_id,))
     con.execute("DELETE FROM media_cues WHERE book_id=?", (book_id,))   # episodes: subtitles and listening position
     con.execute("DELETE FROM playback WHERE book_id=?", (book_id,))
+    # its highlights and notes go to the bin with it (soft: never hard-deleted), in the same commit as the book
+    for rid in records:
+        annotations.set_deleted(con, rid, True, commit=False)
     con.commit()
     for f in ([src] if src else []) + merged_srcs:  # a collection also owns the files merged into it
         if (DATA / "books").resolve() in f.resolve().parents:  # only the app's own copy
@@ -1290,6 +1295,102 @@ def notes_delete(note_id: int):
 def notes_restore(note_id: int):
     _note_or_404(note_id)
     return notes.set_deleted(con, note_id, False)
+
+
+# ---- reading records (highlights, comments, thoughts, favourites, questions) --------------------------------
+class AnnotationIn(BaseModel):
+    kind: str
+    anchor: dict
+    quote: str = ""
+    book_id: int | None = None
+    doc_path: str | None = None
+    color: str | None = None
+    text: str | None = None
+    tags: list[str] | None = None
+    page: int | None = None
+    chapter_id: int | None = None
+    client_id: str | None = None
+
+
+class AnnotationEdit(BaseModel):
+    color: str | None = None
+    kind: str | None = None
+    tags: list[str] | None = None
+    text: str | None = None
+    resolved: bool | None = None
+    anchor: dict | None = None
+    status: str | None = None
+    base_version: int | None = None
+
+
+def _annotation_or_404(ann_id: int) -> dict:
+    try:
+        return annotations.get(con, ann_id)
+    except KeyError:
+        raise HTTPException(404, "没有这条记录")
+
+
+@app.get("/api/annotations")
+def annotations_list(q: str = "", kind: str | None = None, tag: str | None = None, book_id: int | None = None,
+                     color: str | None = None, open_questions: bool = False, doc_path: str | None = None,
+                     client_id: str | None = None):
+    if client_id is not None:   # a device asking what became of a record it queued
+        r = con.execute("SELECT id FROM annotations WHERE client_id=?", (client_id[:80],)).fetchone()
+        return [annotations.get(con, r["id"])] if r else []
+    if doc_path is not None:
+        return annotations.for_source(con, doc_path=doc_path)
+    return annotations.search(con, q, kind, tag, book_id, color, open_questions)
+
+
+@app.get("/api/books/{book_id}/annotations")
+def annotations_for_book(book_id: int):
+    return annotations.for_source(con, book_id=book_id)
+
+
+@app.get("/api/annotations/export.md", response_class=PlainTextResponse)
+def annotations_export_md(book_id: int | None = None, doc_path: str | None = None):
+    items = (annotations.for_source(con, doc_path=doc_path) if doc_path
+             else annotations.search(con, book_id=book_id, limit=None))
+    items.sort(key=lambda a: (a["source_title"] or "", a.get("page") or 0, a["id"]))
+    return PlainTextResponse(annotations.to_markdown(items), media_type="text/markdown; charset=utf-8",
+                             headers={"Content-Disposition": "attachment; filename=reading-records.md"})
+
+
+@app.get("/api/annotations/export.json")
+def annotations_export_json():
+    return JSONResponse(annotations.search(con, limit=None),
+                        headers={"Content-Disposition": "attachment; filename=reading-records.json"})
+
+
+@app.post("/api/annotations")
+def annotations_create(body: AnnotationIn):
+    try:
+        return annotations.create(con, **body.model_dump())
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+
+@app.patch("/api/annotations/{ann_id}")
+def annotations_edit(ann_id: int, body: AnnotationEdit):
+    _annotation_or_404(ann_id)
+    try:
+        return annotations.update(con, ann_id, **body.model_dump(exclude_unset=True))
+    except annotations.AnnotationConflict as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:   # AnnotationError, NoteError (too long…)
+        raise HTTPException(422, str(e))
+
+
+@app.post("/api/annotations/{ann_id}/delete")
+def annotations_delete(ann_id: int):
+    _annotation_or_404(ann_id)
+    return annotations.set_deleted(con, ann_id, True)
+
+
+@app.post("/api/annotations/{ann_id}/restore")
+def annotations_restore(ann_id: int):
+    _annotation_or_404(ann_id)
+    return annotations.set_deleted(con, ann_id, False)
 
 
 _MEDIA_HEADERS = {"Cache-Control": "private, max-age=86400", "Accept-Ranges": "bytes"}

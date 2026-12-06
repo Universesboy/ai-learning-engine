@@ -54,6 +54,7 @@ export interface Target {
   fraction?: number
   query?: string               // flash this text after arriving (search hits)
   near?: string                // put this text at the top (switching 原版 ↔ 文字版), no flash
+  anywhere?: boolean           // the query may be anywhere in the chapter, not only on that page (records made in the EPUB)
 }
 
 /** What the shell can ask any view to do. */
@@ -68,4 +69,18 @@ export interface EpubTocItem { label: string; href: string; subitems?: EpubTocIt
 export interface SearchHit {
   page: number; locator: string | null; chapter_id: number | null; chapter: string | null
   match: string; before: string; after: string; cfi?: string
+}
+
+/** A selection in the book, ready to become a record: its anchor (TextAnchor + view, page, EPUB href/cfi), the
+ *  selected words, and where it is on screen (for the toolbar). */
+export interface Selected {
+  anchor: Record<string, any>
+  quote: string
+  page: number | null
+  rect: DOMRect
+}
+
+/** A record as a view needs it to draw it. href: the EPUB document it is in. */
+export interface DrawnRecord {
+  id: number | string; kind: string; color: string | null; anchor: Record<string, any>; href?: string
 }

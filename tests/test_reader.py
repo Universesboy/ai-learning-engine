@@ -187,7 +187,7 @@ def test_migration_10_sets_formats_from_file_names(tmp_path):
     db._m10_reader(con)  # idempotent: adding columns twice is a no-op, NULL formats are filled
     got = dict(con.execute("SELECT id, format FROM books ORDER BY id").fetchall())
     assert got == {1: "pdf", 2: "md", 3: "txt", 4: "epub", 5: None, 9: None}
-    assert con.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 10
+    assert con.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION >= 10
 
 
 def test_markdown_book_lists_its_headings_inside_chapters(tmp_path, monkeypatch):

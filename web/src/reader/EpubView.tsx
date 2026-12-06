@@ -1,7 +1,11 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
 import { probe } from './find'
+import { boxOf, describe, resolve } from './anchor'
+import { COLORS } from './annotations'
 import { fontOf, ReaderPrefs, themeOf } from './prefs'
-import { EpubTocItem, ReaderViewHandle, Relocation, SearchHit, Target, TocItem } from './types'
+import { DrawnRecord, EpubTocItem, ReaderViewHandle, Relocation, SearchHit, Selected, Target, TocItem } from './types'
+// @ts-ignore vendored ES module without types
+import { Overlayer } from '../vendor/foliate-js/overlayer.js'
 
 /**
  * 原版 EPUB through foliate-js (vendored, see web/src/vendor/foliate-js/README.md): the book's own HTML and
@@ -19,6 +23,9 @@ interface FoliateView extends HTMLElement {
   search(o: { query: string; index?: number; matchCase?: boolean; matchDiacritics?: boolean; matchWholeWords?: boolean }): AsyncGenerator<any>
   clearSearch(): void
   close?(): void
+  getCFI(index: number, range: Range): string
+  addAnnotation(a: { value: string } & Record<string, unknown>): Promise<unknown>
+  deleteAnnotation(a: { value: string }): Promise<unknown>
   book: {
     toc?: EpubTocItem[]; metadata?: { title?: unknown; language?: unknown }; sections: { id: string }[]
     transformTarget?: EventTarget
@@ -36,6 +43,16 @@ interface Props {
   onError: (message: string) => void
   onTap?: (zone: 'left' | 'center' | 'right') => void
   onKey?: (e: KeyboardEvent) => void
+  records?: DrawnRecord[]
+  onSelect?: (s: Selected | null) => void
+  onOpenRecord?: (id: DrawnRecord['id'], rect: DOMRect) => void
+}
+
+const COLOR_CSS = Object.fromEntries(COLORS.map(c => [c.id, c.css]))
+/** Screen coordinates of a rectangle inside a book iframe. */
+function onScreen(doc: Document, r: DOMRect) {
+  const f = (doc.defaultView?.frameElement as HTMLElement | null)?.getBoundingClientRect()
+  return new DOMRect(r.x + (f?.left ?? 0), r.y + (f?.top ?? 0), r.width, r.height)
 }
 
 /**
@@ -151,6 +168,36 @@ export const EpubView = forwardRef<ReaderViewHandle & { search(q: string): Promi
   const view = useRef<FoliateView | null>(null)
   const cb = useRef(p)
   cb.current = p
+  const docs = useRef(new Map<number, Document>())                         // the sections loaded now
+  const drawn = useRef(new Map<string, DrawnRecord['id']>())               // CFI drawn → record
+  const pendingTap = useRef(0)   // a tap waits a moment: if it was on a highlight, it opens that instead
+
+  /** Draws the records of one loaded section. Found again by their words (robust to a re-imported book), the
+   *  CFI saved with them is the fallback. */
+  const drawSection = (index: number) => {
+    const v = view.current, doc = docs.current.get(index), sec = v?.book.sections[index]
+    if (!v || !doc || !sec || !doc.body) return
+    for (const a of cb.current.records ?? []) {
+      if (a.href !== sec.id) continue
+      const own = a.anchor.view === 'original' && a.anchor.href === sec.id
+      let value: string | undefined
+      try {
+        const r = a.anchor.quote ? resolve(own ? a.anchor : { quote: a.anchor.quote }, doc.body) : null
+        value = r ? v.getCFI(index, r) : own ? a.anchor.cfi : undefined
+      } catch { value = undefined }
+      if (!value) continue
+      drawn.current.set(value, a.id)
+      v.addAnnotation({ value, kind: a.kind, color: a.color }).catch(() => {})
+    }
+  }
+  const redraw = () => {
+    const v = view.current
+    if (!v) return
+    const old = Array.from(drawn.current.keys())
+    drawn.current.clear()
+    for (const i of docs.current.keys()) drawSection(i)
+    for (const value of old) if (!drawn.current.has(value)) v.deleteAnnotation({ value }).catch(() => {})
+  }
 
   useEffect(() => {
     let dead = false
@@ -186,8 +233,39 @@ export const EpubView = forwardRef<ReaderViewHandle & { search(q: string): Promi
             chapterLeft: loc && loc.total ? `位置 ${loc.current + 1} / ${loc.total}` : null,
           })
         }) as EventListener)
+        el.addEventListener('draw-annotation', ((e: CustomEvent) => {
+          const { draw, annotation } = e.detail
+          const color = COLOR_CSS[annotation.color] ?? '#b08a2e'
+          if (annotation.kind === 'highlight') draw(Overlayer.highlight, { color })
+          else draw(Overlayer.underline, { color, width: 2 })
+        }) as EventListener)
+        el.addEventListener('create-overlay', ((e: CustomEvent) => drawSection(e.detail.index)) as EventListener)
+        el.addEventListener('show-annotation', ((e: CustomEvent) => {
+          const { value, index, range } = e.detail
+          const id = drawn.current.get(value), doc = docs.current.get(index)
+          const box = range && boxOf(range)
+          if (id != null && doc && box) { window.clearTimeout(pendingTap.current); cb.current.onOpenRecord?.(id, onScreen(doc, box)) }
+        }) as EventListener)
         el.addEventListener('load', ((e: CustomEvent) => {
           const doc: Document = e.detail.doc
+          const index: number = e.detail.index
+          for (const [i, d] of Array.from(docs.current)) if (!d.defaultView) docs.current.delete(i)   // unloaded
+          docs.current.set(index, doc)
+          // a selection in the book becomes a record the same way as in the other views
+          let t = 0
+          const check = () => {
+            const s = doc.getSelection()
+            if (!s || s.isCollapsed || !s.rangeCount) { cb.current.onSelect?.(null); return }
+            const r = s.getRangeAt(0)
+            const d = describe(r, doc.body), box = boxOf(r)
+            if (!d || !box) return
+            const href = el?.book.sections[index]?.id
+            let cfi: string | undefined
+            try { cfi = el?.getCFI(index, r) } catch { /* a selection foliate can't express */ }
+            cb.current.onSelect?.({ anchor: { view: 'original', href, cfi, ...d }, quote: d.quote.exact, page: null, rect: onScreen(doc, box) })
+          }
+          doc.addEventListener('selectionchange', () => { window.clearTimeout(t); t = window.setTimeout(check, 350) })
+          doc.addEventListener('pointerup', () => { window.clearTimeout(t); t = window.setTimeout(check, 30) })
           doc.addEventListener('keydown', ev => cb.current.onKey?.(ev))
           doc.addEventListener('click', ev => {
             if (!cb.current.onTap || doc.getSelection()?.toString()) return
@@ -196,7 +274,9 @@ export const EpubView = forwardRef<ReaderViewHandle & { search(q: string): Promi
             const frame = doc.defaultView?.frameElement as HTMLElement | null
             const left = frame ? frame.getBoundingClientRect().left : 0
             const rel = (left + (ev as MouseEvent).clientX) / window.innerWidth
-            cb.current.onTap(rel < 0.3 ? 'left' : rel > 0.7 ? 'right' : 'center')
+            // foliate tells about a tapped highlight right after this handler (its own click listener)
+            window.clearTimeout(pendingTap.current)
+            pendingTap.current = window.setTimeout(() => cb.current.onTap?.(rel < 0.3 ? 'left' : rel > 0.7 ? 'right' : 'center'), 0)
           })
         }) as EventListener)
         const t = cb.current.initial
@@ -220,6 +300,7 @@ export const EpubView = forwardRef<ReaderViewHandle & { search(q: string): Promi
   }, [p.url])
 
   useEffect(() => { if (view.current?.renderer) applyPrefs(view.current, p.prefs) }, [p.prefs])
+  useEffect(() => { redraw() }, [p.records])  // eslint-disable-line react-hooks/exhaustive-deps
 
   useImperativeHandle(ref, () => ({
     goTo: (t: Target) => {

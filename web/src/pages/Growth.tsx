@@ -4,6 +4,7 @@ import { api } from '../api'
 import { useApi } from '../hooks'
 import { Markdown } from '../components/Markdown'
 import { ErrorBox, Icon, Skeleton, Toast } from '../components/ui'
+import { DocAnnotator } from '../reader/DocAnnotator'
 
 interface GrowthFile { path: string; title: string; section: string; size: number; mtime: number }
 interface GrowthSection { key: string; label: string; files: GrowthFile[] }
@@ -67,8 +68,9 @@ function Importer({ onDone, primary }: { onDone: (msg: string) => void; primary?
   )
 }
 
-function Doc({ path, onOpen, onMissing }: { path: string; onOpen: (p: string) => void; onMissing: (href: string) => void }) {
+function Doc({ path, onOpen, onMissing, onToast }: { path: string; onOpen: (p: string) => void; onMissing: (href: string) => void; onToast: (t: string) => void }) {
   const { data, error, loading, reload } = useApi<GrowthDoc>(`/growth/file?path=${encodeURIComponent(path)}`)
+  const body = useRef<HTMLDivElement>(null)
   if (error) return <ErrorBox message={error} retry={reload} />
   if (!data || loading) return <Skeleton h={320} />
   const click = (e: React.MouseEvent) => {
@@ -83,7 +85,8 @@ function Doc({ path, onOpen, onMissing }: { path: string; onOpen: (p: string) =>
   return (
     <article className="panel growth-doc" onClick={click}>
       <p className="faint growth-meta">{data.path} · 更新于 {fmtTime(data.mtime)}</p>
-      <Markdown text={data.text} />
+      <DocAnnotator docPath={data.path} root={body} onToast={onToast} />
+      <div ref={body}><Markdown text={data.text} /></div>
     </article>
   )
 }
@@ -102,7 +105,7 @@ export default function Growth() {
     <div className="page-head">
       <div>
         <h1>个人成长</h1>
-        <p className="muted">Growth Map、能力掌握度、实战项目和复盘。内容在 Claude 的「自我成长」项目里维护，这里只负责查看。</p>
+        <p className="muted">Growth Map、能力掌握度、实战项目和复盘。内容在 Claude 的「自我成长」项目里维护，这里查看，也可以选中文字划线、批注、记想法（记录单独保存，不改原文）。</p>
       </div>
       {data.count > 0 && <Importer onDone={imported} />}
     </div>
@@ -150,7 +153,7 @@ export default function Growth() {
           ))}
         </div>
       )}
-      {file ? <Doc key={`${file.path}:${imports}`} path={file.path} onOpen={open} onMissing={h => setToast(`这里只能打开 .md 笔记：${h}`)} /> : (
+      {file ? <Doc key={`${file.path}:${imports}`} path={file.path} onOpen={open} onMissing={h => setToast(`这里只能打开 .md 笔记：${h}`)} onToast={setToast} /> : (
         <div className="empty">「{tab.label}」还没有文件。下次导入 growth 文件夹时会一起出现。</div>
       )}
       {data.updated && <p className="faint growth-foot">共 {data.count} 个文件，最近更新 {fmtTime(data.updated)}</p>}

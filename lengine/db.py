@@ -347,9 +347,67 @@ def _m10_reader(con) -> None:
     """)
 
 
+def _m11_annotations(con) -> None:
+    """划线与阅读记录. One row per highlight, comment (批注), thought (想法), favourite (收藏) or question (疑问)
+    made on a text the learner reads: a book (book_id) or a 个人成长 Markdown file (doc_path). anchor is where it
+    sits, in three layers (JSON: the view's own locator — PDF page + rects / EPUB CFI / text page + offsets —,
+    a TextPosition and a TextQuote with 32 characters either side), so it can be found again when the text
+    shifts; if it can't, status becomes 'orphaned' and the record is kept. quote is the text as selected, never
+    changed. The learner's own words live in notes (note_id), which keep every version. client_id makes a retried
+    save a no-op. links tie any two records (annotations, notes, concepts, books) together; origin says whether
+    the learner made the link or an AI suggested it (and whether the learner then confirmed it). ai_outputs keep
+    every AI answer apart from the learner's own records, with what it was asked about and what it cites;
+    nothing AI writes goes into notes or annotations."""
+    _script(con, """
+    CREATE TABLE IF NOT EXISTS annotations (
+      id INTEGER PRIMARY KEY,
+      client_id TEXT UNIQUE,
+      book_id INTEGER REFERENCES books(id) ON DELETE SET NULL,
+      doc_path TEXT,
+      source_title TEXT,
+      kind TEXT NOT NULL,
+      color TEXT,
+      anchor TEXT NOT NULL DEFAULT '{}',
+      quote TEXT NOT NULL DEFAULT '',
+      page INTEGER, chapter_id INTEGER,
+      note_id INTEGER REFERENCES notes(id),
+      tags TEXT NOT NULL DEFAULT '[]',
+      status TEXT NOT NULL DEFAULT 'active',
+      resolved_at TEXT,
+      version INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')), deleted_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_annotations_book ON annotations(book_id, page);
+    CREATE INDEX IF NOT EXISTS idx_annotations_doc ON annotations(doc_path);
+    CREATE INDEX IF NOT EXISTS idx_annotations_kind ON annotations(kind, created_at);
+    CREATE TABLE IF NOT EXISTS links (
+      id INTEGER PRIMARY KEY,
+      a_kind TEXT NOT NULL, a_id INTEGER NOT NULL, b_kind TEXT NOT NULL, b_id INTEGER NOT NULL,
+      type TEXT NOT NULL DEFAULT 'related', origin TEXT NOT NULL DEFAULT 'user', note TEXT,
+      created_at TEXT DEFAULT (datetime('now')), deleted_at TEXT,
+      UNIQUE(a_kind, a_id, b_kind, b_id, type)
+    );
+    CREATE INDEX IF NOT EXISTS idx_links_b ON links(b_kind, b_id);
+    CREATE TABLE IF NOT EXISTS ai_outputs (
+      id INTEGER PRIMARY KEY,
+      task TEXT NOT NULL,
+      book_id INTEGER REFERENCES books(id) ON DELETE SET NULL, doc_path TEXT,
+      annotation_id INTEGER REFERENCES annotations(id), note_id INTEGER REFERENCES notes(id),
+      anchor TEXT, quote TEXT, question TEXT,
+      body TEXT NOT NULL, citations TEXT NOT NULL DEFAULT '[]',
+      model TEXT, cost_usd REAL,
+      status TEXT NOT NULL DEFAULT 'draft',
+      created_at TEXT DEFAULT (datetime('now')), saved_at TEXT, deleted_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_outputs_book ON ai_outputs(book_id, created_at)
+    """)
+    con.execute("CREATE TRIGGER IF NOT EXISTS annotations_no_delete BEFORE DELETE ON annotations "
+                "BEGIN SELECT RAISE(ABORT, '阅读记录只能软删除'); END")
+
+
 MIGRATIONS = [_m1_book_metadata_and_chapter_scoped_keys, _m2_processing_pipeline, _m3_knowledge_links,
               _m4_mastery_dimensions, _m5_tutor_and_profile, _m6_shelf, _m7_media_sources, _m8_notes_and_uploads,
-              _m9_media_categories_playlists, _m10_reader]
+              _m9_media_categories_playlists, _m10_reader, _m11_annotations]
 SCHEMA_VERSION = len(MIGRATIONS)
 
 
