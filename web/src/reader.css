@@ -369,3 +369,46 @@
   .rd-selbar-colors { gap: 5px; padding: 0 2px; }
   .rd-dot { width: 20px !important; height: 20px; }
 }
+
+/* ---- AI 助手 ---------------------------------------------------------------------------------------- */
+.rd-ai { top: 0; bottom: 0; right: 0; width: min(460px, 100vw); border-width: 0 0 0 1px; padding-top: env(safe-area-inset-top); animation: rd-right .25s var(--ease); }
+.rd-ai .rd-panel-head .faint { text-align: right; }
+.rd-ai-ask { padding: 10px 16px; display: flex; flex-direction: column; gap: 8px; border-bottom: 1px solid var(--rd-line); flex: none; max-height: 52%; overflow-y: auto; }
+.rd-ai-sel { position: relative; margin: 0; padding: 6px 30px 6px 10px; border-left: 3px solid var(--rd-accent); background: color-mix(in srgb, var(--rd-fg) 5%, transparent);
+  border-radius: 0 8px 8px 0; font-size: 13.5px; line-height: 1.6; white-space: pre-wrap; }
+.rd-ai-sel .rd-icon { position: absolute; top: 2px; right: 2px; width: 26px; height: 26px; }
+.rd-ai-tasks { display: flex; flex-wrap: wrap; gap: 6px; }
+.rd-ai-tasks .rd-btn { padding: 6px 11px; font-size: 13px; }
+.rd-ai-q { display: flex; gap: 6px; align-items: flex-end; }
+.rd-ai-q textarea { flex: 1; resize: vertical; min-height: 40px; font: inherit; font-size: 14px; }
+.rd-ai .small { font-size: 12px; margin: 0; }
+.rd-ai-over { padding: 8px 10px; border-radius: 10px; border: 1px solid #d9a441; background: color-mix(in srgb, #d9a441 12%, transparent); font-size: 13px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.rd-ai-over p { margin: 0; flex-basis: 100%; }
+.rd-ai-card { margin: 10px 12px; padding: 10px 12px 8px; border-radius: 12px; border: 1px solid var(--rd-line); background: var(--rd-bg); font-size: 14px; line-height: 1.65; }
+.rd-ai-card.s-saved { border-color: var(--rd-accent); }
+.rd-ai-card header { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; font-size: 13px; }
+.rd-ai-q1 { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 70%; }
+.rd-ai-sum { margin: 6px 0; font-weight: 600; }
+.rd-ai-points { margin: 6px 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; }
+.rd-ai-points li > span { margin-right: 4px; }
+.rd-ai-type { font-size: 11.5px; padding: 1px 6px; border-radius: 6px; background: color-mix(in srgb, var(--rd-fg) 8%, transparent); color: var(--rd-faint); white-space: nowrap; }
+.rd-ai-type.t-fact { background: color-mix(in srgb, #6cbf68 18%, transparent); color: inherit; }
+.rd-ai-type.t-author { background: color-mix(in srgb, #6aaee6 18%, transparent); color: inherit; }
+.rd-ai-type.t-question { background: color-mix(in srgb, #a888e0 18%, transparent); color: inherit; }
+.rd-ai-weak { font-size: 11.5px; padding: 1px 6px; border-radius: 6px; background: color-mix(in srgb, #d9a441 20%, transparent); white-space: nowrap; }
+.rd-ai-cite { font-size: 11.5px; margin-left: 4px; padding: 0 6px; border-radius: 6px; border: 1px solid var(--rd-line); color: var(--rd-accent); white-space: nowrap; }
+.rd-ai-cite[aria-pressed="true"] { background: color-mix(in srgb, var(--rd-accent) 14%, transparent); }
+.rd-ai-src { margin: 6px 0; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--rd-fg) 5%, transparent); font-size: 13px; }
+.rd-ai-src p { margin: 0 0 6px; white-space: pre-wrap; }
+.rd-ai-gaps { font-size: 12.5px; margin: 4px 0; }
+.rd-ai-card footer { display: flex; gap: 8px; align-items: center; margin-top: 6px; font-size: 12px; }
+.rd-ai-card footer .rd-btn { padding: 4px 10px; font-size: 12.5px; }
+.rd-btn.small { padding: 4px 10px; font-size: 12.5px; }
+.ann-host .rd-ai.inline { position: static; width: auto; max-height: 75vh; margin: 0 0 14px; border-radius: 14px; border-width: 1px; animation: none; box-shadow: none; padding-top: 0; }
+@media (max-width: 640px) {
+  .rd-ai { width: 100vw; border: 0; }
+}
+
+/* .rd-root button drops borders; the AI panel's buttons need theirs back */
+.rd-ai-tasks .rd-btn, .rd-ai-card footer .rd-btn { border: 1px solid var(--rd-line); border-radius: 8px; }
+.rd-ai-src mark { background: color-mix(in srgb, #f5d547 45%, transparent); color: inherit; border-radius: 2px; }

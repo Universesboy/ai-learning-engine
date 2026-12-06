@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
-from . import (annotations, crossbook, daily, dashboard, db, growth, ingest, insights, knowledge, maintenance, mastery, media, notes, organize, pipeline, records,
+from . import (annotations, assistant, crossbook, daily, dashboard, db, growth, ingest, insights, knowledge, maintenance, mastery, media, notes, organize, pipeline, records,
                practice, profile, reader, relations, shelf, teacher, transcribe, visuals)
 from .llm import cost_usd, make_llm
 
@@ -1385,6 +1385,67 @@ def annotations_edit(ann_id: int, body: AnnotationEdit):
     return out
 
 
+class AiRun(BaseModel):
+    task: str
+    book_id: int | None = None
+    doc_path: str | None = None
+    quote: str = ""
+    question: str = ""
+    page: int | None = None
+    anchor: dict | None = None
+    annotation_id: int | None = None
+    confirm: bool = False            # the learner agreed to go over today's cap
+    tz_offset: int | None = None     # the browser's getTimezoneOffset(), for where "today" starts
+
+
+@app.post("/api/ai/run")
+def ai_run(body: AiRun):
+    """AI 阅读助手: starts a run and returns it at once (status running); poll GET /api/ai/{id}."""
+    try:
+        return assistant.start(con, llm(), **body.model_dump(exclude={"tz_offset"}), tz_offset_min=body.tz_offset)
+    except assistant.BudgetExceeded as e:
+        raise HTTPException(402, str(e))
+    except assistant.AssistantError as e:
+        raise HTTPException(422, str(e))
+
+
+@app.get("/api/ai/budget")
+def ai_budget(tz_offset: int | None = None):
+    return assistant.budget(con, tz_offset)
+
+
+@app.get("/api/ai")
+def ai_list(book_id: int | None = None, doc_path: str | None = None, saved: bool = False):
+    return assistant.listing(con, book_id, doc_path, saved_only=saved)
+
+
+def _ai_or_404(out_id: int) -> dict:
+    try:
+        return assistant.get(con, out_id)
+    except KeyError:
+        raise HTTPException(404, "没有这条 AI 结果")
+
+
+@app.get("/api/ai/{out_id}")
+def ai_get(out_id: int):
+    return _ai_or_404(out_id)
+
+
+@app.post("/api/ai/{out_id}/save")
+def ai_save(out_id: int, saved: bool = True):
+    _ai_or_404(out_id)
+    try:
+        return assistant.set_saved(con, out_id, saved)
+    except assistant.AssistantError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.post("/api/ai/{out_id}/delete")
+def ai_delete(out_id: int):
+    _ai_or_404(out_id)
+    return assistant.delete(con, out_id)
+
+
 @app.get("/api/knowledge/search")
 def knowledge_search(q: str = "", kind: str | None = None, color: str | None = None, tag: str | None = None,
                      book_id: int | None = None, doc_path: str | None = None, open_questions: bool = False):
@@ -1403,9 +1464,11 @@ def archive(book_id: int | None = None, doc_path: str | None = None):
     if (book_id is None) == (doc_path is None):
         raise HTTPException(422, "要指明是哪本书或哪篇文档")
     try:
-        return records.archive(con, book_id=book_id, doc_path=doc_path)
+        out = records.archive(con, book_id=book_id, doc_path=doc_path)
     except records.NoSuchSource:
         raise HTTPException(404, "没有这本书")
+    out["ai"] = assistant.listing(con, book_id, doc_path, saved_only=True)   # AI 分析, kept apart from the records
+    return out
 
 
 @app.post("/api/annotations/{ann_id}/delete")

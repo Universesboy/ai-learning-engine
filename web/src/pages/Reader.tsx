@@ -10,6 +10,7 @@ import { boxOf, describe } from '../reader/anchor'
 import { AnnColor, AnnKind, Annotation, useAnnotations } from '../reader/annotations'
 import { clearPaint, hitTest, locate, paint, Painted } from '../reader/highlights'
 import { Draft, NoteSheet, NotesPanel, SelectionBar } from '../reader/NotesUI'
+import { AiPanel, AiSelection, AiSource } from '../reader/AiPanel'
 
 // pdf.js (~400 KB) and foliate-js load only for the books that need them
 const PdfView = lazy(() => import('../reader/PdfView').then(m => ({ default: m.PdfView })))
@@ -25,7 +26,7 @@ import '../reader.css'
  * (never changing it) and listed in 本书记录.
  */
 
-type Panel = 'toc' | 'search' | 'settings' | 'notes' | null
+type Panel = 'toc' | 'search' | 'settings' | 'notes' | 'ai' | null
 
 const I = (d: JSX.Element) => <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{d}</svg>
 const Ic = {
@@ -38,6 +39,7 @@ const Ic = {
   next: I(<path d="M9 6l6 6-6 6" />),
   close: I(<path d="M6 6l12 12M18 6 6 18" />),
   notes: I(<><path d="M6 3.5h9l3.5 3.5v13.5H6z" /><path d="M9 11h6.5M9 14.5h6.5M9 18h4" /></>),
+  ai: I(<><path d="M12 3.5l1.9 4.6 4.6 1.9-4.6 1.9L12 16.5l-1.9-4.6L5.5 10l4.6-1.9z" /><path d="M18.5 15.5l.8 1.9 1.9.8-1.9.8-.8 1.9-.8-1.9-1.9-.8 1.9-.8z" /></>),
 }
 
 function useMeta(id: number) {
@@ -195,6 +197,7 @@ export default function Reader() {
       case '/': setPanel('search'); e.preventDefault(); break
       case 'a': case 'A': setPanel(p => p === 'settings' ? null : 'settings'); break
       case 'n': case 'N': setPanel(p => p === 'notes' ? null : 'notes'); break
+      case 'i': case 'I': setPanel(p => p === 'ai' ? null : 'ai'); break
       case 'f': case 'F': setChrome(c => !c); setPanel(null); break
       case 'Escape': if (sel || tapped) { setSel(null); setTapped(null); window.getSelection()?.removeAllRanges() } else if (panel) setPanel(null); else if (!chrome) setChrome(true); break
     }
@@ -234,6 +237,21 @@ export default function Reader() {
 
   // ——— records ———
   const clearSel = () => { window.getSelection()?.removeAllRanges(); setSel(null) }
+  // 问 AI: the selected passage (or a tapped record's) goes to the AI panel
+  const [aiSel, setAiSel] = useState<AiSelection | null>(null)
+  const askAi = () => {
+    const cur = findAnn(tapped?.id)
+    if (cur) setAiSel({ quote: cur.quote, page: cur.page ?? cur.anchor?.page ?? null, anchor: cur.anchor })
+    else if (sel) { const f = fields(sel); setAiSel({ quote: f.quote, page: f.page, anchor: f.anchor }) }
+    clearSel(); setTapped(null); setPanel('ai')
+  }
+  useEffect(() => { setAiSel(null) }, [bookId])
+  const openAiSource = (s: AiSource, quote: string | null): boolean => {
+    if (s.book_id !== bookId || !s.page) return false
+    const q = (s.selected && quote ? quote : '').replace(/\s+/g, ' ').trim().slice(0, 30)
+    look({ page: s.page, query: q || undefined, anywhere: true }, 'AI 引用的原文')
+    return true
+  }
   const fields = (s: Selected) => ({ anchor: s.anchor, quote: s.quote, page: s.page ?? (s.anchor.href && meta ? pageOfDoc(meta, s.anchor.href) : null), chapter_id: reloc?.chapterId ?? null })
   const onColor = (c: AnnColor) => {
     const cur = findAnn(tapped?.id)
@@ -367,7 +385,7 @@ export default function Reader() {
   if (error) return <div className="rd-root rd-fatal"><p>{error}</p><Link to={`/library/${bookId}`}>回到书的页面</Link></div>
   if (!meta || !view) return <div className="rd-root" style={{ background: theme.bg }}><div className="rd-loading">正在打开……</div></div>
 
-  const pinned = prefs.showToc && panel !== 'search' && panel !== 'settings' && panel !== 'notes'
+  const pinned = prefs.showToc && panel !== 'search' && panel !== 'settings' && panel !== 'notes' && panel !== 'ai'
   const tappedAnn = findAnn(tapped?.id)
   const sheetAnn = findAnn(sheet?.ref)
   const fmt = meta.book.format
@@ -394,6 +412,7 @@ export default function Reader() {
         <button className="rd-icon" aria-pressed={panel === 'search'} onClick={() => setPanel(p => p === 'search' ? null : 'search')} aria-label="搜索 (/)" title="搜索 (/)">{Ic.search}</button>
         <button className="rd-icon" aria-pressed={panel === 'notes'} onClick={() => setPanel(p => p === 'notes' ? null : 'notes')} aria-label="本书记录 (N)" title="本书记录 (N)">
           {Ic.notes}{ann.items.length > 0 && <span className="rd-badge">{ann.items.length}</span>}</button>
+        <button className="rd-icon" aria-pressed={panel === 'ai'} onClick={() => setPanel(p => p === 'ai' ? null : 'ai')} aria-label="AI 助手 (I)" title="AI 助手 (I)">{Ic.ai}</button>
         <button className="rd-icon" aria-pressed={panel === 'settings'} onClick={() => setPanel(p => p === 'settings' ? null : 'settings')} aria-label="显示设置 (A)" title="显示设置 (A)">{Ic.type}</button>
         <button className="rd-icon rd-hide-sm" onClick={() => { setChrome(false); setPanel(null) }} aria-label="专注阅读 (F)" title="专注阅读 (F)">{Ic.focus}</button>
       </header>
@@ -450,12 +469,14 @@ export default function Reader() {
       {panel === 'notes' && <NotesPanel items={ann.items} showPage={fmt === 'pdf'} state={ann.state} error={ann.error} missing={missing}
         exportUrl={`/api/annotations/export.md?book_id=${bookId}`} archiveUrl={`/archive?book=${bookId}`} onClearError={ann.clearError}
         onOpen={a => setSheet({ key: Date.now(), ref: a.id, draft: null })} onJump={jump} onAddThought={addThought} onClose={() => setPanel(null)} />}
+      {panel === 'ai' && <AiPanel bookId={bookId} selection={aiSel} onClearSelection={() => setAiSel(null)} onClose={() => setPanel(null)}
+        onOpenSource={openAiSource} />}
       {panel === 'settings' && <SettingsPanel prefs={prefs} set={setPrefs} fmt={fmt} view={view} onClose={() => setPanel(null)} />}
       {panel && !pinned && <div className="rd-scrim" onClick={() => setPanel(null)} />}
 
       {(sel || tappedAnn) && !sheet && (
         <SelectionBar rect={(tappedAnn ? tapped!.rect : sel!.rect)} docked={docked} current={tappedAnn}
-          onColor={onColor} onKind={onKind} onCopy={() => { copy(tappedAnn?.quote ?? sel?.quote ?? ''); if (sel) clearSel(); setTapped(null) }}
+          onColor={onColor} onKind={onKind} onAskAi={askAi} onCopy={() => { copy(tappedAnn?.quote ?? sel?.quote ?? ''); if (sel) clearSel(); setTapped(null) }}
           onDelete={tappedAnn ? () => del(tappedAnn.id) : undefined}
           onOpen={tappedAnn ? () => { setSheet({ key: Date.now(), ref: tappedAnn.id, draft: null }); setTapped(null) } : undefined} />
       )}

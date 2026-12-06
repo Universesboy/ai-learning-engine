@@ -3,6 +3,7 @@ import { boxOf, describe } from './anchor'
 import { AnnColor, AnnKind, Annotation, useAnnotations } from './annotations'
 import { clearPaint, hitTest, locate, paint, Painted } from './highlights'
 import { Draft, NoteSheet, NotesPanel, SelectionBar } from './NotesUI'
+import { AiPanel, AiSelection } from './AiPanel'
 import { Selected } from './types'
 import '../reader.css'
 
@@ -20,6 +21,8 @@ export function DocAnnotator({ docPath, root, onToast }: {
   const [tapped, setTapped] = useState<{ id: Annotation['id']; rect: DOMRect } | null>(null)
   const [sheet, setSheet] = useState<{ key: number; ref: Annotation['id'] | null; draft: (Draft & { sel: Selected }) | null } | null>(null)
   const [listOpen, setListOpen] = useState(false)
+  const [aiOpen, setAiOpen] = useState(false)
+  const [aiSel, setAiSel] = useState<AiSelection | null>(null)
   // the sheet being written: kept after it closes, so that words typed just before closing are still saved to it
   const sheetRef = useRef(sheet)
   if (sheet) sheetRef.current = sheet
@@ -159,8 +162,10 @@ export function DocAnnotator({ docPath, root, onToast }: {
         <button className="btn ghost small" aria-expanded={listOpen} onClick={() => setListOpen(o => !o)}>
           本文记录{ann.items.length ? ` ${ann.items.length}` : ''}
         </button>
-        <span className="faint">选中文字即可划线、批注、记想法或疑问</span>
+        <button className="btn ghost small" aria-expanded={aiOpen} onClick={() => setAiOpen(o => !o)}>AI 助手</button>
+        <span className="faint">选中文字即可划线、批注、记想法或疑问，或问 AI</span>
       </div>
+      {aiOpen && <AiPanel docPath={docPath} selection={aiSel} inline onClearSelection={() => setAiSel(null)} onClose={() => setAiOpen(false)} />}
       {listOpen && (
         <NotesPanel items={ann.items} showPage={false} state={ann.state} error={ann.error} missing={missing} inline
           exportUrl={`/api/annotations/export.md?doc_path=${encodeURIComponent(docPath)}`} archiveUrl={`/archive?doc=${encodeURIComponent(docPath)}`} onClearError={ann.clearError}
@@ -171,6 +176,11 @@ export function DocAnnotator({ docPath, root, onToast }: {
       {(sel || tappedAnn) && !sheet && (
         <SelectionBar rect={tappedAnn ? tapped!.rect : sel!.rect} docked={docked} current={tappedAnn}
           onColor={onColor} onKind={onKind}
+          onAskAi={() => {
+            const q = tappedAnn?.quote ?? sel?.quote ?? ''
+            setAiSel({ quote: q, page: null, anchor: tappedAnn?.anchor ?? sel?.anchor }); if (sel) clearSel(); setTapped(null); setAiOpen(true)
+            window.setTimeout(() => root.current?.parentElement?.querySelector('.rd-ai')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50)
+          }}
           onCopy={() => { navigator.clipboard?.writeText(tappedAnn?.quote ?? sel?.quote ?? '').then(() => onToast('已复制')); if (sel) clearSel(); setTapped(null) }}
           onDelete={tappedAnn ? () => del(tappedAnn.id) : undefined}
           onOpen={tappedAnn ? () => { setSheet({ key: Date.now(), ref: tappedAnn.id, draft: null }); setTapped(null) } : undefined} />

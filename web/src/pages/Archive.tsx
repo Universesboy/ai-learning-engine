@@ -4,6 +4,9 @@ import { api, fmtDate } from '../api'
 import { ErrorBox, Skeleton } from '../components/ui'
 import { ConceptChips, ConceptHit, RecordCard, Record_ } from '../components/Records'
 import { AnnKind, KIND_LABEL } from '../reader/annotations'
+import { AiOutput } from '../reader/AiPanel'
+
+const TYPE_LABEL: Record<string, string> = { fact: '原文事实', author: '作者观点', inference: '推论', hypothesis: '假设', question: '反问' }
 
 /**
  * 阅读档案: one page per book or 个人成长 document. How far the reading got, every record grouped by chapter,
@@ -22,6 +25,7 @@ interface ArchiveData {
   related: Record_[]
   concepts: ConceptHit[]
   semantic: boolean
+  ai: AiOutput[]
 }
 
 const KINDS: AnnKind[] = ['highlight', 'comment', 'thought', 'question', 'favorite']
@@ -105,6 +109,22 @@ export default function ArchivePage() {
             )}
             {d.concepts.length > 0 && (
               <div className="panel"><ConceptChips items={d.concepts} title="和这些记录相关的知识点（所有书）：" /></div>
+            )}
+            {d.ai.length > 0 && (
+              <div className="panel">
+                <h3>AI 分析（你保存的）</h3>
+                <div className="rec-list">{d.ai.map(o => (
+                  <article key={o.id} className="rec arch-ai">
+                    <header className="rec-head"><span className="rec-kind">{o.label}</span><span className="spacer" /><span className="faint">{o.created_at.slice(0, 10)}</span></header>
+                    {o.quote && <blockquote className="rec-quote">{o.quote.length > 120 ? o.quote.slice(0, 120) + '…' : o.quote}</blockquote>}
+                    {o.question && <p className="faint">问：{o.question}</p>}
+                    {o.result?.summary && <p className="rec-note"><b>{o.result.summary}</b></p>}
+                    <ul className="arch-ai-points">{o.result?.points.map((p, i) => (
+                      <li key={i}><span className="faint">[{TYPE_LABEL[p.type] ?? p.type}{p.verified ? '' : ' · 证据不足'}]</span> {p.text}</li>
+                    ))}</ul>
+                  </article>
+                ))}</div>
+              </div>
             )}
             <div className="panel">
               <h3>别处的相近记录</h3>

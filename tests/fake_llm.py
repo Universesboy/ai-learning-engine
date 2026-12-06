@@ -64,6 +64,17 @@ class FakeLLM:
             first = next(iter(ps))
             return json.dumps({"by_book": [{"book": "Econ", "views": [{"text": "作者认为需求向下倾斜", "cites": [first], "quote": ps[first].strip()[:20]}]}],
                                "synthesis": [{"text": "两本书一致", "cites": [first], "quote": "这句不在原文里面"}], "gaps": ""})
+        if purpose == "assistant":
+            # one checked fact, one fact with a made-up quote, a cited note of the learner's, a question
+            ps = dict(re.findall(r"\[([SBMG]\d+)\] [^\n]*\n([^\n]+)", user))
+            s1 = next(k for k in ps if k.startswith("S"))
+            pts = [{"text": "原文说的是能力圈", "type": "fact", "cites": [s1], "quote": ps[s1].strip()[:10]},
+                   {"text": "编出来的事实", "type": "fact", "cites": [s1], "quote": "原文里根本没有这一句话"},
+                   {"text": "你可以先问自己", "type": "question", "cites": []}]
+            m = next((k for k in ps if k.startswith("M")), None)
+            if m:
+                pts.append({"text": "你写过相关的想法", "type": "author", "cites": [m], "quote": ps[m].strip()[:10]})
+            return json.dumps({"summary": "一句话总结", "points": pts, "gaps": ""})
         if purpose == "category":
             if "id=" in user:   # episodes, a batch: 美股 titles get a new name, the rest an existing one, one is skipped
                 items = []
