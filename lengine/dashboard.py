@@ -141,6 +141,8 @@ def library(con: sqlite3.Connection, now: datetime | None = None, episodes: bool
         repair[ch["book_id"]] += 1
     from .reader import shelf_state
     reading = shelf_state(con)
+    from .annotations import counts as record_counts
+    recs = record_counts(con)
     out = []
     for b in books:
         s = _book_summary(b, [c for c in concepts if c["book_id"] == b["id"]],
@@ -149,6 +151,7 @@ def library(con: sqlite3.Connection, now: datetime | None = None, episodes: bool
         s["needs_repair"] = repair.get(b["id"], 0)
         s["job"] = _job_brief(con, jobs[b["id"]]) if b["id"] in jobs else None
         s["reading"] = reading.get(b["id"])
+        s["records"] = recs.get(b["id"])   # 划线 · 笔记 · 待解决的疑问, for the shelf card
         out.append(s)
     return out
 

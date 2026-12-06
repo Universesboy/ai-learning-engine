@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { AnnColor, AnnKind, Annotation, COLORS, KIND_LABEL, SaveState } from './annotations'
 
 /**
@@ -143,8 +144,9 @@ export function NoteSheet({ ann, draft, state, onText, onKind, onColor, onTags, 
 
 type Filter = 'all' | AnnKind | 'open'
 
-export function NotesPanel({ items, showPage, inline, state, error, missing, exportUrl, onClearError, onOpen, onJump, onAddThought, onClose }: {
+export function NotesPanel({ items, showPage, inline, state, error, missing, exportUrl, archiveUrl, onClearError, onOpen, onJump, onAddThought, onClose }: {
   items: Annotation[]; showPage: boolean; inline?: boolean; state: SaveState; error: string | null; missing: Set<Annotation['id']>; exportUrl: string
+  archiveUrl?: string   // the 阅读档案 page of this book or document
   onClearError: () => void; onOpen: (a: Annotation) => void; onJump: (a: Annotation) => void; onAddThought: () => void; onClose: () => void
 }) {
   const [filter, setFilter] = useState<Filter>('all')
@@ -187,6 +189,7 @@ export function NotesPanel({ items, showPage, inline, state, error, missing, exp
       </div>
       <div className="rd-notes-foot">
         <button className="rd-btn" onClick={onAddThought}>写一条想法</button>
+        {archiveUrl && <Link className="rd-btn" to={archiveUrl}>阅读档案</Link>}
         <a className="rd-btn" href={exportUrl} download>导出 Markdown</a>
       </div>
     </aside>

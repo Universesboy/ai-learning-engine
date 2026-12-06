@@ -19,6 +19,13 @@ function AiState({ b }: { b: BookSummary }) {
 const UNSORTED = '未分类'
 const sorted = (b: BookSummary) => !!b.category && (CATEGORIES as readonly string[]).includes(b.category)
 
+/** 划线 N · 笔记 N · 疑问 N: what the learner has written in this book, if anything */
+function recordLine(b: BookSummary) {
+  const c = b.records
+  const parts = c ? [c.highlights && `划线 ${c.highlights}`, c.notes && `笔记 ${c.notes}`, c.questions && `疑问 ${c.questions}`].filter(Boolean) : []
+  return parts.length ? ' · ' + parts.join(' · ') : ''
+}
+
 function BookCard({ b, onAccept }: { b: BookSummary; onAccept: (b: BookSummary, cat: string) => void }) {
   const sug = !sorted(b) ? b.category_suggestion : null
   const nav = useNavigate()
@@ -52,7 +59,7 @@ function BookCard({ b, onAccept }: { b: BookSummary; onAccept: (b: BookSummary, 
       </div>
       {b.format && (
         <div className="book-read">
-          <span className="faint">{r ? (r.finished_at ? '已读完' : `读到 ${Math.round(r.progression * 100)}%`) : '还没有读'}</span>
+          <span className="faint">{r ? (r.finished_at ? '已读完' : `读到 ${Math.round(r.progression * 100)}%`) : '还没有读'}{recordLine(b)}</span>
           {r && !r.finished_at && <span className="read-bar" aria-hidden="true"><i style={{ width: `${Math.round(r.progression * 100)}%` }} /></span>}
           <button className="btn small" onClick={e => { e.preventDefault(); e.stopPropagation(); nav(`/read/${b.id}`, { state: { back: true } }) }}>
             {r && !r.finished_at ? '继续阅读' : '读原文'}

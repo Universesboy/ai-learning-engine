@@ -163,7 +163,7 @@ export function DocAnnotator({ docPath, root, onToast }: {
       </div>
       {listOpen && (
         <NotesPanel items={ann.items} showPage={false} state={ann.state} error={ann.error} missing={missing} inline
-          exportUrl={`/api/annotations/export.md?doc_path=${encodeURIComponent(docPath)}`} onClearError={ann.clearError}
+          exportUrl={`/api/annotations/export.md?doc_path=${encodeURIComponent(docPath)}`} archiveUrl={`/archive?doc=${encodeURIComponent(docPath)}`} onClearError={ann.clearError}
           onOpen={a => setSheet({ key: Date.now(), ref: a.id, draft: null })} onJump={jump}
           onAddThought={() => setSheet({ key: Date.now(), ref: null, draft: { kind: 'thought', quote: '', sel: { anchor: { view: 'doc' }, quote: '', page: null, rect: new DOMRect() } } })}
           onClose={() => setListOpen(false)} />

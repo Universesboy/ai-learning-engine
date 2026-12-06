@@ -193,7 +193,8 @@ def for_source(con, book_id: int | None = None, doc_path: str | None = None) -> 
 
 
 def search(con, q: str = "", kind: str | None = None, tag: str | None = None, book_id: int | None = None,
-           color: str | None = None, open_questions: bool = False, limit: int | None = 200) -> list[dict]:
+           color: str | None = None, open_questions: bool = False, limit: int | None = 200,
+           doc_path: str | None = None) -> list[dict]:
     """The learner's records across every book, newest first. q matches the quote, the learner's words and tags.
     limit=None: all of them (exports)."""
     sql = ("SELECT a.* FROM annotations a LEFT JOIN notes n ON n.id = a.note_id AND n.deleted_at IS NULL "
@@ -209,6 +210,8 @@ def search(con, q: str = "", kind: str | None = None, tag: str | None = None, bo
         sql += " AND a.color=?"; args.append(color)
     if book_id is not None:
         sql += " AND a.book_id=?"; args.append(book_id)
+    if doc_path is not None:
+        sql += " AND a.doc_path=?"; args.append(doc_path)
     if tag:
         sql += " AND EXISTS (SELECT 1 FROM json_each(a.tags) WHERE value=?)"; args.append(tag)
     if open_questions:

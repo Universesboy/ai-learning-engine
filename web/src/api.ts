@@ -50,6 +50,7 @@ export interface BookSummary {
   needs_repair: number; status?: string | null; job: JobBrief | null; source_type?: string | null
   format?: 'pdf' | 'epub' | 'md' | 'txt' | null
   reading?: { progression: number; updated_at: string; finished_at: string | null } | null
+  records?: { highlights: number; notes: number; questions: number } | null
 }
 export type JobStatus = 'queued' | 'running' | 'waiting' | 'done' | 'partial' | 'failed'
 export interface JobBrief {
