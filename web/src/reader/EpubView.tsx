@@ -1,4 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
+import { probe } from './find'
 import { fontOf, ReaderPrefs, themeOf } from './prefs'
 import { EpubTocItem, ReaderViewHandle, Relocation, SearchHit, Target, TocItem } from './types'
 
@@ -48,18 +49,28 @@ const XHTML_NS = 'http://www.w3.org/1999/xhtml'
 /** A document of the book with nothing in it that can run: <script> elements and on… handler attributes
  * removed, javascript: links neutralised, and (for (X)HTML) a CSP <meta> as the first thing in <head> as a
  * second lock. Parsed, never pattern-matched, so comments or odd markup can't hide anything. */
+// elements that run or embed code, or change where links point; SVG animation can set href to javascript:
+const DROP = new Set(['script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet', 'base', 'portal',
+  'animate', 'set', 'animatemotion', 'animatetransform', 'handler', 'listener'])
+const URL_ATTRS = new Set(['href', 'src', 'action', 'formaction', 'data', 'poster', 'background', 'srcset', 'xlink:href', 'codebase', 'cite', 'longdesc'])
+/** Links the book may keep: relative, #fragment, and http(s)/mailto/blob (foliate's own)/data images. Tabs,
+ * newlines and control characters are dropped first, as the browser does inside a URL scheme. */
+function safeUrl(v: string): boolean {
+  const u = v.replace(/[\u0000-\u0020\u007f-\u009f]/g, '').toLowerCase()
+  const scheme = /^([a-z][a-z0-9+.-]*):/.exec(u)?.[1]
+  return !scheme || ['http', 'https', 'mailto', 'blob'].includes(scheme) || /^data:image\/(png|jpe?g|gif|webp|avif)/.test(u)
+}
 export function lockDocument(text: string, type: string): string {
   const xml = /xml|svg/i.test(type)
   let doc = new DOMParser().parseFromString(text, (xml ? (/svg/i.test(type) ? 'image/svg+xml' : 'application/xhtml+xml') : 'text/html') as DOMParserSupportedType)
   if (xml && doc.getElementsByTagName('parsererror').length) doc = new DOMParser().parseFromString(text, 'text/html')
   const isHtml = doc.documentElement.namespaceURI === XHTML_NS || doc instanceof HTMLDocument
   for (const el of Array.from(doc.getElementsByTagName('*'))) {
-    const name = el.localName.toLowerCase()
-    if (name === 'script' || name === 'iframe' || name === 'object' || name === 'embed' || name === 'frame') { el.remove(); continue }
+    if (DROP.has(el.localName.toLowerCase())) { el.remove(); continue }
+    if (el.localName.toLowerCase() === 'meta' && /refresh/i.test(el.getAttribute('http-equiv') ?? '')) { el.remove(); continue }
     for (const at of Array.from(el.attributes)) {
       const n = at.localName.toLowerCase()
-      if (n.startsWith('on') || ((n === 'href' || n === 'src' || n === 'action' || n === 'formaction' || n === 'data') && /^\s*(javascript|vbscript|data:text\/html)/i.test(at.value)))
-        el.removeAttributeNode(at)
+      if (n.startsWith('on') || (URL_ATTRS.has(n) && !safeUrl(at.value))) el.removeAttributeNode(at)
     }
   }
   if (isHtml) {
@@ -81,7 +92,9 @@ function guard(book: FoliateView['book']) {
   t.addEventListener('data', ((e: CustomEvent) => {
     const d = e.detail
     if (/html|xml|svg/i.test(String(d.type)))
-      d.data = Promise.resolve(d.data).then((x: unknown) => typeof x === 'string' ? lockDocument(x, String(d.type)) : '').catch(() => '')
+      d.data = Promise.resolve(d.data)
+        .then(async (x: unknown) => lockDocument(typeof x === 'string' ? x : x instanceof Blob ? await x.text() : '', String(d.type)))
+        .catch(() => '')
   }) as EventListener)
 }
 
@@ -155,7 +168,7 @@ export const EpubView = forwardRef<ReaderViewHandle & { search(q: string): Promi
           const href = el?.book.sections[d.section?.current ?? -1]?.id
           const ch = href ? cb.current.toc.find(c => c.locator === href) ?? null : null
           cb.current.onRelocate({
-            locator: { view: 'original', cfi: d.cfi, href: d.tocItem?.href, fraction: Math.round(frac * 10000) / 10000, text: d.range?.toString?.().replace(/\s+/g, '').slice(0, 24) || undefined },
+            locator: { view: 'original', cfi: d.cfi, href: d.tocItem?.href, fraction: Math.round(frac * 10000) / 10000, text: d.range?.toString?.().replace(/\s+/g, ' ').trim().slice(0, 60) || undefined },
             progression: frac,
             chapterId: ch?.id ?? null,
             label: `${d.tocItem?.label ? d.tocItem.label + ' · ' : ''}${Math.round(frac * 100)}%`,
@@ -248,7 +261,7 @@ async function pageStart(fileUrl: string, page: number): Promise<string | null> 
     const md: string = (await r.json()).pages?.[0]?.markdown ?? ''
     const line = md.split('\n').map(l => l.replace(/^(#{1,6} |- )/, '').replace(/\\(.)/g, '$1').trim())
       .find(l => l && !l.startsWith('[图'))
-    return line ? line.replace(/\s+/g, '').slice(0, 16) : null
+    return line ? probe(line) : null
   } catch { return null }
 }
 

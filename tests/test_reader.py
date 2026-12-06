@@ -204,11 +204,11 @@ def test_markdown_book_lists_its_headings_inside_chapters(tmp_path, monkeypatch)
 
 
 def test_epub_text_view_shows_the_books_characters_literally():
-    page = "# 第一章 <代码>\n\n写 <div class=\"x\"> 和 2*3*4，_下划线_ 与 [链接](x)。\n\n- 列表项 *星*\n\n1. 不是编号列表"
+    page = "# 第一章 <代码>\n\n写 <div class=\"x\"> 和 2*3*4，_下划线_ 与 [链接](x)。\n\n- 列表项 *星*\n\n1. 不是编号列表\n- 3. 第三步"
     md = reader.epub_markdown(page)
     assert md.startswith("# 第一章 \\<代码\\>")  # the heading marker stays, the text in it is escaped
     assert "\\<div class=\"x\"\\>" in md and "2\\*3\\*4" in md and "\\_下划线\\_" in md
-    assert "\n- 列表项 \\*星\\*" in md and "\n1\\. 不是编号列表" in md
+    assert "\n- 列表项 \\*星\\*" in md and "\n1\\. 不是编号列表" in md and "\n- 3\\. 第三步" in md
     # unescaping gives back exactly the page
     import re as _re
     assert _re.sub(r"\\(.)", r"\1", md) == page
@@ -218,12 +218,13 @@ def test_search_folds_any_space_and_case_the_same_way(tmp_path):
     con = db.connect(tmp_path / "e.db")
     con.execute("INSERT INTO books(id, title, source_type) VALUES (1, 't', 'book')")
     con.executemany("INSERT INTO pages(book_id, page, text) VALUES (1, ?, ?)",
-                    [(1, "学\u3000习方法"), (2, "学\t习"), (3, "ÉMILE 与 İstanbul"), (4, "无关")])
+                    [(1, "学\u3000习方法"), (2, "学\t习"), (3, "ÉMILE 与 İstanbul"), (4, "无关"), (5, "The MARKET\nopens")])
     con.commit()
     assert [h["page"] for h in reader.search(con, 1, "学习")["hits"]] == [1, 2]
     hit = reader.search(con, 1, "émile")["hits"]
     assert len(hit) == 1 and hit[0]["match"] == "ÉMILE"
     assert reader.search(con, 1, "İstanbul")["hits"][0]["match"] == "İstanbul"
+    assert [h["match"] for h in reader.search(con, 1, "market opens")["hits"]] == ["MARKET\nopens"]
 
 
 def test_collection_reads_as_text_and_epub_pages_know_their_document(tmp_path, monkeypatch):

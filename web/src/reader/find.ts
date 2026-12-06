@@ -41,9 +41,19 @@ export function flashRange(range: Range, host: HTMLElement, ms = 2600) {
 }
 
 /** A few words at the top of the visible text: stored with a position so it can be checked later. */
-export function snippetAt(el: Element | null, max = 24): string | undefined {
-  const t = el?.textContent?.replace(/\s+/g, '').slice(0, max)
+export function snippetAt(el: Element | null, max = 60): string | undefined {
+  const t = el?.textContent?.replace(/\s+/g, ' ').trim().slice(0, max)
   return t || undefined
+}
+
+/** A short piece of text to look for with foliate's search: whitespace kept as single spaces (its search
+ * goes word by word), cut at a word end for spaced languages, ~16 characters of CJK. */
+export function probe(text: string): string {
+  const t = text.replace(/\s+/g, ' ').trim()
+  if (!/\s/.test(t.slice(0, 40))) return t.slice(0, 16)
+  const cut = t.slice(0, 48)
+  const end = cut.lastIndexOf(' ')
+  return (end > 16 ? cut.slice(0, end) : cut).trim()
 }
 
 /**

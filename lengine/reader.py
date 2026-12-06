@@ -80,7 +80,7 @@ def meta(con: sqlite3.Connection, book_id: int, data_dir: Path) -> dict:
     note = None
     if fmt in ("pdf", "epub") and not f and not collection:
         note = "原始文件不在云端，只能阅读识别出的文字版。重新上传同一个文件即可恢复原版。"
-    elif fmt == "pdf" and n_pages and ocr / n_pages > 0.5:
+    elif fmt == "pdf" and n_pages and ocr / n_pages > 0.5 and not collection:
         note = "这本 PDF 是扫描版，原版页面上不能选字；划线和搜索请用文字版。"
     return {
         "book": {"id": book["id"], "title": book["title"], "author": book.get("author"), "format": fmt,
@@ -200,8 +200,7 @@ def epub_markdown(text: str) -> str:
         m = re.match(r"^(#{1,6} |- )(.*)$", line)
         lead, body = (m.group(1), m.group(2)) if m else ("", line)
         body = _MD_SPECIAL.sub(r"\\\1", body)
-        if not lead:
-            body = re.sub(r"^(\s*\d+)([.)])", r"\1\\\2", body)  # "1. " in the book is not a numbered list
+        body = re.sub(r"^(\s*\d+)([.)])", r"\1\\\2", body)  # "1. " in the book is not a numbered list
         out.append(lead + body)
     return "\n".join(out)
 
@@ -226,10 +225,15 @@ def search(con: sqlite3.Connection, book_id: int, q: str, limit: int = SEARCH_LI
     def chapter_of(page):
         return next((c for c in chapters if c["page_start"] <= page <= c["page_end"]), None)
     hits, total = [], 0
-    # a cheap SQL prefilter on one character of the needle that folding leaves alone (no case, no space),
-    # then an exact match that ignores whitespace and case
+    # a cheap SQL prefilter on one character of the needle, then an exact match that ignores whitespace and
+    # case. The prefilter folds the way the match does: a character without case as it is, an ASCII letter
+    # through SQLite's lower() (ASCII only); a query of only non-ASCII cased letters scans every page.
     probe = next((c for c in needle if c.lower() == c.upper()), None)
-    sql = "SELECT page, text, locator FROM pages WHERE book_id=?" + (" AND instr(text, ?) > 0" if probe else "") + " ORDER BY page"
+    where = " AND instr(text, ?) > 0" if probe else ""
+    if not probe:
+        probe = next((c for c in needle if c.isascii() and c.isalpha()), None)
+        where = " AND instr(lower(text), ?) > 0" if probe else ""
+    sql = "SELECT page, text, locator FROM pages WHERE book_id=?" + where + " ORDER BY page"
     for r in con.execute(sql, (book_id, probe) if probe else (book_id,)):
         raw = r["text"]
         # map positions in the folded text back to the raw text

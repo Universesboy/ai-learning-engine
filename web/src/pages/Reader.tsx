@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'reac
 import { api } from '../api'
 import { useReaderPrefs, themeOf, THEMES, FONTS, WIDTHS, ReaderPrefs } from '../reader/prefs'
 import { deviceLabel, pickStart, usePositionSaver } from '../reader/position'
+import { probe } from '../reader/find'
 import { EpubTocItem, Locator, ReaderMeta, ReaderViewHandle, Relocation, SavedPosition, SearchHit, Target, ViewKind } from '../reader/types'
 import { TextView } from '../reader/TextView'
 
@@ -93,19 +94,27 @@ export default function Reader() {
   // a link into the book (page numbers, search) is used once, so that a reload goes back to where reading got to
   // Looking something up (a citation, a search hit) is not reading on: the saved position stays where it was
   // until the reader moves on from there themselves, and they are offered the way back.
-  const lookup = useRef(false)
+  // How: positions are not saved while the view is still settling on the cited place (LOOKUP_SETTLE ms from
+  // its first report), nor afterwards while it stays there (a font change, a resize); the first position away
+  // from it, however the reader got there (keys, buttons, slider, swipes inside the EPUB), is saved again.
+  const lookup = useRef<{ since: number; anchor: Relocation | null } | null>(null)
+  const viewNow = useRef(view)
+  viewNow.current = view
   useEffect(() => {
     if (!view || !meta || !(params.has('page') || params.has('q'))) return
     setParams(p => { const n = new URLSearchParams(p); n.delete('page'); n.delete('q'); return n }, { replace: true, state: loc.state })
-    lookup.current = true
+    lookup.current = { since: 0, anchor: null }
     const s = pickStart(bookId, meta.position)
     if (s) setToast({
       text: '从引用打开，不会改动你的阅读进度',
-      action: { label: '回到上次读到的地方', run: () => { lookup.current = false; viewRef.current?.goTo(targetIn(view, s.locator, meta, meta.position?.progression ?? 0, null)) } },
+      action: { label: '回到上次读到的地方', run: () => {
+        lookup.current = null
+        const v = viewNow.current
+        if (v) viewRef.current?.goTo(targetIn(v, s.locator, meta, meta.position?.progression ?? 0, null))
+      } },
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view == null])
-  const moved = useCallback(() => { lookup.current = false }, [])
 
   useEffect(() => {
     if (!meta?.position?.device || params.get('page')) return
@@ -133,7 +142,17 @@ export default function Reader() {
 
   useEffect(() => { if (!toast) return; const t = window.setTimeout(() => setToast(null), toast.action ? 9000 : 4000); return () => window.clearTimeout(t) }, [toast])
 
-  const onRelocate = useCallback((r: Relocation) => { setReloc(r); if (!lookup.current) save(r) }, [save])
+  const onRelocate = useCallback((r: Relocation) => {
+    setReloc(r)
+    const lk = lookup.current
+    if (lk) {
+      const now = Date.now()
+      if (!lk.anchor || now - lk.since < LOOKUP_SETTLE) { if (!lk.anchor) lk.since = now; lk.anchor = r; return }
+      if (!movedAway(lk.anchor, r)) return
+      lookup.current = null
+    }
+    save(r)
+  }, [save])
 
   const pendingStart = useRef<Target | null>(null)
   const switchView = (to: ViewKind) => {
@@ -147,7 +166,6 @@ export default function Reader() {
 
   // keys
   const onKey = useCallback((e: KeyboardEvent) => {
-    lookup.current = false
     const tag = (e.target as HTMLElement)?.tagName
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.metaKey || e.ctrlKey || e.altKey) return
     const v = viewRef.current
@@ -165,7 +183,6 @@ export default function Reader() {
   useEffect(() => { window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey) }, [onKey])
 
   const onTap = useCallback((zone: 'left' | 'center' | 'right') => {
-    if (zone !== 'center') lookup.current = false
     if (panel) { setPanel(null); return }
     if (zone === 'center' || !prefs.tapToTurn || window.innerWidth >= 900) { if (zone === 'center') setChrome(c => !c); return }
     zone === 'left' ? viewRef.current?.prev() : viewRef.current?.next()
@@ -179,7 +196,7 @@ export default function Reader() {
     return () => window.removeEventListener('mousemove', onMove)
   }, [chrome])
 
-  const go = (t: Target) => { lookup.current = false; viewRef.current?.goTo(t); if (window.innerWidth < 1100 || !prefs.showToc) setPanel(null) }
+  const go = (t: Target) => { lookup.current = null; viewRef.current?.goTo(t); if (window.innerWidth < 1100 || !prefs.showToc) setPanel(null) }
 
   if (error) return <div className="rd-root rd-fatal"><p>{error}</p><Link to={`/library/${bookId}`}>回到书的页面</Link></div>
   if (!meta || !view) return <div className="rd-root" style={{ background: theme.bg }}><div className="rd-loading">正在打开……</div></div>
@@ -213,7 +230,7 @@ export default function Reader() {
 
       {(meta.note || viewError) && chrome && <div className="rd-note" role="status">{viewError ?? meta.note}</div>}
 
-      <main className="rd-stage" onWheel={moved} onTouchMove={moved}><Suspense fallback={<div className="rd-loading">正在打开……</div>}>
+      <main className="rd-stage"><Suspense fallback={<div className="rd-loading">正在打开……</div>}>
         {view === 'original' && fmt === 'pdf' && meta.file.url && (
           <PdfView key={viewKey} ref={viewRef} url={meta.file.url} prefs={prefs} dark={theme.dark} toc={meta.toc}
             initial={initialFor(view)} onRelocate={onRelocate} onReady={i => setPdfPages(i.pages)} onTap={commonTap}
@@ -426,7 +443,7 @@ function SettingsPanel({ prefs, set, fmt, view, onClose }: { prefs: ReaderPrefs;
 function targetIn(to: ViewKind, l: Locator, meta: ReaderMeta, progression: number, chapterId: number | null): Target {
   const from = l.view ?? to
   if (from === to) return { page: l.page, offset: l.offset, cfi: l.cfi, fraction: l.fraction ?? (l.page || l.cfi ? undefined : progression) }
-  const near = meta.book.format === 'epub' && l.text ? l.text.slice(0, 16) : undefined
+  const near = meta.book.format === 'epub' && l.text ? probe(l.text) : undefined
   if (meta.book.format !== 'epub') return { page: l.page ?? Math.max(1, Math.round(progression * meta.book.pages)), offset: l.offset }
   if (to === 'original') {
     const doc = l.page ? docOf(meta, l.page) : undefined
@@ -442,4 +459,12 @@ function docOf(meta: ReaderMeta, page: number): string | undefined {
   let doc: string | undefined
   for (const [first, href] of meta.page_docs ?? []) { if (first > page) break; doc = href }
   return doc
+}
+
+const LOOKUP_SETTLE = 2500
+/** Whether the reader has left the place a citation opened at: another page, or a visible share of the book. */
+function movedAway(a: Relocation, b: Relocation): boolean {
+  if (a.locator.view !== b.locator.view) return true
+  if (a.locator.page != null && b.locator.page != null && a.locator.page !== b.locator.page) return true
+  return Math.abs(a.progression - b.progression) > 0.004
 }
