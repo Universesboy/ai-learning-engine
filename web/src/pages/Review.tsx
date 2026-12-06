@@ -44,7 +44,7 @@ function Flow({ onExit }: { onExit: () => void }) {
     </section>
   )
   if (cur.record) return (
-    <RecordCard r={cur.record} n={count + 1} onDone={() => { setCount(count + 1); next() }}
+    <RecordCard key={cur.record.record.id} r={cur.record} n={count + 1} onDone={() => { setCount(count + 1); next() }}
       onSkip={() => { const s = [...skipRec, cur.record!.record.id]; setSkipRec(s); next(skip, s) }} onExit={onExit} />
   )
   const it = cur.item!

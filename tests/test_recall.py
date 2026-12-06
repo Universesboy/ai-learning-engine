@@ -89,6 +89,8 @@ def test_wrapup_rests_on_the_learners_records(tmp_path, monkeypatch):
 
 def test_source_ids_stay_out_of_the_prose():
     from lengine.assistant import _plain
-    assert _plain("回看M3里的两次试验") == "回看你的记录里的两次试验"
-    assert _plain("对“估计值”（S7）的理解") == "对“估计值”的理解"
-    assert _plain("HSBC2 和 SB12 不是编号") == "HSBC2 和 SB12 不是编号"
+    ids = {"M3": {}, "S7": {}}
+    assert _plain("回看M3里的两次试验", ids) == "回看你的记录里的两次试验"
+    assert _plain("对“估计值”（S7）的理解", ids) == "对“估计值”的理解"
+    assert _plain("HSBC2 和 SB12 不是编号", ids) == "HSBC2 和 SB12 不是编号"
+    assert _plain("M2 增速放缓，G20 峰会（M9）", ids) == "M2 增速放缓，G20 峰会（M9）"   # not this run's sources

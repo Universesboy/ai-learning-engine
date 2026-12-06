@@ -33,9 +33,9 @@ def answered_today(con: sqlite3.Connection, now: datetime | None = None) -> int:
 
 def queue(con: sqlite3.Connection, now: datetime | None = None, book_id: int | None = None) -> list[dict]:
     now = now or datetime.now(timezone.utc)
-    recall = review.recall_map(con, None, now)
+    cards_by = review.recall_map(con, None, now)
     ev = practice.evidence(con)
-    ids = sorted(set(recall) | set(ev))
+    ids = sorted(set(cards_by) | set(ev))
     if not ids:
         return []
     meta = {r["id"]: r for r in rows(con.execute(
@@ -47,7 +47,7 @@ def queue(con: sqlite3.Connection, now: datetime | None = None, book_id: int | N
         m = meta.get(cid)
         if not m or (book_id and m["book_id"] != book_id):
             continue
-        cards = recall.get(cid, {})
+        cards = cards_by.get(cid, {})
         rec = {d: v["recall"] for d, v in cards.items()}
         st = mastery.concept_status(ev.get(cid, {}), rec)
         if st["status"] == "not_started":

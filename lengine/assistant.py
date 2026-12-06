@@ -266,7 +266,9 @@ def _gather_wrapup(con, book_id: int | None, doc_path: str | None) -> dict:
         kind = {"question": "（疑问）", "favorite": "（收藏）"}.get(a["kind"], "")
         if body.strip() or kind:
             src.append({"id": f"M{n}", "text": (kind + body)[:600], **meta})
-    stamp = max((a.get("updated_at") or a.get("created_at") or "") for a in items)
+    # a note edited on 我的想法 changes the note, not the record: both count as a change
+    stamp = max(max(a.get("updated_at") or a.get("created_at") or "", (a.get("note") or {}).get("updated_at") or "")
+                for a in items)
     return {"task": "wrapup", "book_id": book_id, "doc_path": doc_path, "title": title, "quote": "",
             "question": "", "version": f"{len(items)}/{stamp}", "sources": src}
 
@@ -363,9 +365,9 @@ def _check(points, by_id: dict[str, dict]) -> list[dict]:
         if typ in NEEDS_QUOTE and ok and not any(c[0] in "SB" for c in found):
             typ = "inference"   # the quote is the learner's own note or growth file, not what a book says
         if typ in NEEDS_QUOTE and not ok:
-            out.append({"text": _plain(p["text"]), "type": typ, "cites": [], "quote": "", "verified": False})
+            out.append({"text": _plain(p["text"], by_id), "type": typ, "cites": [], "quote": "", "verified": False})
         else:
-            out.append({"text": _plain(p["text"]), "type": typ, "cites": cites, "quote": quote if ok else "",
+            out.append({"text": _plain(p["text"], by_id), "type": typ, "cites": cites, "quote": quote if ok else "",
                         "verified": ok or typ not in NEEDS_QUOTE})
     return out
 
@@ -376,11 +378,14 @@ _IDS_BARE = re.compile(rf"{_ID}(?:\s*[、,，和与/]\s*{_ID})*")
 _ID_WORD = {"S": "原文", "B": "书库里的书", "M": "你的记录", "G": "你的成长笔记"}
 
 
-def _plain(text) -> str:
+def _plain(text, ids) -> str:
     """The model sometimes names sources by id in its prose; the ids belong in cites (the reader sees chips there).
-    "(S7)" goes; a bare "M3" in a sentence becomes what it is ("你的记录")."""
-    t = _IDS_PAREN.sub("", str(text or ""))
-    return _IDS_BARE.sub(lambda m: _ID_WORD[m.group(0)[0]], t).strip()
+    "(S7)" goes; a bare "M3" in a sentence becomes what it is ("你的记录"). Only ids of this run's sources: "M2 增速"
+    or "G20" in a book about economics are words, not sources."""
+    def ours(m):
+        return all(i in ids for i in re.findall(_ID, m.group(0)))
+    t = _IDS_PAREN.sub(lambda m: "" if ours(m) else m.group(0), str(text or ""))
+    return _IDS_BARE.sub(lambda m: _ID_WORD[m.group(0)[0]] if ours(m) else m.group(0), t).strip()
 
 
 def _actions(actions, by_id: dict[str, dict]) -> list[dict]:
@@ -391,7 +396,7 @@ def _actions(actions, by_id: dict[str, dict]) -> list[dict]:
             continue
         cites = [c for c in (a.get("cites") or []) if isinstance(c, str) and c in by_id]
         if cites:
-            out.append({"text": _plain(a["text"]), "when": str(a.get("when") or "").strip()[:40], "cites": cites})
+            out.append({"text": _plain(a["text"], by_id), "when": str(a.get("when") or "").strip()[:40], "cites": cites})
     return out[:5]
 
 
@@ -511,8 +516,8 @@ def _run_locked(con, llm: LLM, out_id: int, g: dict) -> None:
         data = complete_json(llm, system, user, PURPOSE, book_id=g["book_id"])
         by_id = {s["id"]: s for s in g["sources"]}
         points = _check(data.get("points"), by_id)
-        result = {"summary": _plain(data.get("summary")), "points": points,
-                  "gaps": _plain(data.get("gaps")),
+        result = {"summary": _plain(data.get("summary"), by_id), "points": points,
+                  "gaps": _plain(data.get("gaps"), by_id),
                   **({"actions": _actions(data.get("actions"), by_id)} if g["task"] == "wrapup" else {}),
                   "stats": {"points": len(points), "verified": sum(1 for p in points if p["verified"] and p["cites"])}}
         status, body = "draft", json.dumps(result, ensure_ascii=False)
