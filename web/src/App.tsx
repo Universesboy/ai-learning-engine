@@ -102,7 +102,7 @@ export default function App() {
   return (
     <div className="shell">
       <nav className="side" aria-label="主导航">
-        <div className="brand"><BrandMark /><span>学习引擎</span></div>
+        <div className="brand"><BrandMark /><span>明辨</span></div>
         {NAV.map(g => (
           <div key={g.group} className="nav-section">
             <p className="nav-group">{g.group}</p>

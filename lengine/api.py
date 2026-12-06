@@ -34,7 +34,7 @@ async def lifespan(_app):
     yield
 
 
-app = FastAPI(title="AI Learning Engine", lifespan=lifespan)
+app = FastAPI(title="明辨 · AI Learning Engine", lifespan=lifespan)
 STATIC = Path(__file__).parent / "static"
 DIST = STATIC / "dist"
 app.add_middleware(GZipMiddleware, minimum_size=1000)
