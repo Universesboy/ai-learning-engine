@@ -454,13 +454,16 @@ def _m13_media_topics(con) -> None:
     );
     CREATE INDEX IF NOT EXISTS idx_episode_topics_topic ON episode_topics(topic_id)
     """)
+    sources = {r[0].casefold() for r in con.execute(
+        "SELECT DISTINCT series FROM books WHERE source_type IN ('podcast','video') AND series IS NOT NULL")}
     for r in con.execute("SELECT id, series_suggestion FROM books WHERE series_suggestion IS NOT NULL "
                          "AND topic_suggestion IS NULL AND source_type IN ('podcast','video')").fetchall():
         try:
             s = json.loads(r[1])
         except ValueError:
             continue
-        if isinstance(s, dict) and s.get("category"):
+        # a proposed 分类 that is some episode's 来源 or format (马斯克访谈, 核心会员会议) is not a topic
+        if isinstance(s, dict) and s.get("category") and str(s["category"]).casefold() not in sources:
             con.execute("UPDATE books SET topic_suggestion=? WHERE id=?", (json.dumps(
                 {"topics": [str(s["category"])], "reason": str(s.get("reason") or "")}, ensure_ascii=False), r[0]))
 

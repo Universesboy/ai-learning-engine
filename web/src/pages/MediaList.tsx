@@ -110,9 +110,10 @@ export default function MediaList() {
   const topicInfo = useTopicInfo(kind, false)
   const { reload: reloadTopics } = topicInfo
   const refresh = useCallback(() => { reload(); reloadTopics() }, [reload, reloadTopics])
-  const first = useRef(true)
+  const lastKind = useRef(kind)
   useEffect(() => {
-    if (first.current) { first.current = false; return }   // a ?topic= link keeps its filter on arrival
+    if (lastKind.current === kind) return   // arriving (or StrictMode's second run): a ?topic= link keeps its filter
+    lastKind.current = kind
     setTopic('全部'); setSource('全部'); setTier('全部'); setListen('all'); setPicked(new Set())
   }, [kind]) // eslint-disable-line react-hooks/exhaustive-deps
 

@@ -135,3 +135,40 @@ def test_a_source_that_is_really_a_topic_becomes_one(tmp_path, monkeypatch):
 
 def test_estimate_for_the_whole_archive_is_small():
     assert 0.05 < topics.estimate(1296) < 0.2
+
+
+def test_review_round_1_fixes(tmp_path, monkeypatch):
+    llm = FakeLLM()
+    api, c = _app(tmp_path, monkeypatch, llm)
+    a = _ep(c, "2026-01-01_一.m4a")
+    c.post("/api/media/topics/tag", json={"ids": [a], "add": ["ai产业"]})
+    # only the spelling changes: the new spelling is kept
+    assert c.patch("/api/media/topics", json={"old": "ai产业", "new": "AI产业"}).json()["name"] == "AI产业"
+    assert [t["name"] for t in c.get("/api/media/topics").json()["topics"]] == ["AI产业"]
+    assert "主题名最多" in c.post("/api/media/topics", json={"name": "长" * 21}).json()["detail"]
+
+    # deleting a topic takes it out of pending proposals too
+    b, d = _ep(c, "2026-01-02_美股.m4a"), _ep(c, "2026-01-03_美股二.m4a")
+    c.post("/api/media/topics/suggest", json={"ids": [b, d]})
+    c.post("/api/media/topics/accept", json={"ids": [b]})
+    c.post("/api/media/topics/delete", json={"name": "美股投资"})
+    c.post("/api/media/topics/accept", json={})
+    assert "美股投资" not in [t["name"] for t in c.get("/api/media/topics").json()["topics"]]
+
+    # 重新整理: a skip made in this run is not sent again in the same run
+    s1 = _ep(c, "2026-01-04_跳过一.m4a")
+    r = c.post("/api/media/topics/suggest", json={"everything": True}).json()
+    assert any(x["book_id"] == s1 and "error" in x for x in r["suggestions"])
+    n = llm.calls.count("topics")
+    r2 = c.post("/api/media/topics/suggest", json={"everything": True, "since": r["since"]}).json()
+    assert all(x["book_id"] != s1 for x in r2["suggestions"]) and r2["remaining"] == 0
+    assert llm.calls.count("topics") <= n + 1
+
+
+def test_migration_skips_proposals_that_name_a_source(tmp_path):
+    con = db.connect(tmp_path / "e.db")
+    con.execute("INSERT INTO books(title, source_type, series, series_suggestion, status) VALUES "
+                "('a','video','马斯克访谈',?, 'ready')", (json.dumps({"category": "马斯克访谈"}),))
+    con.execute("UPDATE books SET topic_suggestion=NULL")
+    db._m13_media_topics(con)
+    assert con.execute("SELECT topic_suggestion FROM books").fetchone()[0] is None

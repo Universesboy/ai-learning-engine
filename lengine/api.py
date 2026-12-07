@@ -824,6 +824,7 @@ class Ids(BaseModel):
     ids: list[int] | None = None
     type: str | None = None
     everything: bool = False
+    since: str | None = None   # 重新整理: when this run started (skips made since are not retried)
 
 
 def _type_or_none(type: str | None) -> str | None:
@@ -984,7 +985,8 @@ def media_topic_from_source(body: CategoryName):
 def media_topic_suggest(body: Ids):
     """AI proposals for the given episodes, or the next batch of unsorted ones (the page loops with progress)."""
     t = _type_or_none(body.type)
-    ids = body.ids if body.ids is not None else topics.to_sort(con, t, everything=body.everything)
+    since = body.since or topics.now(con)
+    ids = body.ids if body.ids is not None else topics.to_sort(con, t, everything=body.everything, since=since)
     ids = ids[:topics.BATCH]
     try:
         out = topics.suggest(con, llm(), ids)
@@ -992,7 +994,8 @@ def media_topic_suggest(body: Ids):
         raise
     except Exception as e:
         raise HTTPException(502, f"AI 整理主题失败：{str(e)[:200]}")
-    return {"suggestions": out, "remaining": len(topics.to_sort(con, t, everything=body.everything))}
+    return {"suggestions": out, "since": since,
+            "remaining": len(topics.to_sort(con, t, everything=body.everything, since=since))}
 
 
 @app.post("/api/media/topics/accept")

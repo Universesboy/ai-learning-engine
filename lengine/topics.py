@@ -12,7 +12,7 @@ import json
 import sqlite3
 
 from .llm import complete_json, cost_usd
-from .organize import EPISODE, norm
+from .organize import EPISODE, MAX_NAME, norm
 
 MAX_PER_EPISODE = 3
 BATCH = 25                  # episodes per model call: one call sees the whole batch, so names stay consistent
@@ -42,13 +42,20 @@ def _ensure(con, name: str) -> sqlite3.Row:
     return con.execute("SELECT id, name FROM media_topics WHERE id=?", (tid,)).fetchone()
 
 
+def _norm(name: str | None, limit: bool = True) -> str | None:
+    try:
+        return norm(name, limit)
+    except ValueError:
+        raise ValueError(f"主题名最多 {MAX_NAME} 个字") from None
+
+
 def _checked(con, name: str | None) -> str:
     """A name to file under: an existing topic as stored, or a new one that fits (raises before writing)."""
-    n = norm(name, limit=False)
+    n = _norm(name, limit=False)
     if not n:
         raise ValueError("主题名不能是空的")
     found = _find(con, n)
-    return found["name"] if found else norm(n)
+    return found["name"] if found else _norm(n)
 
 
 def _type_sql(source_type: str | None, alias: str = "") -> tuple[str, list]:
@@ -92,7 +99,7 @@ def sources(con) -> list[dict]:
 
 
 def create(con, name: str) -> str:
-    n = norm(name)
+    n = _norm(name)
     if not n:
         raise ValueError("主题名不能是空的")
     if _find(con, n):
@@ -109,6 +116,8 @@ def rename(con, old: str, new: str, merge: bool = False) -> dict:
         raise LookupError("没有这个主题")
     dst_name = _checked(con, new)
     existing = _find(con, dst_name)
+    if existing and existing["id"] == src["id"]:
+        dst_name = _norm(new)          # the same topic in another spelling (ai产业 → AI产业): take the new one
     if existing and existing["id"] != src["id"]:
         if not merge:
             raise Exists(f"已经有「{existing['name']}」了，要把「{src['name']}」合并进去吗？")
@@ -133,6 +142,7 @@ def delete(con, name: str) -> dict:
         raise LookupError("没有这个主题")
     moved = con.execute("DELETE FROM episode_topics WHERE topic_id=?", (src["id"],)).rowcount
     con.execute("DELETE FROM media_topics WHERE id=?", (src["id"],))
+    _rename_in_suggestions(con, src["name"], None)   # or 全部接受 would bring it back
     con.commit()
     return {"moved": moved}
 
@@ -184,7 +194,9 @@ def tag(con, book_ids: list[int], add: list[str] = (), remove: list[str] = (), b
         if t:
             removed += con.executemany("DELETE FROM episode_topics WHERE book_id=? AND topic_id=?",
                                        [(b, t["id"]) for b in ids]).rowcount
-    con.execute(f"UPDATE books SET updated_at=datetime('now') WHERE id IN ({','.join('?' * len(ids))})", ids)
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
+        con.execute(f"UPDATE books SET updated_at=datetime('now') WHERE id IN ({','.join('?' * len(chunk))})", chunk)
     con.commit()
     return {"episodes": len(ids), "added": added, "removed": removed}
 
@@ -227,16 +239,25 @@ def suggestion(raw) -> dict | None:
     return s if isinstance(s, dict) and s.get("topics") else None
 
 
-def to_sort(con, source_type: str | None = None, everything: bool = False) -> list[int]:
+def to_sort(con, source_type: str | None = None, everything: bool = False, since: str | None = None) -> list[int]:
     """Episodes without a topic and without a proposal; with everything, also ones that have topics (重新整理)
-    and ones the model skipped before."""
+    and ones the model skipped before, except those skipped during this run (since: when the run started), so a
+    run never pays for the same skip twice."""
     sql = f"SELECT id FROM books WHERE {EPISODE}"
+    params: list = []
     if everything:
         sql += " AND (topic_suggestion IS NULL OR json_extract(topic_suggestion, '$.topics') IS NULL)"
+        if since:
+            sql += " AND coalesce(json_extract(topic_suggestion, '$.at'), '') < ?"
+            params.append(since)
     else:
         sql += " AND topic_suggestion IS NULL AND NOT EXISTS (SELECT 1 FROM episode_topics et WHERE et.book_id=books.id)"
-    t, params = _type_sql(source_type)
-    return [r[0] for r in con.execute(sql + t + " ORDER BY published_at DESC, id DESC", params)]
+    t, tp = _type_sql(source_type)
+    return [r[0] for r in con.execute(sql + t + " ORDER BY published_at DESC, id DESC", params + tp)]
+
+
+def now(con) -> str:
+    return con.execute("SELECT datetime('now')").fetchone()[0]
 
 
 def estimate(n: int, model: str = "claude-haiku-5-5") -> float:
@@ -311,7 +332,7 @@ def suggest(con, llm, ids: list[int]) -> list[dict]:
                 # remembered, so the automatic run does not pay for it again; 重新整理 retries it
                 con.execute("UPDATE books SET topic_suggestion=? WHERE id=? AND "
                             "(topic_suggestion IS NULL OR json_extract(topic_suggestion, '$.topics') IS NULL)",
-                            (json.dumps({"error": "AI 没给出主题"}, ensure_ascii=False), e["id"]))
+                            (json.dumps({"error": "AI 没给出主题", "at": now(con)}, ensure_ascii=False), e["id"]))
                 out.append({"book_id": e["id"], "title": e["title"], "error": "没有给出主题"})
                 continue
             s = {"topics": picked, "reason": str(it.get("reason") or "")[:200]}
@@ -401,6 +422,8 @@ def edit_suggested(con, old: str, new: str | None) -> dict:
     if not old_n:
         raise ValueError("主题名不能是空的")
     new_n = _checked(con, new) if new is not None else None
+    if new_n and new_n.casefold() == old_n.casefold():
+        new_n = _norm(new)             # only the spelling changes
     n = _rename_in_suggestions(con, old_n, new_n)
     con.commit()
     return {"changed": n, "name": new_n}

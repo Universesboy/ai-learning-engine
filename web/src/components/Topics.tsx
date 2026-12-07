@@ -71,14 +71,14 @@ function TopicPanel({ kind, info, onChanged, onFilter }: {
   const [busy, setBusy] = useState(false)
   const run = async (f: () => Promise<unknown>, ok?: string) => {
     setBusy(true); setMsg(null)
-    try { await f(); if (ok) setMsg(ok); onChanged() } catch (e: any) { setMsg(e.message) } finally { setBusy(false) }
+    try { await f(); if (ok) setMsg(ok); onChanged(); return true } catch (e: any) { setMsg(e.message); return false } finally { setBusy(false) }
   }
   const sources = info.sources.filter((s): s is typeof s & { name: string } => s.name !== null)
   return (
     <div className="panel cat-panel">
       <AiTopics kind={kind} info={info} onChanged={onChanged} />
       <h3 className="cat-h">我的主题</h3>
-      <form className="row cat-new" onSubmit={e => { e.preventDefault(); if (name.trim()) run(() => post('/media/topics', { name }), `已添加「${name.trim()}」`).then(() => setName('')) }}>
+      <form className="row cat-new" onSubmit={e => { e.preventDefault(); if (name.trim()) run(() => post('/media/topics', { name }), `已添加「${name.trim()}」`).then(ok => { if (ok) setName('') }) }}>
         <input value={name} onChange={e => setName(e.target.value)} placeholder="新主题，比如：AI产业" maxLength={20} aria-label="新主题名" />
         <button className="btn small" disabled={busy || !name.trim()}>添加</button>
       </form>
@@ -113,7 +113,7 @@ function TopicPanel({ kind, info, onChanged, onFilter }: {
 
 function TopicRow({ t, kind, first, last, busy, onRun, onFilter, order }: {
   t: TopicCount; kind: SourceType | 'all'; first: boolean; last: boolean; busy: boolean
-  onRun: (f: () => Promise<unknown>, ok?: string) => Promise<void>; onFilter: (v: string) => void; order: string[]
+  onRun: (f: () => Promise<unknown>, ok?: string) => Promise<boolean>; onFilter: (v: string) => void; order: string[]
 }) {
   const [editing, setEditing] = useState(false)
   const [val, setVal] = useState(t.name)
@@ -178,9 +178,12 @@ function AiTopics({ kind, info, onChanged }: { kind: SourceType | 'all'; info: T
   const start = async () => {
     if (!window.confirm(`让 AI 给 ${todo.n} 集提主题建议，预计约 $${todo.usd.toFixed(3)}。建议要你接受后才生效。开始吗？`)) return
     stop.current = false; setErr(null); setDone(0); total.current = todo.n; setState('running')
+    let since: string | null = null   // when this run started: what the model skips in it is not sent again
     try {
       for (let guard = 0; guard < 400 && !stop.current; guard++) {
-        const r = await post<{ suggestions: { error?: string }[]; remaining: number }>('/media/topics/suggest', { type, everything })
+        type Batch = { suggestions: { error?: string }[]; remaining: number; since: string }
+        const r: Batch = await post<Batch>('/media/topics/suggest', { type, everything, since })
+        since = r.since
         setDone(d => d + r.suggestions.filter(s => !s.error).length)
         if (guard % 4 === 3) onChanged()
         // episodes the model skipped are remembered; stop instead of asking about them again and again
@@ -218,7 +221,7 @@ function Review({ info, type, onChanged }: { info: TopicInfo; type: SourceType |
   const [val, setVal] = useState('')
   const act = async (f: () => Promise<unknown>, ok?: string) => {
     setBusy(true); setMsg(null)
-    try { await f(); if (ok) setMsg(ok) } catch (e: any) { setMsg(e.message) } finally { setBusy(false); onChanged() }
+    try { await f(); if (ok) setMsg(ok); return true } catch (e: any) { setMsg(e.message); return false } finally { setBusy(false); onChanged() }
   }
   const s = info.suggestions
   const fresh = s.topics.filter(t => t.new)
@@ -234,7 +237,7 @@ function Review({ info, type, onChanged }: { info: TopicInfo; type: SourceType |
       <div className="topic-sum">
         {s.topics.map(t => editing === t.name ? (
           <form key={t.name} className="row topic-sum-edit" onSubmit={e => {
-            e.preventDefault(); if (val.trim()) act(() => post('/media/topics/suggested', { old: t.name, new: val }), `建议里的「${t.name}」改成了「${val.trim()}」`).then(() => setEditing(null))
+            e.preventDefault(); if (val.trim()) act(() => post('/media/topics/suggested', { old: t.name, new: val }), `建议里的「${t.name}」改成了「${val.trim()}」`).then(ok => { if (ok) setEditing(null) })
           }}>
             <input value={val} onChange={e => setVal(e.target.value)} maxLength={20} autoFocus aria-label="改成" />
             <button className="btn small" disabled={busy || !val.trim()}>改</button>
@@ -258,7 +261,7 @@ function Review({ info, type, onChanged }: { info: TopicInfo; type: SourceType |
   )
 }
 
-function ReviewRow({ r, busy, act }: { r: TopicSuggestionRow; busy: boolean; act: (f: () => Promise<unknown>) => Promise<void> }) {
+function ReviewRow({ r, busy, act }: { r: TopicSuggestionRow; busy: boolean; act: (f: () => Promise<unknown>) => Promise<boolean> }) {
   return (
     <li className="cat-sugg-row">
       <div className="grow">
