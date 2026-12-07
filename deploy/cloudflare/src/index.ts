@@ -94,6 +94,34 @@ export default {
     if (path.startsWith("/api/upload/") || path === "/api/voice/transcribe") {
       return handleUpload(request, env, path);
     }
-    return getContainer(env.ENGINE).fetch(request);
+    const response = await getContainer(env.ENGINE).fetch(request);
+    return response.status >= 500 && (await stillStarting(response)) ? startingResponse(request) : response;
   },
 } satisfies ExportedHandler<Env>;
+
+// While the container starts (it restores the database first), @cloudflare/containers waits 20 s for the port and
+// then answers 500 "Failed to start container: ... not listening" or 503 "no Container instance". Pages get a short
+// "waking up" page that reloads itself; everything else gets 503 with Retry-After, which the app treats as an error.
+async function stillStarting(response: Response): Promise<boolean> {
+  const text = await response.clone().text();
+  return text.startsWith("Failed to start container") || text.startsWith("There is no Container instance");
+}
+
+function startingResponse(request: Request): Response {
+  const headers = { "Retry-After": "5", "Cache-Control": "no-store" };
+  const wantsPage = request.method === "GET" && (request.headers.get("accept") ?? "").includes("text/html");
+  if (!wantsPage) {
+    return Response.json({ detail: "正在唤醒，请几秒后重试" }, { status: 503, headers });
+  }
+  return new Response(STARTING_PAGE, { status: 503, headers: { ...headers, "Content-Type": "text/html; charset=utf-8" } });
+}
+
+const STARTING_PAGE = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="5">
+<title>正在唤醒</title><style>
+body{margin:0;min-height:100vh;display:grid;place-items:center;font:16px/1.6 -apple-system,system-ui,sans-serif;
+background:#faf8f5;color:#2b2a28}main{max-width:22rem;padding:2rem;text-align:center}
+h1{font-size:1.25rem;margin:0 0 .5rem}p{margin:0;color:#6b675f}
+@media (prefers-color-scheme:dark){body{background:#1c1b19;color:#ece8e1}p{color:#a8a296}}
+</style></head><body><main><h1>正在唤醒学习引擎</h1>
+<p>闲置一阵后会休眠，唤醒通常需要半分钟左右。页面会自动刷新。</p></main></body></html>`;

@@ -25,10 +25,12 @@ COPY --from=litestream /usr/local/bin/litestream /usr/local/bin/litestream
 COPY --from=rclone /usr/local/bin/rclone /usr/local/bin/rclone
 COPY --from=ffmpeg /ffmpeg /usr/local/bin/ffmpeg
 COPY deploy/container/litestream.yml /etc/litestream.yml
-COPY deploy/container/entrypoint.sh /usr/local/bin/entrypoint.sh
+COPY deploy/container/rclone-pull.txt /etc/rclone-pull.txt
+COPY deploy/container/entrypoint.sh deploy/container/fastdb.py /usr/local/bin/
 COPY lengine lengine
 # Strip Windows line endings in case the repository was checked out with CRLF.
-RUN sed -i 's/\r$//' /usr/local/bin/entrypoint.sh /etc/litestream.yml && chmod +x /usr/local/bin/entrypoint.sh
+RUN sed -i 's/\r$//' /usr/local/bin/entrypoint.sh /usr/local/bin/fastdb.py /etc/litestream.yml /etc/rclone-pull.txt \
+    && chmod +x /usr/local/bin/entrypoint.sh
 EXPOSE 8000
 ENTRYPOINT ["tini", "--", "/usr/local/bin/entrypoint.sh"]
 CMD ["serve"]
