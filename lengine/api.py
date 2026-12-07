@@ -797,8 +797,8 @@ GROWTH_ENTITIES = ("goal", "skill", "project", "task", "review")
 
 
 @app.get("/api/growth/data")
-def growth_data():
-    return growth_store.snapshot(con)
+def growth_data(archived: bool = False):
+    return growth_store.snapshot(con, archived)
 
 
 @app.get("/api/growth/import-md")

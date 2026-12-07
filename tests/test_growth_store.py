@@ -221,6 +221,11 @@ def test_api_round_trip(client):
     assert c.post(f"/api/growth/goal/{g}/delete", json={"on": True}).json()["deleted_at"]
     assert c.patch("/api/growth/goals/999", json={"title": "x"}).status_code == 404
     assert c.post("/api/growth/goal/1/archive", json={"on": True}).status_code == 200
+    # an archived goal leaves the page's data unless asked for
+    live = c.get("/api/growth/data").json()["goals"][0]["id"]
+    assert c.post(f"/api/growth/goal/{live}/archive", json={"on": True}).json()["archived_at"]
+    assert live not in [x["id"] for x in c.get("/api/growth/data").json()["goals"]]
+    assert live in [x["id"] for x in c.get("/api/growth/data?archived=true").json()["goals"]]
     assert c.post("/api/growth/review/1/archive", json={"on": True}).status_code == 422
 
 

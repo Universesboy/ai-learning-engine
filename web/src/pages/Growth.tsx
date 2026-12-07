@@ -1,166 +1,96 @@
-import { useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { api } from '../api'
 import { useApi } from '../hooks'
-import { Markdown } from '../components/Markdown'
-import { ErrorBox, Icon, Skeleton, Toast } from '../components/ui'
-import { DocAnnotator } from '../reader/DocAnnotator'
+import { ErrorBox, Skeleton, Toast } from '../components/ui'
+import { useOnline } from '../growth/bits'
+import { Docs, GrowthTree } from '../growth/Docs'
+import { Snapshot } from '../growth/model'
+import { Overview } from '../growth/Overview'
+import { Projects } from '../growth/Projects'
+import { Reviews } from '../growth/Reviews'
+import { Roadmap } from '../growth/Roadmap'
+import { Skills } from '../growth/Skills'
+import '../growth/growth.css'
 
-interface GrowthFile { path: string; title: string; section: string; size: number; mtime: number }
-interface GrowthSection { key: string; label: string; files: GrowthFile[] }
-interface GrowthTree { sections: GrowthSection[]; count: number; updated: number | null }
-interface GrowthDoc { path: string; title: string; section: string; text: string; mtime: number }
+const TABS: [string, string][] = [
+  ['overview', '总览'], ['roadmap', '目标'], ['skills', '能力'], ['reviews', '阅读复盘'], ['projects', '项目'],
+  ['weekly', '周复盘'], ['journal', '日志'], ['docs', '原始文档'],
+]
 
-const fmtTime = (t: number) => new Date(t * 1000).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
-
-/** A relative link inside a note ("resources/marketing.md", "../growth-map.md#x") as a path in the growth folder. */
-function resolveLink(from: string, href: string): string | null {
-  if (/^[a-z][a-z0-9+.-]*:|^\/\/|^#/i.test(href)) return null
-  let target = href.split('#')[0].split('?')[0]
-  try { target = decodeURIComponent(target) } catch { /* a stray % stays as written */ }
-  const parts = target.startsWith('/') ? [] : from.split('/').slice(0, -1)
-  for (const p of target.split('/')) {
-    if (p === '..') parts.pop()
-    else if (p && p !== '.') parts.push(p)
-  }
-  return parts.join('/')
-}
-
-const isNote = (f: File) => {
-  const parts = (f.webkitRelativePath || f.name).split('/')
-  return /\.md$/i.test(f.name) && !parts.some(p => p.startsWith('.'))
-}
-
-function Importer({ onDone, primary }: { onDone: (msg: string) => void; primary?: boolean }) {
-  const files = useRef<HTMLInputElement>(null)
-  const folder = useRef<HTMLInputElement>(null)
-  const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState<string | null>(null)
-  const send = async (list: FileList | null, wholeFolder = false) => {
-    // a picked folder may hold images or editor files next to the notes: send only the notes
-    const picked = Array.from(list ?? []).filter(f => !wholeFolder || isNote(f))
-    if (!picked.length) { if (list?.length) setErr('这个文件夹里没有 .md 文件'); return }
-    const fd = new FormData()
-    // a picked folder carries each file's relative path, so projects/a.md keeps its folder
-    for (const f of picked) fd.append('files', f, f.webkitRelativePath || f.name)
-    setBusy(true); setErr(null)
-    try {
-      const r = await api<{ saved: string[]; skipped: number }>('/growth/import', { method: 'POST', body: fd })
-      const left = r.skipped + (list?.length ?? 0) - picked.length
-      onDone(`已导入 ${r.saved.length} 个文件` + (left ? `，跳过 ${left} 个（非 .md 或隐藏文件）` : ''))
-    } catch (e: any) { setErr(e.message) } finally {
-      setBusy(false)
-      if (files.current) files.current.value = ''
-      if (folder.current) folder.current.value = ''
-    }
-  }
-  return (
-    <div className="growth-import">
-      <button className={`btn${primary ? ' primary' : ''}`} disabled={busy} onClick={() => files.current?.click()}>
-        {Icon.upload}<span>{busy ? '正在导入……' : '导入更新'}</span>
-      </button>
-      <button className="btn ghost small growth-folder" disabled={busy} onClick={() => folder.current?.click()}>选择整个文件夹</button>
-      <input ref={files} type="file" multiple accept=".md,.zip,text/markdown,application/zip" hidden onChange={e => send(e.target.files)} />
-      <input ref={folder} type="file" multiple hidden onChange={e => send(e.target.files, true)}
-        {...({ webkitdirectory: '', directory: '' } as Record<string, string>)} />
-      {err && <p className="error growth-err">{err}</p>}
-    </div>
-  )
-}
-
-function Doc({ path, onOpen, onMissing, onToast }: { path: string; onOpen: (p: string) => void; onMissing: (href: string) => void; onToast: (t: string) => void }) {
-  const { data, error, loading, reload } = useApi<GrowthDoc>(`/growth/file?path=${encodeURIComponent(path)}`)
-  const body = useRef<HTMLDivElement>(null)
-  if (error) return <ErrorBox message={error} retry={reload} />
-  if (!data || loading) return <Skeleton h={320} />
-  const click = (e: React.MouseEvent) => {
-    const a = (e.target as HTMLElement).closest('a')
-    const href = a?.getAttribute('href')
-    if (!href) return
-    const target = resolveLink(data.path, href)
-    if (/^https?:/i.test(href)) { e.preventDefault(); window.open(href, '_blank', 'noopener') }
-    else if (target && /\.md$/i.test(target)) { e.preventDefault(); onOpen(target) }
-    else if (target !== null && !href.startsWith('/')) { e.preventDefault(); onMissing(href) }  // a relative link to a folder or a non-note file; /app routes navigate as usual
-  }
-  return (
-    <article className="panel growth-doc" onClick={click}>
-      <p className="faint growth-meta">{data.path} · 更新于 {fmtTime(data.mtime)}</p>
-      <DocAnnotator docPath={data.path} root={body} onToast={onToast} />
-      <div ref={body}><Markdown text={data.text} /></div>
-    </article>
-  )
+/** Where a link made for the old page (tabs were document groups) lands now. */
+function oldLink(tab: string | null, file: string | null): { tab: string; file?: string } | null {
+  if (file && !['weekly', 'journal', 'docs'].includes(tab ?? ''))
+    return { tab: file.startsWith('reviews/') ? 'weekly' : file === 'journal.md' ? 'journal' : 'docs', file }
+  if (tab === 'capabilities') return { tab: 'skills' }
+  if (tab === 'resources' || tab === 'integration' || tab === 'other') return { tab: 'docs' }
+  return null
 }
 
 export default function Growth() {
-  const { data, error, reload } = useApi<GrowthTree>('/growth')
   const [params, setParams] = useSearchParams()
+  const [archived, setArchived] = useState(false)
+  const { data, error, reload } = useApi<Snapshot>(`/growth/data${archived ? '?archived=true' : ''}`)
+  const tree = useApi<GrowthTree>('/growth')
   const [toast, setToast] = useState<string | null>(null)
-  const [imports, setImports] = useState(0)  // remounts the open note, even when re-imported within the same second
-  const imported = (msg: string) => { setToast(msg); setImports(n => n + 1); reload() }
+  const [imports, setImports] = useState(0)  // remounts the open document, even when re-imported within the same second
+  const online = useOnline()
+  const closeToast = useCallback(() => setToast(null), [])
 
-  if (error) return <ErrorBox message={error} retry={reload} />
-  if (!data) return <Skeleton h={320} />
+  const rawTab = params.get('tab'), file = params.get('file')
+  const moved = oldLink(rawTab, file)
+  useEffect(() => {
+    if (!moved) return
+    const next = new URLSearchParams({ tab: moved.tab })
+    if (moved.file) next.set('file', moved.file)
+    setParams(next, { replace: true })
+  }, [moved?.tab, moved?.file])  // eslint-disable-line react-hooks/exhaustive-deps
 
-  const head = (
-    <div className="page-head">
-      <div>
-        <h1>个人成长</h1>
-        <p className="muted">Growth Map、能力掌握度、实战项目和复盘。内容在 Claude 的「自我成长」项目里维护，这里查看，也可以选中文字划线、批注、记想法（记录单独保存，不改原文）。</p>
-      </div>
-      <div className="row">
-        <Link className="btn small" to="/knowledge" title="书和成长文档里的所有划线、批注、想法，一起搜">我的阅读记录</Link>
-        {data.count > 0 && <Importer onDone={imported} />}
-      </div>
-    </div>
-  )
+  const tab = TABS.some(t => t[0] === rawTab) ? rawTab! : 'overview'
+  const go = (key: string, extra?: Record<string, string>) => { setParams(new URLSearchParams({ tab: key, ...extra })); window.scrollTo({ top: 0 }) }
+  const review = Number(params.get('review')) || null
+  const docsImported = (msg: string) => { setToast(msg); setImports(n => n + 1); tree.reload() }
+  const openDoc = (path: string) => go(path.startsWith('reviews/') ? 'weekly' : path === 'journal.md' ? 'journal' : 'docs', { file: path })
 
-  if (data.count === 0) return (
-    <div className="fade-in">
-      {head}
-      <div className="empty growth-empty">
-        <p>还没有导入成长记录。把「自我成长」项目里的 <b>growth</b> 文件夹打包成 zip，或选中其中的 .md 文件，导入后这里会显示你的 Growth Map、能力、项目、资源、复盘、日志和知识关联。</p>
-        <Importer onDone={imported} primary />
-      </div>
-      <Toast text={toast} onClose={() => setToast(null)} />
-    </div>
-  )
-
-  const requested = params.get('file')
-  const byPath = data.sections.find(s => s.files.some(f => f.path === requested))
-  const tab = data.sections.find(s => s.key === params.get('tab')) ?? byPath ?? data.sections.find(s => s.files.length) ?? data.sections[0]
-  const file = tab.files.find(f => f.path === requested) ?? tab.files[0]
-  const go = (key: string, path?: string) => {
-    const next = new URLSearchParams({ tab: key })
-    if (path) next.set('file', path)
-    setParams(next)
-  }
-  const open = (path: string) => {
-    const s = data.sections.find(x => x.files.some(f => f.path === path))
-    if (s) { go(s.key, path); window.scrollTo({ top: 0 }) } else setToast(`还没有导入 ${path}`)
-  }
+  const tabProps = data && { data, reload, toast: setToast, archived, setArchived }
+  const docs = (only: string[] | undefined, emptyText: string) => tree.error ? <ErrorBox message={tree.error} retry={tree.reload} />
+    : !tree.data ? <Skeleton h={320} />
+      : <Docs tree={tree.data} only={only} file={file} onFile={openDoc} onToast={setToast} onImported={docsImported} imports={imports} emptyText={emptyText} />
 
   return (
-    <div className="fade-in">
-      {head}
-      <div className="tabs growth-tabs" role="tablist" aria-label="成长记录分组">
-        {data.sections.map(s => (
-          <button key={s.key} role="tab" className="tab" aria-selected={s.key === tab.key} onClick={() => go(s.key)}>
-            {s.label}{s.files.length > 1 && <span className="growth-count">{s.files.length}</span>}
-          </button>
+    <div className="fade-in growth">
+      <div className="page-head">
+        <div>
+          <h1>个人成长</h1>
+          <p className="muted">目标、能力、阅读和实战项目连在一起：读了什么，练了什么，证据是什么。</p>
+        </div>
+        <Link className="btn small" to="/knowledge" title="书和成长文档里的所有划线、批注、想法，一起搜">我的阅读记录</Link>
+      </div>
+      {!online && <p className="banner" role="status">现在没有网络。可以继续看已经打开的内容；保存会在联网后才能进行，没保存的草稿留在这台设备上。</p>}
+      <div className="tabs growth-tabs" role="tablist" aria-label="个人成长">
+        {TABS.map(([key, label]) => (
+          <button key={key} role="tab" className="tab" aria-selected={key === tab} onClick={() => go(key)}>{label}</button>
         ))}
       </div>
-      {tab.files.length > 1 && (
-        <div className="growth-files" role="group" aria-label={`${tab.label}文件`}>
-          {tab.files.map(f => (
-            <button key={f.path} className="chip" aria-pressed={f.path === file?.path} onClick={() => go(tab.key, f.path)} title={f.path}>{f.title}</button>
-          ))}
-        </div>
-      )}
-      {file ? <Doc key={`${file.path}:${imports}`} path={file.path} onOpen={open} onMissing={h => setToast(`这里只能打开 .md 笔记：${h}`)} onToast={setToast} /> : (
-        <div className="empty">「{tab.label}」还没有文件。下次导入 growth 文件夹时会一起出现。</div>
-      )}
-      {data.updated && <p className="faint growth-foot">共 {data.count} 个文件，最近更新 {fmtTime(data.updated)}</p>}
-      <Toast text={toast} onClose={() => setToast(null)} />
+      {tab === 'docs' ? docs(undefined, '还没有导入文档。把 Claude「自我成长」项目里的 growth 文件夹打包成 zip，或选中其中的 .md 文件导入。')
+        : tab === 'weekly' ? <>
+          <p className="faint g-tab-note">周复盘的记录和提醒在后面的阶段加入。这里是已有的周复盘文档。</p>
+          {docs(['reviews'], '还没有周复盘文档。')}
+        </>
+        : tab === 'journal' ? <>
+          <p className="faint g-tab-note">成长日志的逐条记录在后面的阶段加入。这里是已有的日志文档。</p>
+          {docs(['journal'], '还没有日志文档。')}
+        </>
+        : error && !data ? <ErrorBox message={error} retry={reload} />
+        : !tabProps ? <div className="g-skeletons"><Skeleton h={140} /><Skeleton h={220} /></div>
+        : <>
+          {error && <p className="banner" role="alert">刷新失败：{error}。下面是上一次读到的内容。<button className="btn small" onClick={reload}>重试</button></p>}
+          {tab === 'overview' && <Overview data={tabProps.data} go={go} onImported={async msg => { await reload(); setToast(msg) }} />}
+          {tab === 'roadmap' && <Roadmap {...tabProps} />}
+          {tab === 'skills' && <Skills {...tabProps} />}
+          {tab === 'projects' && <Projects {...tabProps} />}
+          {tab === 'reviews' && <Reviews p={tabProps} open={review} setOpen={id => go('reviews', id ? { review: String(id) } : undefined)} />}
+        </>}
+      <Toast text={toast} onClose={closeToast} />
     </div>
   )
 }

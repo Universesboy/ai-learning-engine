@@ -686,8 +686,9 @@ def set_deleted(con, entity: str, row_id: int, on: bool) -> dict:
     return _set_flag(con, TABLES[entity], entity, row_id, "deleted_at", on)
 
 
-def snapshot(con) -> dict:
-    """Everything the 个人成长 pages read at once (also the export the Claude project reads)."""
-    return {"goals": list_goals(con), "skills": list_skills(con), "projects": list_projects(con),
+def snapshot(con, archived: bool = False) -> dict:
+    """Everything the 个人成长 pages read at once (also the export the Claude project reads); archived goals,
+    skills and projects are included only when asked for."""
+    return {"goals": list_goals(con, archived), "skills": list_skills(con, archived), "projects": list_projects(con, archived),
             "reviews": list_reviews(con), "levels": LEVELS, "levels_zh": LEVEL_ZH, "evidence": EVIDENCE,
             "horizons": HORIZONS}
