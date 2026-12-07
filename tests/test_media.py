@@ -354,7 +354,7 @@ def test_declared_english_video_gets_its_transcript_and_plays_embedded(tmp_path,
     api, c = _app(tmp_path, monkeypatch, FakeLLM())
     video = {"source_type": "video", "external_id": "youtube-DUhM2-mAdEk", "title": "Elon Musk on Zip2 (1998)", "series": "马斯克访谈",
              "published_at": "1998-01-01", "duration_sec": 33.0, "external_url": "https://www.youtube.com/watch?v=DUhM2-mAdEk"}
-    blob = media.make_bundle([{**video, "lang": "en"}, {**video, "external_id": "youtube-AAAAAAAAAAA", "title": "no lang"},
+    blob = media.make_bundle([{**video, "lang": "en-US"}, {**video, "external_id": "youtube-AAAAAAAAAAA", "title": "no lang"},
                               entry(ext="9")],
                              {"youtube-DUhM2-mAdEk": vtt(3, lines=EN), "youtube-AAAAAAAAAAA": vtt(3, lines=EN), "9": vtt(3, lines=EN)})
     r = c.post("/api/media/import", files={"file": ("b.zip", blob, "application/zip")}).json()

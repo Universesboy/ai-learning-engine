@@ -230,7 +230,7 @@ def import_episode(con: sqlite3.Connection, entry: dict, cues: list[Cue] | None)
     key = safe_key(entry["media_key"]) if entry.get("media_key") else None
     # a catalogue may say the speech is English ("lang": "en"): then English subtitles are the transcript, not a
     # mislabeled track of Chinese speech
-    usable = bool(cues) and (entry.get("lang") == "en" or looks_chinese(cues))
+    usable = bool(cues) and (str(entry.get("lang") or "").lower().split("-")[0] == "en" or looks_chinese(cues))
     old = find_episode(con, st, ext)
     warnings: list[str] = []
     if cues and not usable:
@@ -420,13 +420,13 @@ def search(con, query: str, source_type: str | None = None, k: int = 30) -> list
 def _set_embed(con, book_id: int, entry: dict) -> None:
     """A catalogued video with no file of its own plays embedded when its link is a YouTube or Bilibili page
     (what a pasted link gets in register_link). Anything else is left as it is."""
-    if entry.get("source_type") != "video" or entry.get("media_key") or not entry.get("external_url"):
+    if entry.get("source_type") != "video" or entry.get("media_key") or entry.get("media_path") or not entry.get("external_url"):
         return
     try:
         link = parse_video_link(entry["external_url"])
     except ValueError:
         return
-    con.execute("UPDATE books SET embed_kind=?, embed_id=? WHERE id=? AND embed_kind IS NULL",
+    con.execute("UPDATE books SET embed_kind=?, embed_id=? WHERE id=?",   # the same values a pasted link stores
                 (link["kind"], link["id"] + (f"?p={link['page']}" if link["page"] else ""), book_id))
 
 
