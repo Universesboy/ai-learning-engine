@@ -5,6 +5,8 @@ import { ErrorBox, Skeleton } from '../components/ui'
 import { ConceptChips, ConceptHit, RecordCard, Record_ } from '../components/Records'
 import { AnnKind, KIND_LABEL } from '../reader/annotations'
 import { AiOutput } from '../reader/AiPanel'
+import { AiPanel } from '../reader/AiPanel'
+import '../reader.css'
 
 const TYPE_LABEL: Record<string, string> = { fact: '原文事实', author: '作者观点', inference: '推论', hypothesis: '假设', question: '反问' }
 
@@ -121,6 +123,10 @@ export default function ArchivePage() {
             })}
           </section>
           <aside className="stack arch-side" aria-label="联系">
+            <div className="ann-host arch-wrapup">
+              <AiPanel bookId={d.book_id ?? undefined} docPath={d.doc_path ?? undefined} selection={null} inline wrapup
+                onClearSelection={() => {}} onClose={() => {}} />
+            </div>
             {d.tags.length > 0 && (
               <div className="panel">
                 <h3>标签</h3>

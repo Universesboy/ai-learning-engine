@@ -74,7 +74,11 @@ class FakeLLM:
             m = next((k for k in ps if k.startswith("M")), None)
             if m:
                 pts.append({"text": "你写过相关的想法", "type": "author", "cites": [m], "quote": ps[m].strip()[:10]})
-            return json.dumps({"summary": "一句话总结", "points": pts, "gaps": ""})
+            out = {"summary": "一句话总结", "points": pts, "gaps": ""}
+            if "读完总结" in system:   # next steps: one resting on a record, one resting on nothing
+                out["actions"] = [{"text": "下周把能力圈写下来", "when": "下周", "cites": [m or s1]},
+                                  {"text": "没有依据的建议", "when": "", "cites": ["X9"]}]
+            return json.dumps(out)
         if purpose == "category":
             if "id=" in user:   # episodes, a batch: 美股 titles get a new name, the rest an existing one, one is skipped
                 items = []

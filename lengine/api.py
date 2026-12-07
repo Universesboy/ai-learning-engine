@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
-from . import (annotations, assistant, crossbook, daily, dashboard, db, growth, ingest, insights, knowledge, maintenance, mastery, media, notes, organize, pipeline, records,
+from . import (annotations, assistant, crossbook, daily, dashboard, db, growth, ingest, insights, knowledge, maintenance, mastery, media, notes, organize, pipeline, recall, records,
                practice, profile, reader, relations, shelf, teacher, transcribe, visuals)
 from .llm import cost_usd, make_llm
 
@@ -87,6 +87,14 @@ class Answer(BaseModel):
 
 class NextReview(BaseModel):
     skip: list[int] = []
+    skip_records: list[int] = []
+
+
+class RecordReview(BaseModel):
+    rating: str
+    reflection: str = ""
+    resolved: bool = False
+    client_id: str | None = None
 
 
 class LinkRequest(BaseModel):
@@ -629,7 +637,22 @@ def review_today():
 
 @app.post("/api/review/next")
 def review_next(body: NextReview):
-    return daily.next_item(con, llm, body.skip)
+    return daily.next_item(con, llm, body.skip, skip_records=body.skip_records)
+
+
+@app.post("/api/review/record/{ann_id}")
+def review_record(ann_id: int, body: RecordReview):
+    """回顾 one of the learner's records: how well they remember it, and how they see it now (kept as a new 想法)."""
+    try:
+        out = recall.answer(con, ann_id, body.rating, body.reflection[:4000], body.resolved,
+                            client_id=(body.client_id or "")[:60] or None)
+    except KeyError:
+        raise HTTPException(404)
+    except recall.RecallError as e:
+        raise HTTPException(422, str(e))
+    if out["reflection_id"]:
+        records.index_later(con)
+    return out
 
 
 @app.get("/api/insights")

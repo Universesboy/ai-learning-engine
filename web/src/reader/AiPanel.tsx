@@ -8,7 +8,7 @@ import { api, ApiError } from '../api'
  * until 保存; the learner's own records are never changed. A day's spend is capped; going over asks first.
  */
 
-export type AiTask = 'explain' | 'critique' | 'extend' | 'apply' | 'own_view' | 'ask'
+export type AiTask = 'explain' | 'critique' | 'extend' | 'apply' | 'own_view' | 'ask' | 'wrapup'
 export const AI_TASKS: [AiTask, string, string][] = [
   ['explain', '深度解读', '这段在说什么、关键概念、作者的推理'],
   ['critique', '批判性思考', '论证强不强、隐含前提、反例'],
@@ -19,17 +19,19 @@ export const AI_TASKS: [AiTask, string, string][] = [
 const TYPE_LABEL: Record<string, string> = { fact: '原文事实', author: '作者观点', inference: '推论', hypothesis: '假设', question: '反问' }
 
 export interface AiSource { id: string; title?: string; page?: number | null; chapter?: string | null; book_id?: number | null; doc_path?: string | null; annotation_id?: number; selected?: boolean; text: string }
+export interface AiAction { text: string; when: string; cites: string[] }
 export interface AiPoint { text: string; type: string; cites: string[]; quote: string; verified: boolean }
 export interface AiOutput {
   id: number; task: AiTask; label: string; status: 'running' | 'draft' | 'saved' | 'failed'; quote: string | null; question: string | null
-  result: { summary: string; points: AiPoint[]; gaps: string; stats: { points: number; verified: number } } | null
+  result: { summary: string; points: AiPoint[]; gaps: string; actions?: AiAction[]; stats: { points: number; verified: number } } | null
   error: string | null; citations: { sources?: AiSource[] }; cost_usd: number | null; model: string | null; created_at: string; reused?: boolean
   book_id: number | null; doc_path: string | null; anchor: Record<string, any> | null
 }
 export interface AiSelection { quote: string; page: number | null; anchor?: Record<string, any> }
 
-export function AiPanel({ bookId, docPath, selection, inline, onClearSelection, onOpenSource, onClose }: {
+export function AiPanel({ bookId, docPath, selection, inline, wrapup, onClearSelection, onOpenSource, onClose }: {
   bookId?: number; docPath?: string; selection: AiSelection | null; inline?: boolean
+  wrapup?: boolean   // 读完总结 only (the archive page): one button, no passage, its own results
   onClearSelection: () => void
   onOpenSource?: (s: AiSource, quote: string | null) => boolean   // true: handled in place (a page of this book); else a link is followed
   onClose: () => void
@@ -86,11 +88,13 @@ export function AiPanel({ bookId, docPath, selection, inline, onClearSelection, 
   }
   const ask = (task: AiTask) => {
     const q = question.trim()
+    if (task === 'wrapup') { run({ task, book_id: bookId ?? null, doc_path: docPath ?? null }); return }
     if (task === 'ask' && !q) return
     if (!selection?.quote && !q) { setError('先在原文里选中一段，再点「问 AI」；或者直接写下问题。'); return }
     run({ task, book_id: bookId ?? null, doc_path: docPath ?? null, quote: selection?.quote ?? '', question: task === 'ask' ? q : (q || ''),
       page: selection?.page ?? null, anchor: selection?.anchor ?? null })
   }
+  const shownItems = wrapup ? items?.filter(i => i.task === 'wrapup') : items
   const act = async (o: AiOutput, what: 'save' | 'unsave' | 'delete') => {
     try {
       const path = what === 'delete' ? `/ai/${o.id}/delete` : `/ai/${o.id}/save${what === 'unsave' ? '?saved=false' : ''}`
@@ -100,11 +104,15 @@ export function AiPanel({ bookId, docPath, selection, inline, onClearSelection, 
   }
 
   return (
-    <aside className={`rd-panel rd-ai${inline ? ' inline' : ''}`} aria-label="AI 助手">
-      <div className="rd-panel-head"><b>AI 助手</b>
+    <aside className={`rd-panel rd-ai${inline ? ' inline' : ''}${wrapup ? ' wrapup' : ''}`} aria-label={wrapup ? '读完总结' : 'AI 助手'}>
+      <div className="rd-panel-head"><b>{wrapup ? '读完总结 · 行动计划' : 'AI 助手'}</b>
         {budget && <span className="faint" title="每天的上限，超过要你确认">今天 ${budget.spent.toFixed(3)} / ${budget.cap.toFixed(2)}</span>}
-        <button className="rd-icon" onClick={onClose} aria-label="关闭 AI 助手">×</button></div>
+        {!wrapup && <button className="rd-icon" onClick={onClose} aria-label="关闭 AI 助手">×</button>}</div>
       <div className="rd-ai-ask">
+        {wrapup ? <>
+          <p className="faint">把你在这里的划线、批注、想法和疑问整理成一份总结：你抓住了哪些要点、自己的想法怎么变化、和作者哪里不同，再给 2–5 条带出处的行动建议。每条建议可以「记成想法」。</p>
+          <div className="rd-ai-tasks"><button className="rd-btn primary" disabled={busy} onClick={() => ask('wrapup')}>生成读完总结</button></div>
+        </> : <>
         {selection?.quote
           ? <blockquote className="rd-ai-sel">{selection.quote.length > 160 ? selection.quote.slice(0, 160) + '…' : selection.quote}
               <button className="rd-icon small" onClick={onClearSelection} aria-label="不针对这段">×</button></blockquote>
@@ -118,6 +126,7 @@ export function AiPanel({ bookId, docPath, selection, inline, onClearSelection, 
           <button className="rd-btn primary" disabled={busy || !question.trim()} onClick={() => ask('ask')}>提问</button>
         </div>
         <p className="faint small">不联网：只依据原文、你书库里的书和你自己的记录，每条都标出处。结果是草稿，点「保存」才进阅读档案。</p>
+        </>}
         {over && <div className="rd-ai-over" role="alert"><p>{over.message}</p>
           <button className="rd-btn" onClick={() => setOver(null)}>算了</button>
           <button className="rd-btn primary" onClick={() => run({ ...over.body, confirm: true })}>仍然继续</button></div>}
@@ -125,8 +134,8 @@ export function AiPanel({ bookId, docPath, selection, inline, onClearSelection, 
         {error && <p className="rd-err" role="alert">{error} <button onClick={() => setError(null)}>知道了</button></p>}
       </div>
       <div className="rd-panel-body">
-        {items && !items.length && <p className="rd-empty">还没有用过 AI 助手。</p>}
-        {items?.map(o => <AiCard key={o.id} o={o} onOpenSource={onOpenSource} onAct={act}
+        {shownItems && !shownItems.length && <p className="rd-empty">{wrapup ? '还没有生成过读完总结。' : '还没有用过 AI 助手。'}</p>}
+        {shownItems?.map(o => <AiCard key={o.id} o={o} onOpenSource={onOpenSource} onAct={act}
           onRetry={() => run({ task: o.task, book_id: bookId ?? null, doc_path: docPath ?? null, quote: o.quote ?? '', question: o.question ?? '',
             page: o.citations.sources?.find(s => s.selected)?.page ?? null, anchor: o.anchor ?? null })} />)}
       </div>
@@ -152,7 +161,7 @@ function AiCard({ o, onOpenSource, onAct, onRetry }: {
   // open = "<point index>:<source id>", so the source is shown around that point's checked quote
   const [openPoint, openId] = open ? [Number(open.split(':')[0]), open.split(':')[1]] : [-1, '']
   const shown = open ? sources.get(openId) : null
-  const shownQuote = open ? o.result?.points[openPoint]?.quote ?? '' : ''
+  const shownQuote = open && !open.startsWith('a') ? o.result?.points[openPoint]?.quote ?? '' : ''
   return (
     <article className={`rd-ai-card s-${o.status}`}>
       <header>
@@ -179,11 +188,28 @@ function AiCard({ o, onOpenSource, onAct, onRetry }: {
             </li>
           ))}
         </ol>
-        {shown && (
+        {shown && !open?.startsWith('a') && (
           <div className="rd-ai-src">
             <p className="faint">{SOURCE_KIND[shown.id[0]]} · {shown.title}{shown.chapter ? ` · ${shown.chapter}` : ''}{shown.page ? ` · 第 ${shown.page} 页` : ''}</p>
             <SourceText text={shown.text} quote={shownQuote} />
             {(shown.book_id || shown.doc_path) ? <SourceLink s={shown} onOpen={s => onOpenSource?.(s, o.quote) ?? false} /> : null}
+          </div>
+        )}
+        {!!o.result.actions?.length && <>
+          <h4 className="rd-ai-h">行动建议</h4>
+          <ol className="rd-ai-points rd-ai-actions">
+            {o.result.actions.map((a, i) => <ActionItem key={i} o={o} a={a} i={i} cite={c => {
+              const s = sources.get(c); const k = `a${i}:${c}`
+              return <button key={c} className="rd-ai-cite" aria-pressed={open === k} onClick={() => setOpen(o2 => o2 === k ? null : k)}
+                title={s ? `${SOURCE_KIND[c[0]]}：${s.title ?? ''}${s.page ? ` 第 ${s.page} 页` : ''}` : c}>{c}{s?.page ? ` · p.${s.page}` : ''}</button>
+            }} />)}
+          </ol>
+        </>}
+        {shown && open?.startsWith('a') && (
+          <div className="rd-ai-src">
+            <p className="faint">{SOURCE_KIND[shown.id[0]]} · {shown.title}{shown.page ? ` · 第 ${shown.page} 页` : ''}</p>
+            <SourceText text={shown.text} quote="" />
+            {(shown.book_id || shown.doc_path) ? <SourceLink s={shown} onOpen={s => onOpenSource?.(s, null) ?? false} /> : null}
           </div>
         )}
         {o.result.gaps && <p className="faint rd-ai-gaps">资料里没有覆盖：{o.result.gaps}</p>}
@@ -225,4 +251,32 @@ function findQuote(text: string, quote: string): [number, number] | null {
   for (let i = 0; i < text.length; i++) if (!skip(text[i])) { pos.push(i); flat += text[i].toLowerCase() }
   const k = flat.indexOf(q)
   return k < 0 ? null : [pos[k], pos[k + q.length - 1] + 1]
+}
+
+// a next step from 读完总结: the learner keeps it as their own 想法 only by pressing the button
+function ActionItem({ o, a, i, cite }: { o: AiOutput; a: AiAction; i: number; cite: (c: string) => JSX.Element }) {
+  const [kept, setKept] = useState<'no' | 'saving' | 'yes'>('no')
+  const [err, setErr] = useState<string | null>(null)
+  const keep = async () => {
+    setKept('saving'); setErr(null)
+    try {
+      const text = a.when ? `${a.text}（${a.when}）` : a.text
+      let r = await api<{ id: number; deleted_at?: string | null; note: { body: string } | null }>('/annotations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+        kind: 'thought', anchor: {}, quote: '', book_id: o.book_id, doc_path: o.doc_path, tags: ['行动计划'],
+        text, client_id: `ai-${o.id}-action-${i}` }) })   // pressed twice: one record
+      if (r.deleted_at) r = await api(`/annotations/${r.id}/restore`, { method: 'POST' })   // kept before, deleted since: back again
+      if (!r.note) await api(`/annotations/${r.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) })   // its words deleted on 我的想法
+      setKept('yes')
+    } catch (e: any) { setKept('no'); setErr(e.message) }
+  }
+  return (
+    <li>
+      <span>{a.text}</span>{a.when && <span className="faint"> · {a.when}</span>}
+      {a.cites.map(cite)}
+      {kept === 'yes'
+        ? <span className="faint small"> 已记成想法 ✓</span>
+        : <button className="rd-btn small" disabled={kept === 'saving'} onClick={keep}>记成想法</button>}
+      {err && <span className="rd-err small"> {err}</span>}
+    </li>
+  )
 }

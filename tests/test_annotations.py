@@ -84,7 +84,7 @@ def test_migration_11_tables(tmp_path):
     con = db.connect(tmp_path / "e.db")
     names = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"annotations", "links", "ai_outputs"} <= names
-    assert con.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 11
+    assert con.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION >= 11
 
 
 def test_delete_takes_the_words_along_and_book_delete_warns(tmp_path, monkeypatch):
