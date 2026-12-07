@@ -94,6 +94,7 @@ class RecordReview(BaseModel):
     rating: str
     reflection: str = ""
     resolved: bool = False
+    client_id: str | None = None
 
 
 class LinkRequest(BaseModel):
@@ -643,7 +644,8 @@ def review_next(body: NextReview):
 def review_record(ann_id: int, body: RecordReview):
     """回顾 one of the learner's records: how well they remember it, and how they see it now (kept as a new 想法)."""
     try:
-        out = recall.answer(con, ann_id, body.rating, body.reflection[:4000], body.resolved)
+        out = recall.answer(con, ann_id, body.rating, body.reflection[:4000], body.resolved,
+                            client_id=(body.client_id or "")[:60] or None)
     except KeyError:
         raise HTTPException(404)
     except recall.RecallError as e:

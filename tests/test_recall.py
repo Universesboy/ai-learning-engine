@@ -42,6 +42,14 @@ def test_records_come_back_a_day_later_and_a_new_view_is_kept_apart(tmp_path, mo
     assert api.con.execute("SELECT resolved_at FROM annotations WHERE id=?", (q["id"],)).fetchone()[0]
     assert c.post(f"/api/review/record/{q['id']}", json={"rating": "meh"}).status_code == 422
     assert c.post("/api/review/record/9999", json={"rating": "good"}).status_code == 404
+    # a retried save (same card) adds no second view and no second review
+    h2 = _rec(c, bid, kind="thought", quote="", text="另一个想法")
+    body = {"rating": "good", "reflection": "又一次的看法", "client_id": "card-1"}
+    first = c.post(f"/api/review/record/{h2['id']}", json=body).json()
+    second = c.post(f"/api/review/record/{h2['id']}", json=body).json()
+    assert first["reflection_id"] == second["reflection_id"]
+    assert api.con.execute("SELECT count(*) FROM record_reviews WHERE annotation_id=?", (h2["id"],)).fetchone()[0] == 1
+    assert api.con.execute("SELECT count(*) FROM links WHERE type='revisits' AND b_id=?", (h2["id"],)).fetchone()[0] == 1
     # the review log is append-only
     import sqlite3, pytest
     with pytest.raises(sqlite3.DatabaseError):

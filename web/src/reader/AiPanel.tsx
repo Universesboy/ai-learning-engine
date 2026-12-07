@@ -260,11 +260,10 @@ function ActionItem({ o, a, i, cite }: { o: AiOutput; a: AiAction; i: number; ci
   const keep = async () => {
     setKept('saving'); setErr(null)
     try {
-      const send = (cid: string) => api<{ deleted_at?: string | null }>('/annotations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+      const r = await api<{ id: number; deleted_at?: string | null }>('/annotations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
         kind: 'thought', anchor: {}, quote: '', book_id: o.book_id, doc_path: o.doc_path, tags: ['行动计划'],
-        text: a.when ? `${a.text}（${a.when}）` : a.text, client_id: cid }) })
-      const r = await send(`ai-${o.id}-action-${i}`)   // pressed twice: one record
-      if (r.deleted_at) await send(`ai-${o.id}-action-${i}-${Date.now()}`)   // kept before and deleted since: keep it again
+        text: a.when ? `${a.text}（${a.when}）` : a.text, client_id: `ai-${o.id}-action-${i}` }) })   // pressed twice: one record
+      if (r.deleted_at) await api(`/annotations/${r.id}/restore`, { method: 'POST' })   // kept before, deleted since: back again
       setKept('yes')
     } catch (e: any) { setKept('no'); setErr(e.message) }
   }

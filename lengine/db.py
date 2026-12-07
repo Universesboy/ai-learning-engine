@@ -408,7 +408,8 @@ def _m11_annotations(con) -> None:
 def _m12_record_review(con) -> None:
     """回顾: the learner's highlights, notes and questions come back in 今日复习 on a forgetting curve.
     record_cards holds one FSRS card per record (created on its first review; a record without one is new).
-    record_reviews logs every review, append-only: how well the learner remembered it, and, when they wrote down
+    record_reviews logs each counted review, new view or solved question, append-only (a repeated save adds
+    nothing): how well the learner remembered it, and, when they wrote down
     how they see it now, the new 想法 record that holds those words (reflection_id)."""
     _script(con, """
     CREATE TABLE IF NOT EXISTS record_cards (

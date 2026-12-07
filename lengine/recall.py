@@ -89,9 +89,10 @@ def item(con: sqlite3.Connection, ann_id: int) -> dict:
 
 
 def answer(con: sqlite3.Connection, ann_id: int, rating: str, reflection: str = "", resolved: bool = False,
-           now: datetime | None = None) -> dict:
+           now: datetime | None = None, client_id: str | None = None) -> dict:
     """Schedules the record's next return (once per local day), keeps the learner's new view as a 想法 on the same
-    passage, and closes the question if they say it is solved."""
+    passage, and closes the question if they say it is solved. client_id (one per card shown) makes a repeated save
+    (a double click, a retry after a dropped connection) a no-op."""
     now = now or datetime.now(timezone.utc)
     if rating not in RATINGS:
         raise RecallError("请选一个记得的程度")
@@ -107,11 +108,13 @@ def answer(con: sqlite3.Connection, ann_id: int, rating: str, reflection: str = 
         try:
             t = annotations.create(con, kind="thought", anchor=a.get("anchor") or {}, quote=a.get("quote") or "",
                                    book_id=a.get("book_id"), doc_path=a.get("doc_path"), text=reflection, tags=tags,
-                                   page=a.get("page"), chapter_id=a.get("chapter_id"))
+                                   page=a.get("page"), chapter_id=a.get("chapter_id"),
+                                   client_id=f"recall-{client_id}" if client_id else None)
         except annotations.AnnotationError as e:
             con.rollback()
             raise RecallError(str(e))
         ref_id = t["id"]
+    again = bool(ref_id) and con.execute("SELECT 1 FROM record_reviews WHERE reflection_id=?", (ref_id,)).fetchone() is not None
     row = con.execute("SELECT state FROM record_cards WHERE annotation_id=?", (ann_id,)).fetchone()
     card = Card.from_json(row["state"]) if row else Card()
     counted = not (card.last_review and _local_day(card.last_review) == _local_day(now))
@@ -119,11 +122,13 @@ def answer(con: sqlite3.Connection, ann_id: int, rating: str, reflection: str = 
         card, _ = _sched.review_card(card, RATINGS[rating], review_datetime=now)
         con.execute("INSERT INTO record_cards(annotation_id, state, due) VALUES (?,?,?) ON CONFLICT(annotation_id) "
                     "DO UPDATE SET state=excluded.state, due=excluded.due", (ann_id, card.to_json(), _iso(card.due)))
+    if ref_id:
         con.execute("INSERT OR IGNORE INTO links(a_kind, a_id, b_kind, b_id, type, origin) VALUES "
                     "('annotation', ?, 'annotation', ?, 'revisits', 'user')", (ref_id, ann_id))
-    if resolved and a["kind"] == "question" and not a.get("resolved_at"):
+    closed = resolved and a["kind"] == "question" and not a.get("resolved_at")
+    if closed:
         annotations.update(con, ann_id, resolved=True)
-    if counted or ref_id or resolved:   # a repeated save (double click, retry) is not a second review
+    if counted or (ref_id and not again) or closed:   # a repeated save (double click, retry) is not a second review
         con.execute("INSERT INTO record_reviews(annotation_id, rating, reflection_id, created_at) VALUES (?,?,?,?)",
                     (ann_id, rating, ref_id, _iso(now)))
     con.commit()

@@ -266,9 +266,8 @@ def _gather_wrapup(con, book_id: int | None, doc_path: str | None) -> dict:
         kind = {"question": "（疑问）", "favorite": "（收藏）"}.get(a["kind"], "")
         if body.strip() or kind:
             src.append({"id": f"M{n}", "text": (kind + body)[:600], **meta})
-    # a note edited on 我的想法 changes the note, not the record: both count as a change
-    stamp = max(max(a.get("updated_at") or a.get("created_at") or "", (a.get("note") or {}).get("updated_at") or "")
-                for a in items)
+    # what the summary is made of: any change to it (a record, a note edited or deleted on 我的想法) is a new version
+    stamp = hashlib.sha1(json.dumps([[s["id"], s["text"]] for s in src], ensure_ascii=False).encode()).hexdigest()[:16]
     return {"task": "wrapup", "book_id": book_id, "doc_path": doc_path, "title": title, "quote": "",
             "question": "", "version": f"{len(items)}/{stamp}", "sources": src}
 
@@ -365,9 +364,9 @@ def _check(points, by_id: dict[str, dict]) -> list[dict]:
         if typ in NEEDS_QUOTE and ok and not any(c[0] in "SB" for c in found):
             typ = "inference"   # the quote is the learner's own note or growth file, not what a book says
         if typ in NEEDS_QUOTE and not ok:
-            out.append({"text": _plain(p["text"], by_id), "type": typ, "cites": [], "quote": "", "verified": False})
+            out.append({"text": _plain(p["text"], set(cites)), "type": typ, "cites": [], "quote": "", "verified": False})
         else:
-            out.append({"text": _plain(p["text"], by_id), "type": typ, "cites": cites, "quote": quote if ok else "",
+            out.append({"text": _plain(p["text"], set(cites)), "type": typ, "cites": cites, "quote": quote if ok else "",
                         "verified": ok or typ not in NEEDS_QUOTE})
     return out
 
@@ -380,8 +379,8 @@ _ID_WORD = {"S": "原文", "B": "书库里的书", "M": "你的记录", "G": "�
 
 def _plain(text, ids) -> str:
     """The model sometimes names sources by id in its prose; the ids belong in cites (the reader sees chips there).
-    "(S7)" goes; a bare "M3" in a sentence becomes what it is ("你的记录"). Only ids of this run's sources: "M2 增速"
-    or "G20" in a book about economics are words, not sources."""
+    "(S7)" goes; a bare "M3" in a sentence becomes what it is ("你的记录"). Only ids the point itself cites (for the
+    summary and gaps: this run's sources): "M2 增速" or "G20" in a book about economics are words, not sources."""
     def ours(m):
         return all(i in ids for i in re.findall(_ID, m.group(0)))
     t = _IDS_PAREN.sub(lambda m: "" if ours(m) else m.group(0), str(text or ""))
@@ -396,7 +395,7 @@ def _actions(actions, by_id: dict[str, dict]) -> list[dict]:
             continue
         cites = [c for c in (a.get("cites") or []) if isinstance(c, str) and c in by_id]
         if cites:
-            out.append({"text": _plain(a["text"], by_id), "when": str(a.get("when") or "").strip()[:40], "cites": cites})
+            out.append({"text": _plain(a["text"], set(cites)), "when": str(a.get("when") or "").strip()[:40], "cites": cites})
     return out[:5]
 
 

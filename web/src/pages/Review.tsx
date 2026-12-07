@@ -93,11 +93,12 @@ function RecordCard({ r, n, onDone, onSkip, onExit }: { r: RecordItem; n: number
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [after, setAfter] = useState<number | null>(null)
+  const [cid] = useState(() => `${a.id}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`)   // a retried save is one review
   const save = async () => {
     if (!rating) return
     setBusy(true); setErr(null)
     try {
-      const out = await post<{ days: number }>(`/review/record/${a.id}`, { rating, reflection: text, resolved: solved })
+      const out = await post<{ days: number }>(`/review/record/${a.id}`, { rating, reflection: text, resolved: solved, client_id: cid })
       setAfter(out.days)
     } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
   }
