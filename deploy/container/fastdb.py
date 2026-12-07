@@ -48,7 +48,7 @@ def replica_txid(db: Path) -> int | None:
     """The newest TXID across every level of the replica, or None when it cannot be listed."""
     try:
         out = run("litestream", "ltx", "-config", LITESTREAM_CONFIG, "-level", "all", "-json", str(db),
-                  capture=True).stdout
+                  capture=True, timeout=60).stdout
         files = json.loads(out or "[]")
     except (subprocess.SubprocessError, ValueError) as e:
         log(f"cannot list the replica: {e}")
@@ -128,9 +128,9 @@ def load(db: Path) -> int:
         return 1
     gz, part = Path("/tmp/fast-engine.db.gz"), Path(f"{db}.fast-part")
     try:
-        # 120 s is ~3 MB/s for a 350 MB copy; slower than that, litestream restore is the better bet.
+        # At least 120 s, and 2 MB/s of the uncompressed size: past that, litestream restore is the better bet.
         run("rclone", "copyto", remote("engine.db.gz"), str(gz), "--multi-thread-streams", "8",
-            "--log-level", "ERROR", timeout=120)
+            "--log-level", "ERROR", timeout=max(120, want_size // (2 << 20)))
         digest, size = hashlib.sha256(), 0
         with gzip.open(gz, "rb") as src, part.open("wb") as out:
             while chunk := src.read(CHUNK):

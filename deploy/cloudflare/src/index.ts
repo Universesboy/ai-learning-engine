@@ -102,19 +102,20 @@ export default {
 
 // While the container starts (it restores the database first) or shuts down (it saves the fast copy),
 // @cloudflare/containers answers 500/503 with one of these texts (dist/lib/container.js): no instance yet, the
-// connection dropped, or the port did not answer in time. Pages get a "waking up" page that reloads itself; other
-// requests get 503 with Retry-After. A container that crashes on start produces the same texts, so the page stops
-// reloading after 8 minutes (longer than the slowest normal start) and shows the platform's text. Anything else,
-// such as an error from the app itself, passes through unchanged.
-const STARTING_HINTS = ["not listening", "did not start after", "timeout", "timed out", "exited before we could"];
+// connection dropped, or the port did not answer while starting. Pages get a "waking up" page that reloads itself;
+// other requests get 503 with Retry-After. A container that crashes during the port check can still produce
+// "not listening", so the page stops reloading after 8 minutes and shows the platform's text. Anything else (an exit
+// reported with its code, an error on a request to a running app) passes through unchanged.
+const STARTING_HINTS = ["not listening", "did not start after", "timeout", "timed out"];
 
 async function transientReason(response: Response): Promise<string | null> {
   const text = (await response.clone().text()).slice(0, 300);
+  const lower = text.toLowerCase();
   const transient =
     text.startsWith("There is no Container instance") ||
     text.startsWith("Container suddenly disconnected") ||
-    ((text.startsWith("Failed to start container") || text.startsWith("Error proxying request to container")) &&
-      STARTING_HINTS.some((hint) => text.toLowerCase().includes(hint)));
+    (text.startsWith("Failed to start container") && STARTING_HINTS.some((hint) => lower.includes(hint))) ||
+    (text.startsWith("Error proxying request to container") && lower.includes("not listening"));
   return transient ? text : null;
 }
 
