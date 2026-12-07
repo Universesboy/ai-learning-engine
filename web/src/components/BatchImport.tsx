@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { DOMAINS } from '../api'
 import { fmtBytes, sourceLink } from '../media'
 import { addFiles } from '../uploader'
-import { BOOK_RE, ImportItem, MAX_BOOK, MEDIA_FILE_RE, SUBTITLE_RE, addBooks, addLinks, cancel, clearFinished, extractLinks, retry, useImports } from '../importer'
+import { BOOK_RE, ImportItem, tooBig, MEDIA_FILE_RE, SUBTITLE_RE, addBooks, addLinks, cancel, clearFinished, extractLinks, retry, useImports } from '../importer'
 import { Icon } from './ui'
 
 const STATUS: Record<ImportItem['status'], string> = {
@@ -42,7 +42,7 @@ export function ImportQueue() {
               {i.bookId && ['done', 'exists'].includes(i.status) && (
                 <Link className="btn small" to={i.kind === 'book' ? `/library/${i.bookId}` : sourceLink('video', i.bookId, i.start)}>打开</Link>
               )}
-              {['failed', 'waiting'].includes(i.status) && !(i.kind === 'book' && i.size > MAX_BOOK && i.error?.includes('100 MB')) && (
+              {['failed', 'waiting'].includes(i.status) && !(i.kind === 'book' && tooBig(i.size)) && (
                 <button className="btn small" onClick={() => retry(i.id)}>重试</button>
               )}
               {['queued', 'uploading', 'waiting'].includes(i.status) && (

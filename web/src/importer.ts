@@ -14,7 +14,7 @@ export const SUBTITLE_RE = /\.(vtt|srt)$/i
  * included). The app running on this computer has no such cap. */
 export const MAX_BOOK = 99 * 1024 * 1024
 const LOCAL = typeof location !== 'undefined' && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)
-const tooBig = (size: number) => !LOCAL && size > MAX_BOOK
+export const tooBig = (size: number) => !LOCAL && size > MAX_BOOK
 
 export type ImportStatus = 'queued' | 'uploading' | 'done' | 'exists' | 'failed' | 'waiting'
 interface Base { id: string; status: ImportStatus; error?: string; bookId?: number; note?: string; cancelled?: boolean }
@@ -49,7 +49,7 @@ export function addBooks(files: File[], domain: string): string[] {
     if (same.some(i => ACTIVE.includes(i.status))) continue
     const failed = same.find(i => i.status === 'failed') as BookItem | undefined
     if (failed && !tooBig(f.size)) { Object.assign(failed, { file: f, domain, status: 'queued', error: undefined, sent: 0 }); continue }
-    if (failed) continue
+    if (failed) { problems.push(`${f.name}：文件超过 100 MB，网页一次传不了`); continue }
     const it: BookItem = { kind: 'book', id: newId(), file: f, name: f.name, size: f.size, sent: 0, domain, status: 'queued' }
     if (tooBig(f.size)) Object.assign(it, { status: 'failed', error: '文件超过 100 MB，网页一次传不了；可以先压缩 PDF 或拆成几册再导入' })
     items.push(it)
@@ -111,17 +111,23 @@ function sendBook(it: BookItem): Promise<{ book_id: number; duplicate: boolean; 
     const x = new XMLHttpRequest()
     it.xhr = x
     x.open('POST', `/api/books?domain=${encodeURIComponent(it.domain)}&title=${encodeURIComponent(bookTitle(it.name))}`)
-    x.upload.onprogress = e => set(it, { sent: Math.min(it.size, e.loaded) })
+    // a connection that died silently (lock screen) must not hold up the whole queue: give up when no bytes have
+    // moved for 3 minutes while sending, or no answer came 5 minutes after the last byte. A slow but moving
+    // upload is never cut off.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const watch = (ms: number) => { clearTimeout(timer); timer = setTimeout(() => { stalled = true; x.abort() }, ms) }
+    let stalled = false
+    watch(3 * 60_000)
+    x.upload.onprogress = e => { set(it, { sent: Math.min(it.size, e.loaded) }); watch(e.lengthComputable && e.loaded >= e.total ? 5 * 60_000 : 3 * 60_000) }
+    x.onloadend = () => clearTimeout(timer)
     x.onload = () => {
       let j: any = null
       try { j = JSON.parse(x.responseText) } catch { /* not JSON, e.g. an HTML error page */ }
       if (x.status >= 200 && x.status < 300 && j?.book_id) resolve(j)
       else reject(new Error(j?.detail || (x.status === 413 ? '文件太大，服务器没有接收' : `上传失败（${x.status}）`)))
     }
-    x.timeout = 10 * 60_000   // a connection that died silently (lock screen) must not hold up the whole queue
-    x.ontimeout = () => reject(new Error('上传超时，可以点重试'))
     x.onerror = () => reject(navigator.onLine ? new Error('网络中断') : new Offline())
-    x.onabort = () => reject(new Cancelled())
+    x.onabort = () => reject(stalled ? new Error('上传停住了，可以点重试') : new Cancelled())
     x.send(fd)
   })
 }
@@ -165,7 +171,7 @@ async function run() {
 }
 
 const resume = () => {
-  if (!items.some(i => i.status === 'waiting')) return
+  if (!navigator.onLine || !items.some(i => i.status === 'waiting')) return
   items.forEach(i => { if (i.status === 'waiting') { i.status = 'queued'; i.error = undefined } })
   emit()
   void run()

@@ -91,7 +91,12 @@ export function AddMedia({ type, onAdded }: { type: SourceType | 'all'; onAdded:
               <label className="faint" htmlFor="video-url">贴 YouTube 或 B 站链接（App 里的分享文字也可以直接贴；一次贴多条就每行一个）</label>
               <div className="row">
                 <textarea id="video-url" className="input grow link-box" rows={2} value={url} onChange={e => setUrl(e.target.value)} inputMode="url"
-                  placeholder="https://www.bilibili.com/video/BV… 或 https://youtu.be/…" autoFocus />
+                  placeholder="https://www.bilibili.com/video/BV… 或 https://youtu.be/…" autoFocus
+                  onKeyDown={e => {   // one link on one line: Enter adds it, as before; several lines: use the button
+                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !url.includes('\n') && extractLinks(url).length <= 1) {
+                      e.preventDefault(); if (url.trim()) addLink()
+                    }
+                  }} />
                 <button className="btn primary" disabled={busy || !url.trim()}>{busy ? '添加中…' : '添加'}</button>
               </div>
             </form>
