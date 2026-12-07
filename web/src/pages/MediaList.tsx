@@ -4,6 +4,8 @@ import { api } from '../api'
 import { useApi } from '../hooks'
 import { ErrorBox, Skeleton, Toast } from '../components/ui'
 import { AddMedia, UploadQueue } from '../components/AddMedia'
+import { ImportQueue } from '../components/BatchImport'
+import { onImported } from '../importer'
 import { Ep, EpisodeSummary, SearchHit, SourceType, fmtDuration, fmtTime, inProgress, mergeEpisodes, sourceLink } from '../media'
 import { EpTile, ResumeCard, Ring } from '../components/MediaBits'
 import { CategoryBar, UNSORTED } from '../components/Organize'
@@ -86,6 +88,7 @@ export default function MediaList() {
   const error = pods.error || vids.error
   const { reload: reloadPods } = pods, { reload: reloadVids } = vids
   const reload = useCallback(() => { reloadPods(); reloadVids() }, [reloadPods, reloadVids])
+  useEffect(() => onImported(kind => { if (kind === 'link') reload() }), [reload])
   const data = useMemo(() => {
     const merged = mergeEpisodes(pods.data?.episodes, vids.data?.episodes)
     return merged ? { episodes: merged.filter(e => kind === 'all' || e.kind === kind) } : null
@@ -138,6 +141,7 @@ export default function MediaList() {
         {KINDS.map(([k, l]) => <button key={k} className={`seg-item${k === kind ? ' on' : ''}`} aria-pressed={k === kind} onClick={() => setParams(k === 'all' ? {} : { type: k }, { replace: true })}>{l}</button>)}
       </div>
       <UploadQueue />
+      <ImportQueue />
       {!data ? <Skeleton h={300} /> : (
         <div className="stack">
           <Search type={kind === 'all' ? null : kind} />

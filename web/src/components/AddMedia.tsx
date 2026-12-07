@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { post } from '../api'
 import { SourceType, fmtBytes, sourceLink } from '../media'
+import { addLinks, extractLinks } from '../importer'
 import { UploadItem, addFiles, cancel, clearFinished, onEpisodeAdded, retry, useUploads } from '../uploader'
 
 const STATUS: Record<UploadItem['status'], string> = {
@@ -63,6 +64,11 @@ export function AddMedia({ type, onAdded }: { type: SourceType | 'all'; onAdded:
     if (!problems.length) setOpen(false)
   }
   const addLink = async () => {
+    const urls = extractLinks(url)
+    if (urls.length > 1) {   // several links: they go through the import queue, one at a time, each with its own result
+      addLinks(urls); setUrl(''); setMsg(null); setOpen(false)
+      return
+    }
     setBusy(true); setMsg(null)
     try {
       const r = await post<{ book_id: number; status: string; start: number | null }>('/media/link', { url })
@@ -81,10 +87,11 @@ export function AddMedia({ type, onAdded }: { type: SourceType | 'all'; onAdded:
         <div className="panel add-media fade-in" role="dialog" aria-label="添加">
           {type !== 'podcast' && (
             <form className="stack" onSubmit={e => { e.preventDefault(); if (url.trim()) addLink() }}>
-              <label className="faint" htmlFor="video-url">贴 YouTube 或 B 站链接（App 里的分享文字也可以直接贴）</label>
+              <label className="faint" htmlFor="video-url">贴 YouTube 或 B 站链接（App 里的分享文字也可以直接贴；一次贴多条就每行一个）</label>
               <div className="row">
-                <input id="video-url" className="input grow" value={url} onChange={e => setUrl(e.target.value)} inputMode="url"
-                  placeholder="https://www.bilibili.com/video/BV… 或 https://youtu.be/…" autoFocus />
+                <textarea id="video-url" className="input grow link-box" rows={1} value={url} onChange={e => setUrl(e.target.value)} inputMode="url"
+                  placeholder="https://www.bilibili.com/video/BV… 或 https://youtu.be/…" autoFocus
+                  onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && extractLinks(url).length <= 1) { e.preventDefault(); if (url.trim()) addLink() } }} />
                 <button className="btn primary" disabled={busy || !url.trim()}>{busy ? '添加中…' : '添加'}</button>
               </div>
             </form>
