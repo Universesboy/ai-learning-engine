@@ -156,10 +156,14 @@ SYNC=$!
 stop() {
   # A second TERM while this runs would re-enter stop() and signal Litestream again, which aborts its final sync
   # ("shutdown sync interrupted", seen 2026-12-07 15:59Z): the last seconds of changes and the fast copy are lost.
-  trap '' TERM INT
+  # A flag, not trap '': an ignored signal would be inherited by the processes started below.
+  [ -n "${STOPPING:-}" ] && return
+  STOPPING=1
   kill "$SYNC" 2>/dev/null || true
   kill -TERM "$APP" 2>/dev/null || true   # litestream stops uvicorn, then flushes the last WAL pages to R2
   rc=0; wait "$APP" 2>/dev/null || rc=$?
+  # A second TERM cuts this wait short (status > 128) while Litestream is still syncing: keep waiting for it.
+  while [ "$rc" -gt 128 ] && kill -0 "$APP" 2>/dev/null; do rc=0; wait "$APP" 2>/dev/null || rc=$?; done
   push_files   # the book files first: the fast copy below is optional, they are not
   # Only after a clean Litestream exit is every change in R2, so only then may the next start use a fast copy.
   if [ -n "${REMOTE:-}" ]; then

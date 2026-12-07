@@ -59,9 +59,10 @@ def replica_txid(db: Path) -> int | None:
 
 
 def drop_marker() -> None:
-    try:   # a missing marker is normal; capture keeps rclone's "object not found" retries out of the log
-        run("rclone", "deletefile", remote("marker.json"), "--retries", "1", "--log-level", "ERROR", check=False,
-            capture=True)
+    try:   # a missing marker is normal; any other failure is logged, since a stale marker must not survive
+        r = run("rclone", "deletefile", remote("marker.json"), "--log-level", "ERROR", check=False, capture=True)
+        if r.returncode != 0 and "not found" not in (r.stderr or "").lower():
+            log(f"could not delete the marker: {(r.stderr or '').strip()[-300:]}")
     except subprocess.SubprocessError as e:
         log(f"could not delete the marker: {e}")
 
@@ -148,7 +149,6 @@ def load(db: Path) -> int:
         return 1
     finally:
         gz.unlink(missing_ok=True)
-    log("unpacked and checked")
     if size != want_size or digest.hexdigest() != want_sha:
         log("copy does not match its marker; using litestream restore")
         part.unlink(missing_ok=True)
