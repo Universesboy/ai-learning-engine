@@ -127,7 +127,11 @@ function sendBook(it: BookItem): Promise<{ book_id: number; duplicate: boolean; 
       else reject(new Error(j?.detail || (x.status === 413 ? '文件太大，服务器没有接收' : `上传失败（${x.status}）`)))
     }
     x.onerror = () => reject(navigator.onLine ? new Error('网络中断') : new Offline())
-    x.onabort = () => reject(stalled ? new Error('上传停住了，可以点重试') : new Cancelled())
+    x.onabort = () => {
+      if (!stalled) return reject(new Cancelled())
+      if (it.sent >= it.size) added.forEach(cb => cb('book'))   // all sent: the server may have it, refresh the list
+      reject(new Error(it.sent >= it.size ? '文件已传完但服务器没有回应；先刷新书架看看，没有再点重试' : '上传停住了，可以点重试'))
+    }
     x.send(fd)
   })
 }

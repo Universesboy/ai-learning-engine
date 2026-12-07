@@ -63,6 +63,7 @@ export function AddMedia({ type, onAdded }: { type: SourceType | 'all'; onAdded:
     setMsg(problems.length ? problems.join('\n') : null)
     if (!problems.length) setOpen(false)
   }
+  const coarse = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches
   const addLink = async () => {
     if (busy) return
     const urls = extractLinks(url)
@@ -92,8 +93,8 @@ export function AddMedia({ type, onAdded }: { type: SourceType | 'all'; onAdded:
               <div className="row">
                 <textarea id="video-url" className="input grow link-box" rows={2} value={url} onChange={e => setUrl(e.target.value)} inputMode="url"
                   placeholder="https://www.bilibili.com/video/BV… 或 https://youtu.be/…" autoFocus
-                  onKeyDown={e => {   // one link on one line: Enter adds it, as before; several lines: use the button
-                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !url.includes('\n') && extractLinks(url).length <= 1) {
+                  onKeyDown={e => {   // one link on one line: Enter adds it on a computer; phones have no Shift+Enter, so there Return starts a new line
+                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229 && !coarse && !url.includes('\n') && extractLinks(url).length <= 1) {
                       e.preventDefault(); if (url.trim()) addLink()
                     }
                   }} />
