@@ -195,3 +195,15 @@ def test_migration_skips_format_names(tmp_path):
     con.execute("UPDATE books SET topic_suggestion=NULL")
     db._m13_media_topics(con)
     assert con.execute("SELECT topic_suggestion FROM books").fetchone()[0] is None
+
+
+def test_later_batches_see_names_proposed_earlier(tmp_path, monkeypatch):
+    llm = FakeLLM()
+    api, c = _app(tmp_path, monkeypatch, llm)
+    a, b = _ep(c, "2026-01-01_美股一.m4a"), _ep(c, "2026-01-02_二.m4a")
+    c.post("/api/media/topics/suggest", json={"ids": [a]})          # proposes 美股投资, not accepted yet
+    seen = []
+    orig = llm.complete
+    monkeypatch.setattr(llm, "complete", lambda system, user, **k: (seen.append(system), orig(system, user, **k))[1])
+    c.post("/api/media/topics/suggest", json={"ids": [b]})
+    assert "美股投资" in seen[0].split("Existing topics:")[1]
