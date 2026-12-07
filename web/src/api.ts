@@ -1,11 +1,13 @@
-export class ApiError extends Error {}
+export class ApiError extends Error {
+  constructor(message: string, readonly status = 0) { super(message) }
+}
 
 export async function api<T = any>(path: string, opts: RequestInit = {}): Promise<T> {
   const r = await fetch('/api' + path, opts)
   const text = await r.text()
   let data: any = null
   try { data = text ? JSON.parse(text) : null } catch { data = text }
-  if (!r.ok) throw new ApiError((data && data.detail) || `请求失败（${r.status}）`)
+  if (!r.ok) throw new ApiError((data && data.detail) || `请求失败（${r.status}）`, r.status)
   return data as T
 }
 export const post = <T = any>(path: string, body?: unknown) =>
@@ -46,6 +48,9 @@ export interface BookSummary {
   page_count: number | null; chapters: number; chapters_mapped: number; concepts: number; mastered: number; started: number
   weak: number; due: number; progress: number; ai_status: 'done' | 'partial' | 'not_started'; last_studied: string | null
   needs_repair: number; status?: string | null; job: JobBrief | null; source_type?: string | null
+  format?: 'pdf' | 'epub' | 'md' | 'txt' | null
+  reading?: { progression: number; updated_at: string; finished_at: string | null } | null
+  records?: { highlights: number; notes: number; questions: number } | null
 }
 export type JobStatus = 'queued' | 'running' | 'waiting' | 'done' | 'partial' | 'failed'
 export interface JobBrief {

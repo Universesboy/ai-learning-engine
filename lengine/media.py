@@ -228,7 +228,9 @@ def import_episode(con: sqlite3.Connection, entry: dict, cues: list[Cue] | None)
     if not ext:
         raise ValueError("缺少 external_id")
     key = safe_key(entry["media_key"]) if entry.get("media_key") else None
-    usable = bool(cues) and looks_chinese(cues)
+    # a catalogue may say the speech is English ("lang": "en"): then English subtitles are the transcript, not a
+    # mislabeled track of Chinese speech
+    usable = bool(cues) and (str(entry.get("lang") or "").lower().split("-")[0] == "en" or looks_chinese(cues))
     old = find_episode(con, st, ext)
     warnings: list[str] = []
     if cues and not usable:
@@ -278,6 +280,7 @@ def import_episode(con: sqlite3.Connection, entry: dict, cues: list[Cue] | None)
         vals = [st, ext, "book", "general", "ready", "importing", entry.get("media_path"), *meta.values()]
         book_id = con.execute(f"INSERT INTO books({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})", vals).lastrowid
         status = "imported"
+    _set_embed(con, book_id, entry)
     if not usable:
         con.execute("UPDATE books SET transcript_status='pending', page_count=0 WHERE id=?", (book_id,))
         con.commit()
@@ -335,10 +338,12 @@ def media_url(book: dict) -> str | None:
 def episodes(con, source_type: str) -> list[dict]:
     """The list page: every episode with listening and learning progress (fixed number of queries)."""
     eps = rows(con.execute(
-        "SELECT b.id, b.title, b.series, b.series_suggestion, b.tier, b.published_at, b.duration_sec, b.transcript_status, b.media_note, "
+        "SELECT b.id, b.title, b.series, b.series_suggestion, b.topic_suggestion, b.tier, b.published_at, b.duration_sec, b.transcript_status, b.media_note, "
         "b.external_url, p.position_sec, p.completed_at, p.updated_at listened_at FROM books b "
         "LEFT JOIN playback p ON p.book_id=b.id WHERE b.source_type=? ORDER BY b.published_at DESC, b.id DESC",
         (source_type,)))
+    from . import topics
+    filed = topics.of(con)
     concepts = {r["book_id"]: r for r in con.execute(
         "SELECT c.book_id, count(DISTINCT c.id) n, count(DISTINCT a.concept_id) started FROM concepts c "
         "JOIN books b ON b.id=c.book_id AND b.source_type=? LEFT JOIN attempts a ON a.concept_id=c.id GROUP BY c.book_id",
@@ -352,6 +357,8 @@ def episodes(con, source_type: str) -> list[dict]:
             e["suggestion"] = json.loads(raw) if raw else None
         except ValueError:
             e["suggestion"] = None
+        e["topics"] = filed.get(e["id"], [])
+        e["topic_suggestion"] = topics.suggestion(e.pop("topic_suggestion"))
         c = concepts.get(e["id"])
         e["concepts"] = c["n"] if c else 0
         e["concepts_started"] = c["started"] if c else 0
@@ -414,6 +421,19 @@ def search(con, query: str, source_type: str | None = None, k: int = 30) -> list
     return hits
 
 
+def _set_embed(con, book_id: int, entry: dict) -> None:
+    """A catalogued video with no file of its own plays embedded when its link is a YouTube or Bilibili page
+    (what a pasted link gets in register_link). Anything else is left as it is."""
+    if entry.get("source_type") != "video" or entry.get("media_key") or entry.get("media_path") or not entry.get("external_url"):
+        return
+    try:
+        link = parse_video_link(entry["external_url"])
+    except ValueError:
+        return
+    con.execute("UPDATE books SET embed_kind=?, embed_id=? WHERE id=?",   # the same values a pasted link stores
+                (link["kind"], link["id"] + (f"?p={link['page']}" if link["page"] else ""), book_id))
+
+
 def manifest_json(entries: list[dict]) -> str:
     return j({"version": 1, "episodes": entries})
 
@@ -465,7 +485,7 @@ def import_bundle(con: sqlite3.Connection, blob: bytes) -> dict:
         if not isinstance(e, dict) or not e.get("external_id"):
             raise ValueError("manifest.json 里有缺少 external_id 的条目")
         e = {k: e.get(k) for k in ("source_type", "external_id", "title", "published_at", "tier", "series",
-                                   "duration_sec", "external_url", "media_key", "media_mime")}
+                                   "duration_sec", "external_url", "media_key", "media_mime", "lang")}
         entries.append(e)
     return import_manifest(con, entries, lambda e: subs.get(str(e["external_id"])))
 

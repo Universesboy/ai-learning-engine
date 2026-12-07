@@ -4,9 +4,11 @@ import { api } from '../api'
 import { useApi } from '../hooks'
 import { ErrorBox, Skeleton, Toast } from '../components/ui'
 import { AddMedia, UploadQueue } from '../components/AddMedia'
+import { ImportQueue } from '../components/BatchImport'
+import { onImported } from '../importer'
 import { Ep, EpisodeSummary, SearchHit, SourceType, fmtDuration, fmtTime, inProgress, mergeEpisodes, sourceLink } from '../media'
 import { EpTile, ResumeCard, Ring } from '../components/MediaBits'
-import { CategoryBar, UNSORTED } from '../components/Organize'
+import { BulkTopics, NO_SOURCE, TopicBar, UNTAGGED, useTopicInfo } from '../components/Topics'
 
 type Listen = 'all' | 'new' | 'listening' | 'done' | 'pending'
 const LISTEN: [Listen, string][] = [['all', '全部'], ['new', '未听'], ['listening', '在听'], ['done', '听完'], ['pending', '待转录']]
@@ -17,15 +19,17 @@ function listenState(e: EpisodeSummary): Listen {
   return 'new'
 }
 
-function Row({ e, showType }: { e: Ep; showType: boolean }) {
+function Row({ e, showType, selecting, picked, onPick }: { e: Ep; showType: boolean; selecting: boolean; picked: boolean; onPick: (id: number) => void }) {
   const st = listenState(e)
-  return (
-    <Link to={sourceLink(e.kind, e.id)} className={`ep-row st-${st}`}>
+  const body = <>
+      {selecting && <input type="checkbox" className="ep-pick" checked={picked} onChange={() => onPick(e.id)} aria-label={`选择「${e.title}」`} />}
       <EpTile e={e} />
       <div className="ep-row-main">
         <h3 className="ep-row-title">{e.title}</h3>
         <p className="faint ep-row-meta">
           {e.series && <span>{e.series}</span>}
+          {e.topics.map(t => <span key={t} className="ep-topic">#{t}</span>)}
+          {!e.topics.length && e.topic_suggestion && <span className="ep-topic is-ai" title="AI 建议，还没接受">AI：{e.topic_suggestion.topics.join('、')}</span>}
           {showType && e.kind === 'video' && <span className="kind">视频</span>}
           <span className="num">{e.published_at?.slice(5)}</span>
           <span>{fmtDuration(e.duration_sec)}</span>
@@ -37,8 +41,10 @@ function Row({ e, showType }: { e: Ep; showType: boolean }) {
       <div className="ep-row-side" aria-label={st === 'done' ? '已听完' : st === 'listening' ? `听到 ${fmtTime(e.position_sec)}` : '未听'}>
         {st === 'done' ? <span className="done-mark">听完</span> : <Ring value={e.listened} />}
       </div>
-    </Link>
-  )
+  </>
+  return selecting
+    ? <label className={`ep-row st-${st} is-picking${picked ? ' picked' : ''}`}>{body}</label>
+    : <Link to={sourceLink(e.kind, e.id)} className={`ep-row st-${st}`}>{body}</Link>
 }
 
 const monthOf = (d: string | null) => d ? `${d.slice(0, 4)} 年 ${Number(d.slice(5, 7))} 月` : '日期未知'
@@ -86,23 +92,46 @@ export default function MediaList() {
   const error = pods.error || vids.error
   const { reload: reloadPods } = pods, { reload: reloadVids } = vids
   const reload = useCallback(() => { reloadPods(); reloadVids() }, [reloadPods, reloadVids])
+  useEffect(() => onImported(kind => { if (kind === 'link') reload() }), [reload])
   const data = useMemo(() => {
     const merged = mergeEpisodes(pods.data?.episodes, vids.data?.episodes)
     return merged ? { episodes: merged.filter(e => kind === 'all' || e.kind === kind) } : null
   }, [pods.data, vids.data, kind])
-  const [series, setSeries] = useState('全部')
+  const topic = params.get('topic') || '全部'
+  const setTopic = (v: string) => setParams(p => { const n = new URLSearchParams(p); if (v === '全部') n.delete('topic'); else n.set('topic', v); return n }, { replace: true })
+  const [source, setSource] = useState('全部')
   const [tier, setTier] = useState('全部')
   const [listen, setListen] = useState<Listen>('all')
   const [toast, setToast] = useState<string | null>(null)
   const [importing, setImporting] = useState(false)
+  const [selecting, setSelecting] = useState(false)
+  const [picked, setPicked] = useState<Set<number>>(new Set())
   const file = useRef<HTMLInputElement>(null)
-  useEffect(() => { setSeries('全部'); setTier('全部'); setListen('all') }, [kind])
+  const topicInfo = useTopicInfo(kind, false)
+  const { reload: reloadTopics } = topicInfo
+  const refresh = useCallback(() => { reload(); reloadTopics() }, [reload, reloadTopics])
+  const lastKind = useRef(kind)
+  useEffect(() => {
+    if (lastKind.current === kind) return   // arriving (or StrictMode's second run): a ?topic= link keeps its filter
+    lastKind.current = kind
+    setTopic('全部'); setSource('全部'); setTier('全部'); setListen('all'); setPicked(new Set())
+  }, [kind]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const eps = useMemo(() => data?.episodes ?? [], [data])
   const tiers = useMemo(() => ['全部', ...Array.from(new Set(eps.map(e => e.tier).filter(Boolean) as string[]))], [eps])
-  const shown = eps.filter(e => (series === '全部' || (series === UNSORTED ? !e.series : e.series === series)) && (tier === '全部' || e.tier === tier)
+  const sources = useMemo(() => {
+    const m = new Map<string | null, number>()
+    for (const e of eps) m.set(e.series, (m.get(e.series) ?? 0) + 1)
+    return Array.from(m.entries()).sort((a, b) => b[1] - a[1])
+  }, [eps])
+  const shown = eps.filter(e => (topic === '全部' || (topic === UNTAGGED ? !e.topics.length : e.topics.includes(topic)))
+    && (source === '全部' || (source === NO_SOURCE ? !e.series : e.series === source)) && (tier === '全部' || e.tier === tier)
     && (listen === 'all' || (listen === 'pending' ? e.transcript_status !== 'ready' : listenState(e) === listen)))
   const resuming = inProgress(eps).slice(0, 4)
+  const pick = useCallback((id: number) => setPicked(p => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n }), [])
+  const pickedIds = eps.filter(e => picked.has(e.id)).map(e => e.id)
+  const pickedTopics = Array.from(new Set(eps.filter(e => picked.has(e.id)).flatMap(e => e.topics)))
+  const allPicked = shown.length > 0 && shown.every(e => picked.has(e.id))
   const groups: [string, Ep[]][] = []
   for (const e of shown) { const m = monthOf(e.published_at); const last = groups[groups.length - 1]; if (last?.[0] === m) last[1].push(e); else groups.push([m, [e]]) }
 
@@ -114,7 +143,7 @@ export default function MediaList() {
       const j = await r.json()
       if (!r.ok) throw new Error(j.detail || `导入失败（${r.status}）`)
       setToast(`导入完成：新增 ${j.imported} 集，补上字幕 ${j.transcript_added} 集，更新信息 ${j.updated} 集，跳过 ${j.skipped} 集${j.failed.length ? `，失败 ${j.failed.length} 集` : ''}`)
-      reload()
+      refresh()
     } catch (e: any) { setToast(e.message) } finally { setImporting(false) }
   }
 
@@ -131,13 +160,14 @@ export default function MediaList() {
           <input ref={file} type="file" accept=".zip" hidden onChange={e => { const f = e.target.files?.[0]; if (f) importBundle(f); e.target.value = '' }} />
           <button className="btn small ghost" disabled={importing} onClick={() => file.current?.click()} title="scripts/import_podcasts.py --bundle 生成的导入包（批量导入目录和字幕）">{importing ? '导入中……' : '导入包'}</button>
           <Link className="btn small" to="/playlists">播放列表</Link>
-          <AddMedia type={kind} onAdded={reload} />
+          <AddMedia type={kind} onAdded={refresh} />
         </div>
       </div>
       <div className="seg kinds" role="group" aria-label="类型">
         {KINDS.map(([k, l]) => <button key={k} className={`seg-item${k === kind ? ' on' : ''}`} aria-pressed={k === kind} onClick={() => setParams(k === 'all' ? {} : { type: k }, { replace: true })}>{l}</button>)}
       </div>
       <UploadQueue />
+      <ImportQueue />
       {!data ? <Skeleton h={300} /> : (
         <div className="stack">
           <Search type={kind === 'all' ? null : kind} />
@@ -148,8 +178,12 @@ export default function MediaList() {
             </section>
           )}
           <div className="filters">
-            <CategoryBar type={kind} value={series} onChange={setSeries} onChanged={reload} />
+            <TopicBar kind={kind} info={topicInfo.info} value={topic} onChange={setTopic} onChanged={refresh} />
             <div className="filter-selects">
+              {sources.length > 1 && <select className="select small" value={source} onChange={e => setSource(e.target.value)} aria-label="来源">
+                <option value="全部">全部来源</option>
+                {sources.map(([n, c]) => <option key={n ?? NO_SOURCE} value={n ?? NO_SOURCE}>{n ?? '未标来源'}（{c}）</option>)}
+              </select>}
               <select className="select small" value={listen} onChange={e => setListen(e.target.value as Listen)} aria-label="收听进度">
                 {LISTEN.map(([k, l]) => <option key={k} value={k}>{k === 'all' ? '全部进度' : l}</option>)}
               </select>
@@ -157,13 +191,18 @@ export default function MediaList() {
                 {tiers.map(t => <option key={t} value={t}>{t === '全部' ? '全部档位' : t}</option>)}
               </select>}
               <span className="faint">{shown.length} 集</span>
+              {shown.length > 0 && (selecting
+                ? <button className="btn small ghost" onClick={() => setPicked(p => allPicked ? new Set() : new Set([...p, ...shown.map(e => e.id)]))}>{allPicked ? '全不选' : `全选这 ${shown.length} 集`}</button>
+                : <button className="btn small ghost" onClick={() => setSelecting(true)}>选择</button>)}
             </div>
           </div>
+          {selecting && <BulkTopics ids={pickedIds} info={topicInfo.info} selectedTopics={pickedTopics}
+            onDone={m => { setToast(m); refresh() }} onClear={() => { setSelecting(false); setPicked(new Set()) }} />}
           {shown.length
             ? groups.map(([m, list]) => (
               <section key={m} className="ep-group">
                 <h3 className="ep-group-title">{m}<span className="faint">{list.length} 集</span></h3>
-                <div className="ep-list">{list.map(e => <Row key={e.id} e={e} showType={kind === 'all'} />)}</div>
+                <div className="ep-list">{list.map(e => <Row key={e.id} e={e} showType={kind === 'all'} selecting={selecting} picked={picked.has(e.id)} onPick={pick} />)}</div>
               </section>
             ))
             : <div className="empty">{eps.length ? '没有符合筛选条件的一集。' : kind === 'all'

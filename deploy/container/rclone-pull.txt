@@ -1,0 +1,9 @@
+# What a starting container downloads from R2 files/. Rules apply top to bottom; the first match wins.
+# artifacts/backups/ holds whole-database copies (about 190 MB each) made before merges: they stay in R2 and are
+# only needed to undo a merge, so a start does not wait for them. Uploads still include them.
+- /artifacts/backups/**
++ /books/**
++ /covers/**
++ /artifacts/**
++ /growth/**
+- **

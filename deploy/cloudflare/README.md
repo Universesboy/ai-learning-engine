@@ -13,6 +13,17 @@ phone ──► Cloudflare Access (email code, 1-month session) ──► Worker
 
 - The container's disk is wiped whenever it sleeps. On start it restores `engine.db` and the book files from R2,
   and on SIGTERM it flushes both before exiting.
+- Fast start (`deploy/container/fastdb.py`): after Litestream has shut down cleanly, the container also saves a
+  gzip copy of the database to `fast/engine.db.gz` with `fast/marker.json` (sha256 and the replica's newest TXID).
+  The next start uses that copy, and deletes the marker, only if the replica has not moved since; otherwise it falls
+  back to `litestream restore`. Litestream 0.5 uploads the whole database on every start (its local state is wiped
+  with the disk), so a restore downloads a chain of whole-database files and took ~4 minutes at 523 MB
+  (2026-12-07); the copy is one download. A crash, a failed save or an interrupted shutdown simply means the next
+  start is the slow one. Every start step is logged with a `[boot]` timestamp (dashboard → Containers → Logs).
+- A start does not download `files/artifacts/backups/` (whole-database copies made before merges, see
+  `deploy/container/rclone-pull.txt`); they stay in R2. `restore` to the PC still brings them down.
+- While the container is still starting, the Worker answers pages with a "正在唤醒" page that reloads itself every
+  5 seconds, and other requests with 503 + `Retry-After`, instead of the platform's 500.
 - It sleeps after 10 minutes without requests (sleeping is free), except while a book is being processed:
   the Worker asks `/api/busy` first.
 - Only one instance ever runs, because two processes writing one SQLite file would corrupt it.

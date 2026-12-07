@@ -10,6 +10,9 @@ DATA="${ENGINE_DATA:-/data}"
 mkdir -p "$DATA"
 PORT="${PORT:-8000}"
 FILES="--include /books/** --include /covers/** --include /artifacts/** --include /growth/**"
+# Starting containers download the same folders except artifacts/backups/ (see /etc/rclone-pull.txt).
+PULL="--filter-from /etc/rclone-pull.txt"
+boot() { echo "[boot] $(date -u +%H:%M:%S) $*"; }
 
 if [ -n "${R2_BUCKET:-}" ]; then
   : "${R2_ACCESS_KEY_ID:?missing}" "${R2_SECRET_ACCESS_KEY:?missing}"
@@ -76,6 +79,8 @@ print("books:", con.execute("SELECT count(*) FROM books").fetchone()[0],
       "concepts:", con.execute("SELECT count(*) FROM concepts").fetchone()[0])
 PY
   push_files
+  # A fresh replica starts without a fast copy (fastdb.py); a marker left from an emptied bucket must not count.
+  rclone deletefile "r2:${R2_BUCKET}/fast/marker.json" --log-level ERROR 2>/dev/null || true
   # Replicate until a full snapshot of this database sits in R2 (a big database takes minutes, not seconds).
   litestream replicate -config /etc/litestream.yml -exec "sh -c 'until [ -n \"\$(litestream ltx -level 9 -config /etc/litestream.yml $DATA/engine.db 2>/dev/null | sed 1d)\" ]; do sleep 3; done; sleep 5'"
   # Prove it: restore from R2 into a scratch file and compare the counts with the local copy.
@@ -96,8 +101,43 @@ PY
 fi
 
 if [ -n "${REMOTE:-}" ]; then
-  litestream restore -config /etc/litestream.yml -if-db-not-exists -if-replica-exists "$DATA/engine.db"
-  rclone copy "$REMOTE" "$DATA" $FILES --log-level ERROR
+  boot "start"
+  # Fast path: the compressed copy the last clean shutdown left, used only if nothing was replicated after it
+  # (fastdb.py checks the marker, the replica's newest TXID and the sha256). Otherwise Litestream rebuilds the
+  # database from its files in R2, which takes minutes for a large database.
+  if [ ! -f "$DATA/engine.db" ] && python /usr/local/bin/fastdb.py load "$DATA/engine.db"; then
+    boot "database from the fast copy"
+  else
+    litestream restore -config /etc/litestream.yml -if-db-not-exists -if-replica-exists "$DATA/engine.db"
+    boot "database from litestream restore"
+  fi
+  rclone copy "$REMOTE" "$DATA" $PULL --log-level ERROR
+  boot "files restored"
+  # A new version that migrates the database first keeps a full copy of it in R2 (backups/), because the
+  # app's own pre-migration backup lands on this disk, which is wiped on sleep. No copy, no start: the data in
+  # R2 stays as it was and the previous version can be deployed again.
+  SNAP=$(python - "$DATA/engine.db" /tmp/pre-migration.db <<'PY'
+import os, sqlite3, sys
+from datetime import datetime, timezone
+from lengine.db import SCHEMA_VERSION
+src, dest = sys.argv[1:3]
+if os.path.exists(src):
+    con = sqlite3.connect(src)
+    version = con.execute("PRAGMA user_version").fetchone()[0]
+    has_data = con.execute("SELECT count(*) FROM sqlite_master WHERE name='books'").fetchone()[0]
+    if has_data and version < SCHEMA_VERSION:
+        with sqlite3.connect(dest) as out:
+            con.backup(out)
+        print(f"engine-v{version}-to-v{SCHEMA_VERSION}-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}.db")
+PY
+  )
+  if [ -n "$SNAP" ]; then
+    rclone copyto /tmp/pre-migration.db "r2:${R2_BUCKET}/backups/$SNAP" --log-level ERROR \
+      || { echo "pre-migration backup to R2 failed; not starting"; exit 1; }
+    rm -f /tmp/pre-migration.db
+    echo "pre-migration backup: backups/$SNAP"
+  fi
+  boot "starting litestream and the app"
   litestream replicate -config /etc/litestream.yml \
     -exec "uvicorn lengine.api:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips=*" &
 else
@@ -116,8 +156,16 @@ SYNC=$!
 stop() {
   kill "$SYNC" 2>/dev/null || true
   kill -TERM "$APP" 2>/dev/null || true   # litestream stops uvicorn, then flushes the last WAL pages to R2
-  wait "$APP" 2>/dev/null || true
-  push_files
+  rc=0; wait "$APP" 2>/dev/null || rc=$?
+  push_files   # the book files first: the fast copy below is optional, they are not
+  # Only after a clean Litestream exit is every change in R2, so only then may the next start use a fast copy.
+  if [ -n "${REMOTE:-}" ]; then
+    if [ "$rc" -eq 0 ]; then
+      python /usr/local/bin/fastdb.py save "$DATA/engine.db" || true
+    else
+      echo "[boot] litestream exited with $rc; no fast copy, the next start uses litestream restore"
+    fi
+  fi
   exit 0
 }
 trap stop TERM INT

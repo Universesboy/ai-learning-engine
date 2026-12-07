@@ -345,3 +345,28 @@ def test_concept_count_and_delete_clean_up(tmp_path, monkeypatch, short_pages):
     assert c.delete(f"/api/books/{bid}?force=true").status_code == 200
     for t in ("media_cues", "playback"):
         assert api.con.execute(f"SELECT count(*) FROM {t} WHERE book_id=?", (bid,)).fetchone()[0] == 0
+
+
+EN = ["the battle for control of the internet is on", "and how old were you when you started this company", "it was just the nastiest place you can imagine"]
+
+
+def test_declared_english_video_gets_its_transcript_and_plays_embedded(tmp_path, monkeypatch):
+    api, c = _app(tmp_path, monkeypatch, FakeLLM())
+    video = {"source_type": "video", "external_id": "youtube-DUhM2-mAdEk", "title": "Elon Musk on Zip2 (1998)", "series": "马斯克访谈",
+             "published_at": "1998-01-01", "duration_sec": 33.0, "external_url": "https://www.youtube.com/watch?v=DUhM2-mAdEk"}
+    blob = media.make_bundle([{**video, "lang": "en-US"}, {**video, "external_id": "youtube-AAAAAAAAAAA", "title": "no lang"},
+                              entry(ext="9")],
+                             {"youtube-DUhM2-mAdEk": vtt(3, lines=EN), "youtube-AAAAAAAAAAA": vtt(3, lines=EN), "9": vtt(3, lines=EN)})
+    r = c.post("/api/media/import", files={"file": ("b.zip", blob, "application/zip")}).json()
+    assert r["imported"] == 3 and r["failed"] == []
+    # English is a transcript only where the catalogue says so: an undeclared video and a Chinese podcast still wait
+    assert sorted(p["external_id"] for p in r["pending"]) == ["9", "youtube-AAAAAAAAAAA"]
+    row = dict(api.con.execute("SELECT * FROM books WHERE external_id='youtube-DUhM2-mAdEk'").fetchone())
+    assert row["transcript_status"] == "ready" and (row["embed_kind"], row["embed_id"]) == ("youtube", "DUhM2-mAdEk")
+    ep = c.get(f"/api/media/{row['id']}").json()
+    assert ep["episode"]["embed"] == {"kind": "youtube", "id": "DUhM2-mAdEk"} and "nastiest place" in ep["cues"][-1][2]
+    assert api.con.execute("SELECT embed_kind FROM books WHERE external_id='9'").fetchone()[0] is None   # a podcast file is not embedded
+    # the same link pasted later is the same episode, and a second import changes nothing
+    assert c.post("/api/media/link", json={"url": "https://youtu.be/DUhM2-mAdEk"}).json()["status"] == "exists"
+    again = c.post("/api/media/import", files={"file": ("b.zip", blob, "application/zip")}).json()
+    assert again["imported"] == 0 and again["skipped"] == 3

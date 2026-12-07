@@ -1,0 +1,10 @@
+/* Entry points into the reader on the app's own pages (bookshelf card, book page, page citations).
+   Kept apart from styles.css; the reader itself is styled in reader.css. */
+.book-read { display: flex; align-items: center; gap: 10px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12.5px; }
+.book-read .faint { white-space: nowrap; }
+.read-bar { flex: 1; height: 3px; border-radius: 2px; background: var(--bg-sunken); overflow: hidden; }
+.read-bar i { display: block; height: 100%; background: var(--accent); }
+.book-read .btn { margin-left: auto; }
+.read-row { gap: 12px; margin: 4px 0; flex-wrap: wrap; }
+.page-links a { color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
+.page-links a:hover { text-decoration-thickness: 2px; }

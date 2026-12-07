@@ -64,6 +64,30 @@ class FakeLLM:
             first = next(iter(ps))
             return json.dumps({"by_book": [{"book": "Econ", "views": [{"text": "作者认为需求向下倾斜", "cites": [first], "quote": ps[first].strip()[:20]}]}],
                                "synthesis": [{"text": "两本书一致", "cites": [first], "quote": "这句不在原文里面"}], "gaps": ""})
+        if purpose == "assistant":
+            # one checked fact, one fact with a made-up quote, a cited note of the learner's, a question
+            ps = dict(re.findall(r"\[([SBMG]\d+)\] [^\n]*\n([^\n]+)", user))
+            s1 = next(k for k in ps if k.startswith("S"))
+            pts = [{"text": "原文说的是能力圈", "type": "fact", "cites": [s1], "quote": ps[s1].strip()[:10]},
+                   {"text": "编出来的事实", "type": "fact", "cites": [s1], "quote": "原文里根本没有这一句话"},
+                   {"text": "你可以先问自己", "type": "question", "cites": []}]
+            m = next((k for k in ps if k.startswith("M")), None)
+            if m:
+                pts.append({"text": "你写过相关的想法", "type": "author", "cites": [m], "quote": ps[m].strip()[:10]})
+            out = {"summary": "一句话总结", "points": pts, "gaps": ""}
+            if "读完总结" in system:   # next steps: one resting on a record, one resting on nothing
+                out["actions"] = [{"text": "下周把能力圈写下来", "when": "下周", "cites": [m or s1]},
+                                  {"text": "没有依据的建议", "when": "", "cites": ["X9"]}]
+            return json.dumps(out)
+        if purpose == "topics":   # 美股 → a new topic, 格式 → only a source name (dropped), 跳过 → nothing, 多 → 4 names
+            items = []
+            for i, title in re.findall(r"- id=(\d+) \[[^\]]*\] ([^\n]+)", user):
+                if "跳过" in title:
+                    continue
+                names = (["美股投资"] if "美股" in title else ["核心会员会议", "马斯克访谈"] if "格式" in title
+                         else ["人物背景", "AI产业", "美股投资", "第四个"] if "多" in title else ["人物背景"])
+                items.append({"id": int(i), "topics": names, "reason": f"标题讲{names[0]}"})
+            return json.dumps({"items": items})
         if purpose == "category":
             if "id=" in user:   # episodes, a batch: 美股 titles get a new name, the rest an existing one, one is skipped
                 items = []
