@@ -78,7 +78,28 @@ After moving, use the cloud copy only. The PC copy no longer receives changes; k
 
 ## Later deployments
 
-`npx wrangler deploy` after pulling the new code. The data stays in R2.
+Automatic: merging into `main` (or adding `colin-ok` to a PR) runs the **Deploy** workflow. `npx wrangler deploy`
+on the PC after pulling still works and does the same thing.
+
+### Automatic deployment
+
+`.github/workflows/deploy.yml`: tests and type check → compare `main` with the last deploy that succeeded → deploy →
+comment on the PR with the result (`deploy-notify.yml`).
+
+- Only the Worker or documents changed: `wrangler deploy --containers-rollout=none`. The container is not rebuilt
+  or restarted.
+- `lengine/`, `requirements.txt`, `Dockerfile` or `deploy/container/` changed: the image is built on the GitHub
+  runner and rolled out. The running container gets SIGTERM, flushes the database and files to R2 and restarts;
+  a book being processed at that moment is interrupted.
+- `lengine/db.py` changed: the run stops on purpose. `engine.db` in R2 is the only copy of the learning record and
+  the migration's own backup is written to the container's disk, which is wiped on sleep. Take a copy with the
+  restore command below, then Actions → Deploy → Run workflow and tick the box.
+- The very first run has nothing to compare with, so it counts everything as changed: start it by hand with the
+  box ticked.
+
+One-time setup (repository Settings → Secrets and variables → Actions): `CLOUDFLARE_API_TOKEN` and
+`CLOUDFLARE_ACCOUNT_ID`. The token needs to deploy Workers and push the container image; if the first run fails
+with a permission error, the log names the missing permission.
 
 ## Podcasts and videos
 

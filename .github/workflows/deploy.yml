@@ -1,0 +1,133 @@
+# Production deploy to Cloudflare (deploy/cloudflare/README.md「Automatic deployment」).
+# Merging a PR into main ships it: checks → Worker deploy, and a new container image only when the app changed.
+# Colin adding colin-ok to a PR merges it and starts this workflow (colin-ok.yml). It can also be run by hand.
+# Needs repository secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID.
+# Worker secrets (CLAUDE_API_KEY, R2_*, ACCESS_AUD) live in Cloudflare and are not touched. The data stays in R2.
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      database_backed_up:
+        description: "This deploy changes lengine/db.py (database migration). Tick only after taking a copy of the cloud database (README → restore)."
+        type: boolean
+        default: false
+
+# Never two deploys at once; a newer merge waits. GitHub keeps only the newest waiting run, which is fine: every
+# run compares main with the last successful deploy, so it includes everything merged before.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read  # find the last successful Deploy run
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check the Cloudflare token is set
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::error::Add CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID under Settings → Secrets and variables → Actions (deploy/cloudflare/README.md)."
+            exit 1
+          fi
+
+      # Same checks as CI, so a merge that skipped CI can't ship a broken build.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            deploy/cloudflare/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - run: npm run typecheck
+        working-directory: web
+
+      # What changed since the last deploy that succeeded? A new image restarts the one container (it flushes the
+      # database to R2 first), so it is built only when the app, its dependencies or the container scripts changed.
+      # Without a previous successful run (or if its commit is gone from main) everything counts as changed.
+      - name: See what changed since the last successful deploy
+        id: diff
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          last="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?branch=main&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // ""' || true)"
+          image=true; migration=true
+          if [ -n "$last" ] && git merge-base --is-ancestor "$last" HEAD 2>/dev/null; then
+            files="$(git diff --name-only "$last" HEAD)"
+            echo "$files"
+            # Here-strings, not pipes: with pipefail an early grep -q exit could look like "no match".
+            grep -qE '^(Dockerfile|requirements\.txt|lengine/|deploy/container/)' <<<"$files" || image=false
+            grep -qx 'lengine/db.py' <<<"$files" || migration=false
+          else
+            echo "No earlier successful deploy on main: treating everything as changed."
+          fi
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "migration=$migration" >> "$GITHUB_OUTPUT"
+          echo "Since \`${last:-(none)}\`: new container image: $image, lengine/db.py changed: $migration" >> "$GITHUB_STEP_SUMMARY"
+
+      # engine.db in R2 is the only copy of the learning record, and a migration's own backup lands on the
+      # container's disk, which is wiped on sleep (README). So a change to lengine/db.py never ships by itself:
+      # Colin takes a copy, then runs this workflow by hand with the box ticked.
+      - name: Stop when the database code changed and no copy was confirmed
+        if: steps.diff.outputs.migration == 'true' && inputs.database_backed_up != true
+        run: |
+          echo "::error::lengine/db.py changed since the last deploy. Take a copy of the cloud database (deploy/cloudflare/README.md → restore), then Actions → Deploy → Run workflow with the box ticked."
+          exit 1
+
+      - run: npm ci
+        working-directory: deploy/cloudflare
+
+      - name: Deploy
+        working-directory: deploy/cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          IMAGE: ${{ steps.diff.outputs.image }}
+        run: |
+          if [ "$IMAGE" = "true" ]; then
+            npx wrangler deploy --message "${GITHUB_SHA::7} via ${GITHUB_EVENT_NAME}"
+            echo "### Deployed \`${GITHUB_SHA::7}\` (Worker + new container image)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            npx wrangler deploy --containers-rollout=none --message "${GITHUB_SHA::7} via ${GITHUB_EVENT_NAME}"
+            echo "### Deployed \`${GITHUB_SHA::7}\` (Worker only; the container was not restarted)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # Tell Colin on his phone whether it went live (deploy-notify.yml, the same file as time-pilot; copy it as-is).
+  notify:
+    needs: [deploy]
+    if: ${{ !cancelled() }}
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write  # comment on the PR
+      issues: write         # comment on the 上线通知 issue
+    uses: ./.github/workflows/deploy-notify.yml
+    with:
+      result: ${{ needs.deploy.result == 'success' && 'success' || 'failure' }}
+      site: https://learn.colinbadminton.com
