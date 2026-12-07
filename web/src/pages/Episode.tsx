@@ -7,6 +7,7 @@ import { Dot, ErrorBox, Skeleton } from '../components/ui'
 import { JobPanel } from '../components/JobPanel'
 import { MediaPlayer, PlayerHandle } from '../components/MediaPlayer'
 import { EmbedPlayer } from '../components/EmbedPlayer'
+import { TopicPicker } from '../components/Topics'
 import { CategoryPicker, NextUp, PlaylistMenu, playlistLink, useNextUp } from '../components/Organize'
 import { ComposerHandle, NoteComposer, NoteContext, NoteItem } from '../components/Notes'
 import { EpisodeDetail, SourceType, SOURCE_LABEL, fmtDuration, fmtTime } from '../media'
@@ -325,7 +326,8 @@ export default function Episode({ type }: { type: SourceType }) {
         {ep.external_url && <a href={ep.external_url} target="_blank" rel="noreferrer">{ep.embed ? (ep.embed.kind === 'youtube' ? '在 YouTube 打开' : '在 B 站打开') : '原帖'}</a>}
       </p>
       <div className="row ep-organize">
-        <CategoryPicker id={ep.id} value={ep.series} suggestion={ep.suggestion} onChanged={reload} />
+        <TopicPicker id={ep.id} value={ep.topics} suggestion={ep.topic_suggestion} onChanged={reload} />
+        <span className="ep-source faint">来源 <CategoryPicker id={ep.id} value={ep.series} suggestion={null} onChanged={reload} noun="来源" /></span>
         <PlaylistMenu bookId={ep.id} inLists={ep.playlists} onChanged={reload} />
       </div>
       {ep.media_note && <p className="faint warn-note">{ep.media_note}</p>}

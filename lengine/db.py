@@ -434,10 +434,41 @@ def _m12_record_review(con) -> None:
                 "BEGIN SELECT RAISE(ABORT, '回顾记录只追加'); END")
 
 
+def _m13_media_topics(con) -> None:
+    """主题 for episodes, apart from books.series (now shown as 来源: 马斯克访谈, 核心会员会议…, set by imports).
+    An episode has any number of topics (the model proposes 1-3); media_topics is the learner's list and its order,
+    episode_topics the links, each marked by who filed it (ai: accepted from a suggestion, me: by hand).
+    topic_suggestion holds the model's proposal (JSON), applied only when accepted. A proposal still pending
+    from 分类 (series_suggestion) becomes a topic proposal; nothing already filed changes."""
+    _add_column(con, "books", "topic_suggestion", "TEXT")
+    _script(con, """
+    CREATE TABLE IF NOT EXISTS media_topics (
+      id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, ord INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS episode_topics (
+      book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+      topic_id INTEGER NOT NULL REFERENCES media_topics(id) ON DELETE CASCADE,
+      by TEXT NOT NULL DEFAULT 'me', created_at TEXT DEFAULT (datetime('now')),
+      PRIMARY KEY (book_id, topic_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_episode_topics_topic ON episode_topics(topic_id)
+    """)
+    for r in con.execute("SELECT id, series_suggestion FROM books WHERE series_suggestion IS NOT NULL "
+                         "AND topic_suggestion IS NULL AND source_type IN ('podcast','video')").fetchall():
+        try:
+            s = json.loads(r[1])
+        except ValueError:
+            continue
+        if isinstance(s, dict) and s.get("category"):
+            con.execute("UPDATE books SET topic_suggestion=? WHERE id=?", (json.dumps(
+                {"topics": [str(s["category"])], "reason": str(s.get("reason") or "")}, ensure_ascii=False), r[0]))
+
+
 MIGRATIONS = [_m1_book_metadata_and_chapter_scoped_keys, _m2_processing_pipeline, _m3_knowledge_links,
               _m4_mastery_dimensions, _m5_tutor_and_profile, _m6_shelf, _m7_media_sources, _m8_notes_and_uploads,
               _m9_media_categories_playlists, _m10_reader, _m11_annotations,
-              _m12_record_review]
+              _m12_record_review, _m13_media_topics]
 SCHEMA_VERSION = len(MIGRATIONS)
 
 
