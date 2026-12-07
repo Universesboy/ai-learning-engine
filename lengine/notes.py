@@ -123,7 +123,7 @@ def update(con, note_id: int, *, body: str | None = None, stance: str | None = "
     return _view(note)
 
 
-def set_deleted(con, note_id: int, deleted: bool) -> dict:
+def set_deleted(con, note_id: int, deleted: bool, commit: bool = True) -> dict:
     old = _row(con, note_id)
     if bool(old["deleted_at"]) == deleted:
         return _view(old)
@@ -131,7 +131,8 @@ def set_deleted(con, note_id: int, deleted: bool) -> dict:
                 "updated_at=datetime('now') WHERE id=?", (1 if deleted else 0, note_id))
     note = _row(con, note_id)
     _version(con, note, "delete" if deleted else "restore")
-    con.commit()
+    if commit:
+        con.commit()
     return _view(note)
 
 

@@ -50,10 +50,24 @@ async function toWav16k(blob: Blob): Promise<Blob> {
 }
 
 export type VoiceMode = 'server' | 'browser' | 'none'
+
+/** How a note can be spoken here: the app's own speech-to-text, the browser's, or not at all. */
+export const detectMode = (): Promise<VoiceMode> => getConfig().then(c => {
+  const canRecord = !!navigator.mediaDevices?.getUserMedia && pickMime() !== null
+  return c.voice && canRecord ? 'server' : SpeechCtor() ? 'browser' : 'none'
+})
+
+/** The voice mode, for a button outside the note box (null until known). */
+export function useVoiceMode() {
+  const [mode, setMode] = useState<VoiceMode | null>(null)
+  useEffect(() => { let live = true; detectMode().then(m => { if (live) setMode(m) }); return () => { live = false } }, [])
+  return mode
+}
 export interface VoiceResult { text: string; key?: string }
 
-export function useVoice(onText: (r: VoiceResult) => void) {
-  const [mode, setMode] = useState<VoiceMode | null>(null)
+/** known: the mode when the caller already has it, so start() works in the very tap that opens the box */
+export function useVoice(onText: (r: VoiceResult) => void, known?: VoiceMode | null) {
+  const [mode, setMode] = useState<VoiceMode | null>(known ?? null)
   const [state, setState] = useState<'idle' | 'recording' | 'transcribing'>('idle')
   const [seconds, setSeconds] = useState(0)
   const [interim, setInterim] = useState('')
@@ -63,11 +77,7 @@ export function useVoice(onText: (r: VoiceResult) => void) {
 
   useEffect(() => {
     let live = true
-    getConfig().then(c => {
-      if (!live) return
-      const canRecord = !!navigator.mediaDevices?.getUserMedia && pickMime() !== null
-      setMode(c.voice && canRecord ? 'server' : SpeechCtor() ? 'browser' : 'none')
-    })
+    detectMode().then(m => { if (live) setMode(m) })
     return () => { live = false; stopRef.current() }
   }, [])
 
@@ -130,7 +140,7 @@ export function useVoice(onText: (r: VoiceResult) => void) {
     try { r.start(); setError(null); setState('recording') } catch (e: any) { setError(e.message) }
   }
 
-  const start = () => { if (mode === 'server') void startServer(); else if (mode === 'browser') startBrowser() }
+  const start = () => { setError(null); if (mode === 'server') void startServer(); else if (mode === 'browser') startBrowser() }
   const stop = () => stopRef.current()
   return { mode, state, seconds, interim, error, start, stop, setError }
 }

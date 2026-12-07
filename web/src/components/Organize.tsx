@@ -209,8 +209,8 @@ function Suggestions({ rows, type, onChanged }: { rows: SuggestionRow[]; type: S
 }
 
 /** 分类 on the episode page: pick one, type a new one, or accept the AI's suggestion. */
-export function CategoryPicker({ id, value, suggestion, onChanged }: {
-  id: number; value: string | null; suggestion: { category: string; new: boolean; reason: string } | null; onChanged: () => void
+export function CategoryPicker({ id, value, suggestion, onChanged, noun = '分类' }: {
+  id: number; value: string | null; suggestion: { category: string; new: boolean; reason: string } | null; onChanged: () => void; noun?: string
 }) {
   const [cats, setCats] = useState<Category[] | null>(null)
   const [adding, setAdding] = useState(false)
@@ -226,16 +226,16 @@ export function CategoryPicker({ id, value, suggestion, onChanged }: {
     <span className="cat-picker">
       {adding ? (
         <form className="row" onSubmit={e => { e.preventDefault(); if (text.trim()) set(text) }}>
-          <input value={text} onChange={e => setText(e.target.value)} placeholder="新分类" maxLength={20} autoFocus aria-label="新分类名" />
+          <input value={text} onChange={e => setText(e.target.value)} placeholder={`新${noun}`} maxLength={20} autoFocus aria-label={`新${noun}名`} />
           <button className="btn small">好</button>
           <button type="button" className="link-btn" onClick={() => setAdding(false)}>取消</button>
         </form>
       ) : (
-        <select value={value ?? ''} aria-label="分类" onChange={e => e.target.value === '__new__' ? setAdding(true) : set(e.target.value || null)}>
-          <option value="">未分类</option>
+        <select value={value ?? ''} aria-label={noun} onChange={e => e.target.value === '__new__' ? setAdding(true) : set(e.target.value || null)}>
+          <option value="">{noun === '来源' ? '未标来源' : '未分类'}</option>
           {names.map(n => <option key={n} value={n}>{n}</option>)}
           {value && !names.includes(value) && <option value={value}>{value}</option>}
-          <option value="__new__">＋ 新分类…</option>
+          <option value="__new__">＋ 新{noun}…</option>
         </select>
       )}
       {suggestion && suggestion.category !== value && !adding && (

@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, fmtDateTime, patch, post } from '../api'
 import { Note, NoteVersion, STANCES, Stance, fmtTime, parseTime, sourceLink, stanceLabel } from '../media'
-import { useVoice } from '../voice'
+import { VoiceMode, useVoice } from '../voice'
 
 const parseTags = (s: string) => Array.from(new Set(s.split(/[\s,，、#]+/).map(t => t.trim()).filter(Boolean))).slice(0, 12)
 
@@ -12,11 +12,16 @@ export interface NoteContext { bookId: number | null; t: number | null; timeKnow
  * 记一下: one thought, typed or spoken. The second and the subtitle line playing are filled in when the
  * composer opens (the server fills the line too if it is missing). A draft survives closing the box by accident.
  */
-export function NoteComposer({ ctx, onSaved, onClose }: { ctx: NoteContext; onSaved: (n: Note) => void; onClose: () => void }) {
+export interface ComposerHandle { focus(): void; startVoice(): void }
+
+export const NoteComposer = forwardRef<ComposerHandle, { ctx: NoteContext; onSaved: (n: Note) => void; onClose: () => void; voiceMode?: VoiceMode | null; speak?: boolean }>(
+  function NoteComposer({ ctx, onSaved, onClose, voiceMode, speak }, ref) {
   const draftKey = `note-draft:${ctx.bookId ?? 'free'}`
   const [body, setBody] = useState(() => { try { return localStorage.getItem(draftKey) ?? '' } catch { return '' } })
   const [stance, setStance] = useState<Stance | null>(null)
   const [tags, setTags] = useState('')
+  const [showTags, setShowTags] = useState(false)
+  const [quoteOpen, setQuoteOpen] = useState(false)
   const [time, setTime] = useState(ctx.t != null ? fmtTime(ctx.t) : '')
   const [origin, setOrigin] = useState<Note['origin']>('typed')
   const [voiceKey, setVoiceKey] = useState<string | null>(null)
@@ -26,20 +31,26 @@ export function NoteComposer({ ctx, onSaved, onClose }: { ctx: NoteContext; onSa
   const voice = useVoice(r => {
     if (r.text) { setBody(b => (b && !/\s$/.test(b) ? b + ' ' : b) + r.text); setOrigin('voice') }
     if (r.key) setVoiceKey(r.key)
-  })
+  }, voiceMode)
+  // called by the opener inside the tap itself: iPhone shows the keyboard, and Safari lets recording start, only then
+  useImperativeHandle(ref, () => ({ focus: () => box.current?.focus({ preventScroll: true }), startVoice: () => {
+    if (voice.mode !== 'server' && voice.mode !== 'browser') box.current?.focus({ preventScroll: true })
+    else if (voice.state === 'idle') voice.start()
+  } }))
+  // recording could not start (no permission…): fall back to typing
+  useEffect(() => { if (voice.error && document.activeElement === document.body) box.current?.focus({ preventScroll: true }) }, [voice.error])
   useEffect(() => { try { body ? localStorage.setItem(draftKey, body) : localStorage.removeItem(draftKey) } catch { /* private mode */ } }, [body, draftKey])
   const panel = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    // bring the box into view just under the sticky player (which stays visible above it), then focus
+    // On an episode the box opens inside the sticky player block, so it is already in view; elsewhere bring it in.
+    // (iPhone shows the keyboard only for a focus made during the tap: the 记一下 button focuses the box itself.)
     const el = panel.current
-    const sticky = document.querySelector<HTMLElement>('.player-sticky')
-    const off = sticky && getComputedStyle(sticky).position === 'sticky' ? sticky.getBoundingClientRect().height : 0
-    if (el) {
+    if (el && !el.closest('.player-sticky')) {
       const top = el.getBoundingClientRect().top
-      if (top < off || top > window.innerHeight * 0.6) window.scrollTo({ top: top + window.scrollY - off - 8, behavior: 'smooth' })
+      if (top < 0 || top > window.innerHeight * 0.6) window.scrollTo({ top: top + window.scrollY - 8, behavior: 'smooth' })
     }
-    box.current?.focus({ preventScroll: true })
-  }, [])
+    if (!speak) box.current?.focus({ preventScroll: true })
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const save = async () => {
     if (!body.trim() || busy) return
@@ -57,7 +68,10 @@ export function NoteComposer({ ctx, onSaved, onClose }: { ctx: NoteContext; onSa
   }
   const rec = voice.state === 'recording'
   return (
-    <div ref={panel} className="note-composer panel fade-in" role="dialog" aria-label="记一下">
+    <div ref={panel} className="note-composer panel fade-in" role="dialog" aria-label="记一下" onKeyDown={e => {
+        if (e.key !== 'Escape' || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return   // 229: Safari ending an IME composition
+        if (voice.state === 'recording') voice.stop(); else onClose()
+      }}>
       <div className="row nc-head">
         {ctx.bookId != null && (
           <label className="nc-time">
@@ -69,15 +83,21 @@ export function NoteComposer({ ctx, onSaved, onClose }: { ctx: NoteContext; onSa
         <span className="grow" />
         <button className="btn small ghost" onClick={onClose}>收起</button>
       </div>
-      {ctx.quote && <blockquote className="nc-quote">{ctx.quote}</blockquote>}
+      {ctx.quote && (
+        // a long subtitle line would push the text box under the keyboard: two lines, tap to see all
+        <blockquote className={`nc-quote nc-quote-clamp${quoteOpen ? ' open' : ''}`} onClick={() => setQuoteOpen(o => !o)} title={quoteOpen ? undefined : '点一下看全文'}>{ctx.quote}</blockquote>
+      )}
       <textarea ref={box} className="input nc-body" rows={4} value={body} onChange={e => { setBody(e.target.value); if (origin === 'typed' && e.nativeEvent instanceof InputEvent && (e.nativeEvent as InputEvent).inputType === 'insertFromDictation') setOrigin('dictation') }}
         placeholder="我的想法：同意什么、不同意什么、想到了什么……" aria-label="想法"
-        onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save() } if (e.key === 'Escape') onClose() }} />
+        onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) { e.preventDefault(); save() } }} />
       {voice.interim && <p className="faint">{voice.interim}</p>}
       <div className="chips nc-stance" role="group" aria-label="标记">
         {STANCES.map(([k, l]) => <button key={k} type="button" className={`chip${stance === k ? ' on' : ''}`} aria-pressed={stance === k} onClick={() => setStance(s => s === k ? null : k)}>{l}</button>)}
+        {!showTags && !tags && <button type="button" className="chip ghost-chip" onClick={() => setShowTags(true)}>＋标签</button>}
       </div>
-      <input className="input nc-tags" value={tags} onChange={e => setTags(e.target.value)} placeholder="标签（空格分开，可不填）" aria-label="标签" />
+      {showTags || tags
+        ? <input className="input nc-tags" value={tags} onChange={e => setTags(e.target.value)} placeholder="标签（空格分开，可不填）" aria-label="标签" autoFocus={showTags && !tags} />
+        : null}
       <div className="row nc-actions">
         {voice.mode && voice.mode !== 'none' && (
           <button type="button" className={`btn mic${rec ? ' rec' : ''}`} disabled={voice.state === 'transcribing'}
@@ -91,7 +111,7 @@ export function NoteComposer({ ctx, onSaved, onClose }: { ctx: NoteContext; onSa
       {(err || voice.error) && <p className="error">{err || voice.error}</p>}
     </div>
   )
-}
+})
 
 /** One saved note: its words, where it came from, edit with a reason, history, delete / restore. */
 export function NoteItem({ n, onJump, onChange, showSource }: { n: Note; onJump?: (t: number) => void; onChange: () => void; showSource?: boolean }) {

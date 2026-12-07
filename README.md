@@ -1,4 +1,6 @@
-# AI Learning Engine 2.0
+# 明辨（AI Learning Engine 2.0）
+
+个人学习引擎：读书、边听边记、知识图谱、复习和 AI 导师。名字出自《中庸》“博学之，审问之，慎思之，明辨之，笃行之”：多个来源互相印证，形成自己的判断。
 
 A thin, data-owning learning core with pluggable teaching tools, built after studying
 OpenMAIC, DeepTutor, VisualLearning.Skill, Math-To-Manim, StoryCraft and OpenLingo.

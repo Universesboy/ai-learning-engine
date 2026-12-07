@@ -11,14 +11,15 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
-from . import (crossbook, daily, dashboard, db, growth, ingest, insights, knowledge, maintenance, mastery, media, notes, organize, pipeline,
-               practice, profile, relations, shelf, teacher, transcribe, visuals)
+from . import (annotations, assistant, crossbook, daily, dashboard, db, growth, growth_store, ingest, insights, knowledge, maintenance, mastery, media, notes, organize, pipeline, topics, recall, records,
+               practice, profile, reader, relations, shelf, teacher, transcribe, visuals)
+from . import growth_import as growth_md
 from .llm import cost_usd, make_llm
 
 DATA = Path(os.environ.get("ENGINE_DATA", "data"))
@@ -34,7 +35,7 @@ async def lifespan(_app):
     yield
 
 
-app = FastAPI(title="AI Learning Engine", lifespan=lifespan)
+app = FastAPI(title="明辨 · AI Learning Engine", lifespan=lifespan)
 STATIC = Path(__file__).parent / "static"
 DIST = STATIC / "dist"
 app.add_middleware(GZipMiddleware, minimum_size=1000)
@@ -87,6 +88,14 @@ class Answer(BaseModel):
 
 class NextReview(BaseModel):
     skip: list[int] = []
+    skip_records: list[int] = []
+
+
+class RecordReview(BaseModel):
+    rating: str
+    reflection: str = ""
+    resolved: bool = False
+    client_id: str | None = None
 
 
 class LinkRequest(BaseModel):
@@ -182,8 +191,9 @@ async def upload(file: UploadFile, title: str | None = None, domain: str = "gene
         dest = dest.with_name(f"{dest.stem}-{sha[:8]}{dest.suffix}")
     tmp.replace(dest)
     book_id = con.execute(
-        "INSERT INTO books(title, source_path, domain, license, file_sha256, author, category, status) VALUES (?,?,?,?,?,?,?,?)",
-        (title or dest.stem, str(dest), domain, license, sha, author, category, "processing")).lastrowid
+        "INSERT INTO books(title, source_path, domain, license, file_sha256, author, category, status, format) VALUES (?,?,?,?,?,?,?,?,?)",
+        (title or dest.stem, str(dest), domain, license, sha, author, category, "processing",
+         reader.book_format({"source_path": str(dest)}))).lastrowid
     con.commit()
     runner.start()
     job_id = runner.create_job(book_id, {"auto_map": auto_map, **({"append_to": append_to} if append_to else {})})
@@ -263,19 +273,30 @@ def delete_book(book_id: int, force: bool = False):
     _book_or_404(book_id)
     if con.execute("SELECT 1 FROM jobs WHERE book_id=? AND status IN ('queued','running')", (book_id,)).fetchone():
         raise HTTPException(409, "这本书正在处理中，等处理停下后再删除")
-    n = pipeline.learning_history(con, book_id)
+    # learning history and the learner's highlights/notes (a reprocess keeps those, a delete would orphan them)
+    n = pipeline.learning_history(con, book_id) + len(annotations.for_source(con, book_id=book_id))
+    # 个人成长 阅读复盘 keep their own title and notes when the source goes (the link to it becomes empty)
+    n += con.execute("SELECT count(*) FROM reading_reviews WHERE book_id=? AND deleted_at IS NULL", (book_id,)).fetchone()[0]
     if n and not force:
         raise HTTPException(409, f"这本书已有 {n} 条学习记录，删除后无法恢复")
     src = _pdf_path(book_id)
     merged_srcs = [Path(r["source_path"]) for r in con.execute(
         "SELECT source_path FROM merged_files WHERE book_id=? AND source_path IS NOT NULL", (book_id,))]
+    records = [a["id"] for a in annotations.for_source(con, book_id=book_id)]
     pipeline.clear_book(con, book_id, keep_pages=False)
     con.execute("DELETE FROM job_stages WHERE job_id IN (SELECT id FROM jobs WHERE book_id=?)", (book_id,))
     con.execute("DELETE FROM jobs WHERE book_id=?", (book_id,))
     con.execute("DELETE FROM books WHERE id=?", (book_id,))
+    con.execute("UPDATE links SET deleted_at=coalesce(deleted_at, datetime('now')) "
+                "WHERE (a_kind='book' AND a_id=?) OR (b_kind='book' AND b_id=?)", (book_id, book_id))
     con.execute("DELETE FROM merged_files WHERE book_id=?", (book_id,))
     con.execute("DELETE FROM media_cues WHERE book_id=?", (book_id,))   # episodes: subtitles and listening position
     con.execute("DELETE FROM playback WHERE book_id=?", (book_id,))
+    # its highlights and notes go to the bin with it (soft: never hard-deleted), in the same commit as the book
+    for rid in records:
+        annotations.set_deleted(con, rid, True, commit=False)
+        con.execute("UPDATE links SET deleted_at=coalesce(deleted_at, datetime('now')) "
+                    "WHERE (a_kind='annotation' AND a_id=?) OR (b_kind='annotation' AND b_id=?)", (rid, rid))
     con.commit()
     for f in ([src] if src else []) + merged_srcs:  # a collection also owns the files merged into it
         if (DATA / "books").resolve() in f.resolve().parents:  # only the app's own copy
@@ -414,7 +435,7 @@ def cover(book_id: int):
     if cached.exists():
         return FileResponse(cached, headers={"Cache-Control": "max-age=86400"})
     src = _pdf_path(book_id)
-    if not src or ingest.is_text_source(src):  # Markdown/text notes have no first page to render
+    if not src or src.suffix.lower() != ".pdf":  # Markdown/text/EPUB have no first page to render
         raise HTTPException(404, "PDF not available on this computer")
     import pypdfium2 as pdfium
     cached.parent.mkdir(parents=True, exist_ok=True)
@@ -428,6 +449,103 @@ def cover(book_id: int):
     con.execute("UPDATE books SET cover_path=? WHERE id=?", (str(cached), book_id))
     con.commit()
     return FileResponse(cached, headers={"Cache-Control": "max-age=86400"})
+
+
+# ---- 原文阅读器 -------------------------------------------------------------------------------------
+class Position(BaseModel):
+    locator: dict
+    progression: float = 0
+    chapter_id: int | None = None
+    client_time: str | None = None
+    device: str | None = None
+
+
+class ReaderPrefs(BaseModel):
+    prefs: dict
+
+
+_FILE_TYPES = {"pdf": "application/pdf", "epub": "application/epub+zip", "md": "text/markdown; charset=utf-8",
+               "txt": "text/plain; charset=utf-8"}
+
+
+def _reader_book(book_id: int) -> dict:
+    r = con.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone()
+    if not r:
+        raise HTTPException(404, "没有这本书")
+    return dict(r)
+
+
+@app.get("/api/books/{book_id}/reader")
+def reader_meta(book_id: int):
+    _reader_book(book_id)
+    try:
+        return reader.meta(con, book_id, DATA)
+    except reader.ReaderError as e:
+        raise HTTPException(422, str(e))
+
+
+@app.get("/api/books/{book_id}/file", include_in_schema=False)
+def reader_file(book_id: int):
+    """The original file, with HTTP Range (pdf.js fetches only the pages it shows). Private: never cached by a
+    shared cache, only by this browser."""
+    book = _reader_book(book_id)
+    f = reader.source_file(book, DATA)
+    if not f:
+        raise HTTPException(404, "原始文件不在这里，只能阅读文字版")
+    fmt = reader.book_format(book) or ""
+    return FileResponse(f, media_type=_FILE_TYPES.get(fmt, "application/octet-stream"),
+                        headers={"Cache-Control": "private, max-age=86400", "Accept-Ranges": "bytes",
+                                 # identity: keeps GZipMiddleware off it, which would drop Content-Length and
+                                 # make pdf.js download the whole book instead of the pages it shows
+                                 "Content-Encoding": "identity",
+                                 "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox"})
+
+
+@app.get("/api/books/{book_id}/text")
+def reader_text(book_id: int, start: int = 1, end: int = 1):
+    _reader_book(book_id)
+    return reader.text(con, book_id, start, end)
+
+
+@app.get("/api/books/{book_id}/search")
+def reader_search(book_id: int, q: str):
+    _reader_book(book_id)
+    return reader.search(con, book_id, q[:200])
+
+
+@app.get("/api/books/{book_id}/position")
+def reader_position(book_id: int):
+    _reader_book(book_id)
+    return reader.get_position(con, book_id)
+
+
+@app.put("/api/books/{book_id}/position")
+def reader_save_position(book_id: int, body: Position):
+    _reader_book(book_id)
+    try:
+        return reader.save_position(con, book_id, body.locator, body.progression, body.client_time, body.device,
+                                    body.chapter_id)
+    except reader.ReaderError as e:
+        raise HTTPException(422, str(e))
+
+
+@app.post("/api/books/{book_id}/position")
+def reader_save_position_beacon(book_id: int, body: Position):
+    """Same as PUT, for navigator.sendBeacon when the page is closed (a beacon can only POST)."""
+    return reader_save_position(book_id, body)
+
+
+@app.get("/api/reader/prefs")
+def reader_prefs():
+    return reader.get_prefs(con)
+
+
+@app.put("/api/reader/prefs")
+def reader_save_prefs(body: ReaderPrefs):
+    try:
+        return reader.save_prefs(con, body.prefs)
+    except reader.ReaderError as e:
+        raise HTTPException(422, str(e))
 
 
 @app.get("/api/maintenance/repair")
@@ -526,7 +644,22 @@ def review_today():
 
 @app.post("/api/review/next")
 def review_next(body: NextReview):
-    return daily.next_item(con, llm, body.skip)
+    return daily.next_item(con, llm, body.skip, skip_records=body.skip_records)
+
+
+@app.post("/api/review/record/{ann_id}")
+def review_record(ann_id: int, body: RecordReview):
+    """回顾 one of the learner's records: how well they remember it, and how they see it now (kept as a new 想法)."""
+    try:
+        out = recall.answer(con, ann_id, body.rating, body.reflection[:4000], body.resolved,
+                            client_id=(body.client_id or "")[:60] or None)
+    except KeyError:
+        raise HTTPException(404)
+    except recall.RecallError as e:
+        raise HTTPException(422, str(e))
+    if out["reflection_id"]:
+        records.index_later(con)
+    return out
 
 
 @app.get("/api/insights")
@@ -649,6 +782,225 @@ async def growth_import(files: list[UploadFile]):
     return {"saved": saved, "skipped": len(skipped), "skipped_names": skipped[:20], **growth.tree(DATA / "growth")}
 
 
+# ---- 个人成长 data (goals, skills, projects, reading reviews) ------------------------------------------------
+def _g(fn, *args, **kw):
+    """Runs a growth_store call, turning its errors into the status codes the page shows."""
+    try:
+        return fn(*args, **kw)
+    except growth_store.GrowthDataError as e:
+        raise HTTPException(422, str(e))
+    except KeyError:
+        raise HTTPException(404, "没有这条记录")
+
+
+GROWTH_ENTITIES = ("goal", "skill", "project", "task", "review")
+
+
+@app.get("/api/growth/data")
+def growth_data():
+    return growth_store.snapshot(con)
+
+
+@app.get("/api/growth/import-md")
+def growth_import_preview():
+    """What the one-time move from the old Markdown files would create; nothing is written."""
+    return growth_md.preview(con, DATA / "growth")
+
+
+@app.post("/api/growth/import-md")
+def growth_import_apply():
+    return _g(growth_md.apply, con, DATA / "growth")
+
+
+@app.post("/api/growth/goals")
+def growth_goal_create(body: dict):
+    return _g(growth_store.create_goal, con, body)
+
+
+@app.patch("/api/growth/goals/{goal_id}")
+def growth_goal_update(goal_id: int, body: dict):
+    return _g(growth_store.update_goal, con, goal_id, body)
+
+
+@app.post("/api/growth/skills")
+def growth_skill_create(body: dict):
+    return _g(growth_store.create_skill, con, body)
+
+
+@app.get("/api/growth/skills/{skill_id}")
+def growth_skill(skill_id: int):
+    return _g(growth_store.skill, con, skill_id)
+
+
+@app.patch("/api/growth/skills/{skill_id}")
+def growth_skill_update(skill_id: int, body: dict):
+    return _g(growth_store.update_skill, con, skill_id, body)
+
+
+class Assessment(BaseModel):
+    level: int
+    evidence_type: str
+    evidence_kind: str | None = None
+    evidence_id: int | None = None
+    note: str | None = None
+    assessed_on: str | None = None
+
+
+@app.post("/api/growth/skills/{skill_id}/assess")
+def growth_skill_assess(skill_id: int, body: Assessment):
+    """A confirmed assessment by the learner (an AI proposal reaches here only through the learner's OK)."""
+    return _g(growth_store.assess, con, skill_id, body.level, body.evidence_type, evidence_kind=body.evidence_kind,
+              evidence_id=body.evidence_id, note=body.note, assessed_on=body.assessed_on)
+
+
+@app.post("/api/growth/projects")
+def growth_project_create(body: dict):
+    return _g(growth_store.create_project, con, body)
+
+
+@app.get("/api/growth/projects/{project_id}")
+def growth_project(project_id: int):
+    return _g(growth_store.project, con, project_id)
+
+
+@app.patch("/api/growth/projects/{project_id}")
+def growth_project_update(project_id: int, body: dict):
+    return _g(growth_store.update_project, con, project_id, body)
+
+
+@app.post("/api/growth/projects/{project_id}/tasks")
+def growth_task_create(project_id: int, body: dict):
+    return _g(growth_store.add_task, con, project_id, body)
+
+
+@app.patch("/api/growth/tasks/{task_id}")
+def growth_task_update(task_id: int, body: dict):
+    return _g(growth_store.update_task, con, task_id, body)
+
+
+@app.post("/api/growth/projects/{project_id}/results")
+def growth_result_create(project_id: int, body: dict):
+    return _g(growth_store.add_result, con, project_id, body)
+
+
+@app.get("/api/growth/reviews")
+def growth_reviews(q: str = "", domain: str | None = None):
+    return growth_store.list_reviews(con, q, domain)
+
+
+class ReviewCreate(BaseModel):
+    book_id: int | None = None     # an existing book or article
+    title: str | None = None       # ... or a new article: title, link, author, the text read (often an excerpt)
+    url: str | None = None
+    author: str | None = None
+    text: str | None = None
+    read_on: str | None = None
+    domain: str | None = None
+    topic: str | None = None
+
+
+@app.post("/api/growth/reviews")
+def growth_review_create(body: ReviewCreate):
+    """A reading review. A new article is matched to an existing source by link or title first, so the same
+    article is never created twice."""
+    def run():
+        book_id = body.book_id
+        created = False
+        fields = {k: v for k, v in (("read_on", body.read_on), ("domain", body.domain), ("topic", body.topic)) if v is not None}
+        growth_store.check_review_fields(fields)  # a bad date must not leave a new article behind
+        if book_id is None:
+            src = growth_store.add_article(con, DATA, title=body.title or "", url=body.url, author=body.author, text=body.text)
+            book_id, created = src["book_id"], src["created"]
+        return {**growth_store.create_review(con, book_id, fields), "source_created": created}
+    return _g(run)
+
+
+@app.get("/api/growth/reviews/{review_id}")
+def growth_review(review_id: int):
+    return _g(growth_store.review, con, review_id)
+
+
+@app.patch("/api/growth/reviews/{review_id}")
+def growth_review_update(review_id: int, body: dict):
+    return _g(growth_store.update_review, con, review_id, body)
+
+
+class ReviewNote(BaseModel):
+    body: str
+    kind: str = "note"         # note (我的笔记) or reflection (我的思考)
+    title: str | None = None
+    tags: list[str] = []
+
+
+@app.post("/api/growth/reviews/{review_id}/notes")
+def growth_review_note(review_id: int, body: ReviewNote):
+    def run():
+        try:
+            return growth_store.add_review_note(con, review_id, body.body, body.kind, body.title, body.tags)
+        except notes.NoteError as e:
+            raise growth_store.GrowthDataError(str(e))
+    return _g(run)
+
+
+class JournalEntry(BaseModel):
+    body: str
+    title: str | None = None
+    tags: list[str] = []
+    kind: str = "journal"      # journal or weekly
+
+
+@app.post("/api/growth/journal")
+def growth_journal(body: JournalEntry):
+    def run():
+        try:
+            return growth_store.add_journal(con, body.body, body.title, body.tags, body.kind)
+        except notes.NoteError as e:
+            raise growth_store.GrowthDataError(str(e))
+    return _g(run)
+
+
+class GrowthLink(BaseModel):
+    a_kind: str
+    a_id: int
+    b_kind: str
+    b_id: int
+    type: str = "related"
+    note: str | None = None
+
+
+@app.post("/api/growth/links")
+def growth_link(body: GrowthLink):
+    return _g(growth_store.link, con, body.a_kind, body.a_id, body.b_kind, body.b_id, body.type, body.note)
+
+
+@app.post("/api/growth/links/{link_id}/delete")
+def growth_unlink(link_id: int):
+    _g(growth_store.unlink, con, link_id)
+    return {"ok": True}
+
+
+class Flag(BaseModel):
+    on: bool = True
+
+
+@app.post("/api/growth/{entity}/{row_id}/archive")
+def growth_archive(entity: str, row_id: int, body: Flag):
+    return _g(growth_store.set_archived, con, entity, row_id, body.on)
+
+
+@app.post("/api/growth/{entity}/{row_id}/delete")
+def growth_delete(entity: str, row_id: int, body: Flag):
+    """Soft delete (on=false restores); linked notes and highlights are never touched."""
+    return _g(growth_store.set_deleted, con, entity, row_id, body.on)
+
+
+@app.get("/api/growth/{entity}/{row_id}/history")
+def growth_history(entity: str, row_id: int):
+    if entity not in GROWTH_ENTITIES:
+        raise HTTPException(404, "没有这种记录")
+    return growth_store.history(con, entity, row_id)
+
+
 # ---- podcasts and videos ------------------------------------------------------------------------------
 class Progress(BaseModel):
     position: float
@@ -698,6 +1050,7 @@ class Ids(BaseModel):
     ids: list[int] | None = None
     type: str | None = None
     everything: bool = False
+    since: str | None = None   # 重新整理: when this run started (skips made since are not retried)
 
 
 def _type_or_none(type: str | None) -> str | None:
@@ -774,6 +1127,118 @@ def media_category_accept(body: Ids):
 def media_category_dismiss(body: Ids):
     organize.dismiss(con, body.ids or [])
     return {"ok": True}
+
+
+# ---- episode topics (主题): several per episode, apart from 来源 (books.series) ------------------------
+class TopicTag(BaseModel):
+    ids: list[int]
+    add: list[str] = []
+    remove: list[str] = []
+
+
+class TopicSet(BaseModel):
+    names: list[str]
+
+
+class TopicSuggestedEdit(BaseModel):
+    old: str
+    new: str | None = None     # None drops the topic from every proposal
+
+
+def _topics(fn, *a, **k):
+    try:
+        return fn(*a, **k)
+    except topics.Exists as e:
+        raise HTTPException(409, str(e))
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except FileExistsError as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+
+@app.get("/api/media/topics")
+def media_topics(type: str | None = None, everything: bool = False):
+    """The learner's topics with counts, 来源 with counts, what AI 整理主题 would cover (count, estimate), and the
+    pending proposals."""
+    t = _type_or_none(type)
+    todo = topics.to_sort(con, t, everything=everything)
+    return {"topics": topics.topics(con), "untagged": topics.untagged(con), "sources": topics.sources(con),
+            "to_sort": len(todo), "estimate_usd": topics.estimate(len(todo)), "batch": topics.BATCH,
+            "suggestions": topics.suggestions(con, t)}
+
+
+@app.post("/api/media/topics")
+def media_topic_create(body: CategoryName):
+    return {"name": _topics(topics.create, con, body.name), "topics": topics.topics(con)}
+
+
+@app.patch("/api/media/topics")
+def media_topic_rename(body: CategoryRename):
+    return {**_topics(topics.rename, con, body.old, body.new, body.merge), "topics": topics.topics(con)}
+
+
+@app.post("/api/media/topics/delete")
+def media_topic_delete(body: CategoryName):
+    return {**_topics(topics.delete, con, body.name), "topics": topics.topics(con)}
+
+
+@app.post("/api/media/topics/order")
+def media_topic_order(body: Names):
+    topics.reorder(con, body.names)
+    return {"topics": topics.topics(con)}
+
+
+@app.post("/api/media/topics/tag")
+def media_topic_tag(body: TopicTag):
+    """Many episodes at once: add and/or remove topics (adding one an episode has changes nothing)."""
+    return {**_topics(topics.tag, con, body.ids, body.add, body.remove), "topics": topics.topics(con)}
+
+
+@app.put("/api/media/{book_id}/topics")
+def media_topic_set(book_id: int, body: TopicSet):
+    return {"topics": _topics(topics.set_topics, con, book_id, body.names)}
+
+
+@app.post("/api/media/topics/from-source")
+def media_topic_from_source(body: CategoryName):
+    """A 来源 that is really a topic becomes one: its episodes get the topic and lose the source."""
+    return {**_topics(topics.from_source, con, body.name), "topics": topics.topics(con)}
+
+
+@app.post("/api/media/topics/suggest")
+def media_topic_suggest(body: Ids):
+    """AI proposals for the given episodes, or the next batch of unsorted ones (the page loops with progress)."""
+    t = _type_or_none(body.type)
+    since = body.since or topics.now(con)
+    ids = body.ids if body.ids is not None else topics.to_sort(con, t, everything=body.everything, since=since)
+    ids = ids[:topics.BATCH]
+    try:
+        out = topics.suggest(con, llm(), ids)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(502, f"AI 整理主题失败：{str(e)[:200]}")
+    return {"suggestions": out, "since": since,
+            "remaining": len(topics.to_sort(con, t, everything=body.everything, since=since))}
+
+
+@app.post("/api/media/topics/accept")
+def media_topic_accept(body: Ids):
+    return {"accepted": topics.accept(con, body.ids, _type_or_none(body.type)), "topics": topics.topics(con)}
+
+
+@app.post("/api/media/topics/dismiss")
+def media_topic_dismiss(body: Ids):
+    topics.dismiss(con, body.ids or [])
+    return {"ok": True}
+
+
+@app.post("/api/media/topics/suggested")
+def media_topic_suggested(body: TopicSuggestedEdit):
+    """Before accepting: rename a proposed topic in every proposal, or drop it (new=null)."""
+    return _topics(topics.edit_suggested, con, body.old, body.new)
 
 
 class PlaylistIn(BaseModel):
@@ -859,6 +1324,8 @@ def media_detail(book_id: int):
     book = {k: ep[k] for k in ("id", "title", "source_type", "series", "tier", "published_at", "duration_sec",
                                "external_url", "transcript_status", "media_note", "media_mime")}
     book["suggestion"] = organize.suggestion(ep.get("series_suggestion"))
+    book["topics"] = topics.of(con, [book_id]).get(book_id, [])
+    book["topic_suggestion"] = topics.suggestion(ep.get("topic_suggestion"))
     book["playlists"] = organize.memberships(con, book_id)
     book["media_url"] = media.media_url(ep)
     book["embed"] = {"kind": ep["embed_kind"], "id": ep["embed_id"]} if ep.get("embed_kind") else None
@@ -1192,6 +1659,192 @@ def notes_delete(note_id: int):
 def notes_restore(note_id: int):
     _note_or_404(note_id)
     return notes.set_deleted(con, note_id, False)
+
+
+# ---- reading records (highlights, comments, thoughts, favourites, questions) --------------------------------
+class AnnotationIn(BaseModel):
+    kind: str
+    anchor: dict
+    quote: str = ""
+    book_id: int | None = None
+    doc_path: str | None = None
+    color: str | None = None
+    text: str | None = None
+    tags: list[str] | None = None
+    page: int | None = None
+    chapter_id: int | None = None
+    client_id: str | None = None
+
+
+class AnnotationEdit(BaseModel):
+    color: str | None = None
+    kind: str | None = None
+    tags: list[str] | None = None
+    text: str | None = None
+    resolved: bool | None = None
+    anchor: dict | None = None
+    status: str | None = None
+    base_version: int | None = None
+
+
+def _annotation_or_404(ann_id: int) -> dict:
+    try:
+        return annotations.get(con, ann_id)
+    except KeyError:
+        raise HTTPException(404, "没有这条记录")
+
+
+@app.get("/api/annotations")
+def annotations_list(q: str = "", kind: str | None = None, tag: str | None = None, book_id: int | None = None,
+                     color: str | None = None, open_questions: bool = False, doc_path: str | None = None,
+                     client_id: str | None = None):
+    if client_id is not None:   # a device asking what became of a record it queued
+        r = con.execute("SELECT id FROM annotations WHERE client_id=?", (client_id[:80],)).fetchone()
+        return [annotations.get(con, r["id"])] if r else []
+    if doc_path is not None:
+        return annotations.for_source(con, doc_path=doc_path)
+    return annotations.search(con, q, kind, tag, book_id, color, open_questions)
+
+
+@app.get("/api/books/{book_id}/annotations")
+def annotations_for_book(book_id: int):
+    return annotations.for_source(con, book_id=book_id)
+
+
+@app.get("/api/annotations/export.md", response_class=PlainTextResponse)
+def annotations_export_md(book_id: int | None = None, doc_path: str | None = None):
+    items = (annotations.for_source(con, doc_path=doc_path) if doc_path
+             else annotations.search(con, book_id=book_id, limit=None))
+    items.sort(key=lambda a: (a["source_title"] or "", a.get("page") or 0, a["id"]))
+    return PlainTextResponse(annotations.to_markdown(items), media_type="text/markdown; charset=utf-8",
+                             headers={"Content-Disposition": "attachment; filename=reading-records.md"})
+
+
+@app.get("/api/annotations/export.json")
+def annotations_export_json():
+    return JSONResponse(annotations.search(con, limit=None),
+                        headers={"Content-Disposition": "attachment; filename=reading-records.json"})
+
+
+@app.post("/api/annotations")
+def annotations_create(body: AnnotationIn):
+    try:
+        out = annotations.create(con, **body.model_dump())
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    records.index_later(con)   # meaning search: embed it in the background
+    return out
+
+
+@app.patch("/api/annotations/{ann_id}")
+def annotations_edit(ann_id: int, body: AnnotationEdit):
+    _annotation_or_404(ann_id)
+    try:
+        out = annotations.update(con, ann_id, **body.model_dump(exclude_unset=True))
+    except annotations.AnnotationConflict as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:   # AnnotationError, NoteError (too long…)
+        raise HTTPException(422, str(e))
+    records.index_later(con)
+    return out
+
+
+class AiRun(BaseModel):
+    task: str
+    book_id: int | None = None
+    doc_path: str | None = None
+    quote: str = ""
+    question: str = ""
+    page: int | None = None
+    anchor: dict | None = None
+    annotation_id: int | None = None
+    confirm: bool = False            # the learner agreed to go over today's cap
+    tz_offset: int | None = None     # the browser's getTimezoneOffset(), for where "today" starts
+
+
+@app.post("/api/ai/run")
+def ai_run(body: AiRun):
+    """AI 阅读助手: starts a run and returns it at once (status running); poll GET /api/ai/{id}."""
+    try:
+        return assistant.start(con, llm(), **body.model_dump(exclude={"tz_offset"}), tz_offset_min=body.tz_offset)
+    except assistant.BudgetExceeded as e:
+        raise HTTPException(402, str(e))
+    except assistant.AssistantError as e:
+        raise HTTPException(422, str(e))
+
+
+@app.get("/api/ai/budget")
+def ai_budget(tz_offset: int | None = None):
+    return assistant.budget(con, tz_offset)
+
+
+@app.get("/api/ai")
+def ai_list(book_id: int | None = None, doc_path: str | None = None, saved: bool = False):
+    return assistant.listing(con, book_id, doc_path, saved_only=saved)
+
+
+def _ai_or_404(out_id: int) -> dict:
+    try:
+        return assistant.get(con, out_id)
+    except KeyError:
+        raise HTTPException(404, "没有这条 AI 结果")
+
+
+@app.get("/api/ai/{out_id}")
+def ai_get(out_id: int):
+    return _ai_or_404(out_id)
+
+
+@app.post("/api/ai/{out_id}/save")
+def ai_save(out_id: int, saved: bool = True):
+    _ai_or_404(out_id)
+    try:
+        return assistant.set_saved(con, out_id, saved)
+    except assistant.AssistantError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.post("/api/ai/{out_id}/delete")
+def ai_delete(out_id: int):
+    _ai_or_404(out_id)
+    return assistant.delete(con, out_id)
+
+
+@app.get("/api/knowledge/search")
+def knowledge_search(q: str = "", kind: str | None = None, color: str | None = None, tag: str | None = None,
+                     book_id: int | None = None, doc_path: str | None = None, open_questions: bool = False):
+    """我的知识库: the learner's records by words and by meaning, each with where it came from."""
+    return records.search(con, q[:200], kind, color, tag, book_id, doc_path, open_questions)
+
+
+@app.get("/api/knowledge/sources")
+def knowledge_sources():
+    return records.sources(con)
+
+
+@app.get("/api/archive")
+def archive(book_id: int | None = None, doc_path: str | None = None):
+    """阅读档案 of one book (book_id) or 个人成长 document (doc_path)."""
+    if (book_id is None) == (doc_path is None):
+        raise HTTPException(422, "要指明是哪本书或哪篇文档")
+    try:
+        out = records.archive(con, book_id=book_id, doc_path=doc_path)
+    except records.NoSuchSource:
+        raise HTTPException(404, "没有这本书")
+    out["ai"] = assistant.listing(con, book_id, doc_path, saved_only=True)   # AI 分析, kept apart from the records
+    return out
+
+
+@app.post("/api/annotations/{ann_id}/delete")
+def annotations_delete(ann_id: int):
+    _annotation_or_404(ann_id)
+    return annotations.set_deleted(con, ann_id, True)
+
+
+@app.post("/api/annotations/{ann_id}/restore")
+def annotations_restore(ann_id: int):
+    _annotation_or_404(ann_id)
+    return annotations.set_deleted(con, ann_id, False)
 
 
 _MEDIA_HEADERS = {"Cache-Control": "private, max-age=86400", "Accept-Ranges": "bytes"}

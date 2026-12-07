@@ -24,6 +24,8 @@ def test_merge_x_batches_into_one_collection_and_append_later_uploads(tmp_path, 
     before = shelf.counts(api.con)
     hit = list(api.con.execute("SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH '\"第5篇\"'"))[0][0]
 
+    hl = c.post("/api/annotations", json={"kind": "comment", "anchor": {"quote": {"exact": "第5篇"}, "href": "c1.xhtml", "cfi": "epubcfi(/6/2!)", "page": 2}, "quote": "第5篇",
+                                          "book_id": b["book_id"], "page": 2, "text": "批注"}).json()
     dry = c.post("/api/books/merge", json={"target_id": a["book_id"], "source_ids": [b["book_id"]]}).json()
     assert dry["dry_run"] and dry["after"][str(a["book_id"])]["chapters"] == 7
     assert shelf.counts(api.con) == before  # a dry run changes nothing
@@ -33,6 +35,10 @@ def test_merge_x_batches_into_one_collection_and_append_later_uploads(tmp_path, 
     assert r["backup"] and list((tmp_path / "artifacts" / "backups").glob("engine-before-merge-*.db"))
     after = shelf.counts(api.con)
     assert after[a["book_id"]]["chapters"] == 7 and b["book_id"] not in after
+    # highlights and notes follow the pages to their new numbers
+    moved = c.get(f"/api/books/{a['book_id']}/annotations").json()
+    assert [(m["id"], m["page"], m["note"]["body"]) for m in moved] == [(hl["id"], 2 + r["merged"][0]["page_offset"], "批注")]
+    assert moved[0]["anchor"] == {"quote": {"exact": "第5篇"}}   # pointers into the old file are dropped
     assert after[a["book_id"]]["chunks"] == before[a["book_id"]]["chunks"] + before[b["book_id"]]["chunks"]
     assert after[other["book_id"]] == before[other["book_id"]]  # other books untouched
     assert after["fts"] == before["fts"]

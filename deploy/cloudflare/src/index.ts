@@ -8,12 +8,15 @@
  *   seeking works and the container neither wakes nor downloads gigabytes of audio. Only signed-in requests get here.
  * - /api/upload/* and /api/voice/transcribe (browser uploads into R2, speech to text) are answered here too, see
  *   upload.ts. The container reaches Workers AI by calling http://ai.engine, which Engine intercepts below.
+ * - The icons and the web manifest are answered before the Access check, from copies bundled here (public.ts), so
+ *   iOS can fetch the home-screen icon. Nothing else is open.
  * - After `sleepAfter` without requests the container sleeps, which costs nothing, unless the app reports that a
  *   book is still being processed: sleeping wipes the container's disk and would interrupt that work.
  */
 import { Container, getContainer } from "@cloudflare/containers";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { serveMedia } from "./media";
+import { publicFile } from "./public";
 import { aiGateway, handleUpload } from "./upload";
 
 // Outbound interception needs this entrypoint exported (see @cloudflare/containers README, "Outbound Interception").
@@ -77,6 +80,8 @@ async function signedIn(request: Request, env: Env): Promise<boolean> {
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    const publicResponse = publicFile(request, new URL(request.url).pathname);
+    if (publicResponse) return publicResponse;
     if (!(await signedIn(request, env))) {
       return new Response("Sign in through Cloudflare Access first.", { status: 403 });
     }

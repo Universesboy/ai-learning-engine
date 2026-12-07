@@ -1,4 +1,8 @@
+import os
+
 import pytest
+
+os.environ.setdefault("ENGINE_NO_BG_INDEX", "1")   # no background indexing threads outliving a test
 
 
 @pytest.fixture(autouse=True)

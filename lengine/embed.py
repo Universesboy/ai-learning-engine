@@ -96,9 +96,20 @@ def index_book(con, book_id: int, progress=None, embedder=None) -> dict:
 _cache: dict = {}
 
 
+_version: dict[str, int] = {}
+
+
+def changed(kind: str) -> None:
+    """Call after writing vectors of a kind: the cached matrix is dropped, and a matrix being built from rows read
+    before the write is not cached."""
+    _version[kind] = _version.get(kind, 0) + 1
+    _cache.pop(kind, None)
+
+
 def matrix(con, kind: str) -> tuple[np.ndarray, np.ndarray]:
-    """(ids, normalised vectors) for all items of a kind; cached until the row count changes."""
-    n = con.execute("SELECT count(*) FROM vectors WHERE kind=? AND model=?", (kind, MODEL)).fetchone()[0]
+    """(ids, normalised vectors) for all items of a kind; cached until a vector of that kind is added or changed."""
+    ver = _version.get(kind, 0)
+    n = (ver, *con.execute("SELECT count(*), max(rowid) FROM vectors WHERE kind=? AND model=?", (kind, MODEL)).fetchone())
     hit = _cache.get(kind)
     if hit and hit[0] == n:
         return hit[1], hit[2]
@@ -108,7 +119,8 @@ def matrix(con, kind: str) -> tuple[np.ndarray, np.ndarray]:
         vecs.append(np.frombuffer(r[1], dtype=np.float32))
     ids_a = np.array(ids, dtype=np.int64)
     mat = np.vstack(vecs) if vecs else np.zeros((0, DIM), dtype=np.float32)
-    _cache[kind] = (n, ids_a, mat)
+    if _version.get(kind, 0) == ver:   # no write since the rows were read
+        _cache[kind] = (n, ids_a, mat)
     return ids_a, mat
 
 

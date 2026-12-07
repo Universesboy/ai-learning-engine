@@ -322,9 +322,286 @@ def _m9_media_categories_playlists(con) -> None:
                 "WHERE source_type IN ('podcast','video') AND series IS NOT NULL AND trim(series)<>'' GROUP BY series")
 
 
+def _m10_reader(con) -> None:
+    """原文阅读器. books.format says how the original file is shown (pdf / epub / md / txt; NULL for podcasts and
+    videos, which have no reading view). reading_state keeps one reading position per book so it follows to every
+    device: locator is the reader's own position (JSON: page, chapter, CFI, a short quote of the text there),
+    progression the share of the book read (0..1), device a short label of where it was saved; a save carries
+    the client's time and an older save never overwrites a newer one. chapters.locator and pages.locator hold the
+    EPUB document a chapter or page comes from, so search hits and citations open at the right place."""
+    _add_column(con, "books", "format", "TEXT")
+    _add_column(con, "chapters", "locator", "TEXT")
+    _add_column(con, "pages", "locator", "TEXT")
+    con.execute("UPDATE books SET format = CASE "
+                "WHEN lower(source_path) LIKE '%.pdf' THEN 'pdf' WHEN lower(source_path) LIKE '%.epub' THEN 'epub' "
+                "WHEN lower(source_path) LIKE '%.md' OR lower(source_path) LIKE '%.markdown' THEN 'md' "
+                "WHEN lower(source_path) LIKE '%.txt' THEN 'txt' END "
+                "WHERE format IS NULL AND coalesce(source_type, 'book') = 'book'")
+    _script(con, """
+    CREATE TABLE IF NOT EXISTS reading_state (
+      book_id INTEGER PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
+      locator TEXT NOT NULL DEFAULT '{}', progression REAL NOT NULL DEFAULT 0, chapter_id INTEGER,
+      device TEXT, client_time TEXT, started_at TEXT DEFAULT (datetime('now')), finished_at TEXT,
+      updated_at TEXT DEFAULT (datetime('now'))
+    )
+    """)
+
+
+def _m11_annotations(con) -> None:
+    """划线与阅读记录. One row per highlight, comment (批注), thought (想法), favourite (收藏) or question (疑问)
+    made on a text the learner reads: a book (book_id) or a 个人成长 Markdown file (doc_path). anchor is where it
+    sits, in three layers (JSON: the view's own locator — PDF page + rects / EPUB CFI / text page + offsets —,
+    a TextPosition and a TextQuote with 32 characters either side), so it can be found again when the text
+    shifts; if it can't, status becomes 'orphaned' and the record is kept. quote is the text as selected, never
+    changed. The learner's own words live in notes (note_id), which keep every version. client_id makes a retried
+    save a no-op. links tie any two records (annotations, notes, concepts, books) together; origin says whether
+    the learner made the link or an AI suggested it (and whether the learner then confirmed it). ai_outputs keep
+    every AI answer apart from the learner's own records, with what it was asked about and what it cites;
+    nothing AI writes goes into notes or annotations."""
+    _script(con, """
+    CREATE TABLE IF NOT EXISTS annotations (
+      id INTEGER PRIMARY KEY,
+      client_id TEXT UNIQUE,
+      book_id INTEGER REFERENCES books(id) ON DELETE SET NULL,
+      doc_path TEXT,
+      source_title TEXT,
+      kind TEXT NOT NULL,
+      color TEXT,
+      anchor TEXT NOT NULL DEFAULT '{}',
+      quote TEXT NOT NULL DEFAULT '',
+      page INTEGER, chapter_id INTEGER,
+      note_id INTEGER REFERENCES notes(id),
+      tags TEXT NOT NULL DEFAULT '[]',
+      status TEXT NOT NULL DEFAULT 'active',
+      resolved_at TEXT,
+      version INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')), deleted_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_annotations_book ON annotations(book_id, page);
+    CREATE INDEX IF NOT EXISTS idx_annotations_doc ON annotations(doc_path);
+    CREATE INDEX IF NOT EXISTS idx_annotations_kind ON annotations(kind, created_at);
+    CREATE TABLE IF NOT EXISTS links (
+      id INTEGER PRIMARY KEY,
+      a_kind TEXT NOT NULL, a_id INTEGER NOT NULL, b_kind TEXT NOT NULL, b_id INTEGER NOT NULL,
+      type TEXT NOT NULL DEFAULT 'related', origin TEXT NOT NULL DEFAULT 'user', note TEXT,
+      created_at TEXT DEFAULT (datetime('now')), deleted_at TEXT,
+      UNIQUE(a_kind, a_id, b_kind, b_id, type)
+    );
+    CREATE INDEX IF NOT EXISTS idx_links_b ON links(b_kind, b_id);
+    CREATE TABLE IF NOT EXISTS ai_outputs (
+      id INTEGER PRIMARY KEY,
+      task TEXT NOT NULL,
+      book_id INTEGER REFERENCES books(id) ON DELETE SET NULL, doc_path TEXT,
+      annotation_id INTEGER REFERENCES annotations(id), note_id INTEGER REFERENCES notes(id),
+      anchor TEXT, quote TEXT, question TEXT,
+      body TEXT NOT NULL, citations TEXT NOT NULL DEFAULT '[]',
+      model TEXT, cost_usd REAL,
+      status TEXT NOT NULL DEFAULT 'draft',
+      created_at TEXT DEFAULT (datetime('now')), saved_at TEXT, deleted_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_outputs_book ON ai_outputs(book_id, created_at)
+    """)
+    con.execute("CREATE TRIGGER IF NOT EXISTS annotations_no_delete BEFORE DELETE ON annotations "
+                "BEGIN SELECT RAISE(ABORT, '阅读记录只能软删除'); END")
+
+
+def _m12_record_review(con) -> None:
+    """回顾: the learner's highlights, notes and questions come back in 今日复习 on a forgetting curve.
+    record_cards holds one FSRS card per record (created on its first review; a record without one is new).
+    record_reviews logs each counted review, new view or solved question, append-only (a repeated save adds
+    nothing): how well the learner remembered it, and, when they wrote down
+    how they see it now, the new 想法 record that holds those words (reflection_id)."""
+    _script(con, """
+    CREATE TABLE IF NOT EXISTS record_cards (
+      annotation_id INTEGER PRIMARY KEY REFERENCES annotations(id),
+      state TEXT NOT NULL, due TEXT NOT NULL,
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_record_cards_due ON record_cards(due);
+    CREATE TABLE IF NOT EXISTS record_reviews (
+      id INTEGER PRIMARY KEY,
+      annotation_id INTEGER NOT NULL REFERENCES annotations(id),
+      rating TEXT NOT NULL,
+      reflection_id INTEGER REFERENCES annotations(id),
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_record_reviews_ann ON record_reviews(annotation_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_record_reviews_day ON record_reviews(created_at)
+    """)
+    con.execute("CREATE TRIGGER IF NOT EXISTS record_reviews_no_update BEFORE UPDATE ON record_reviews "
+                "BEGIN SELECT RAISE(ABORT, '回顾记录只追加'); END")
+    con.execute("CREATE TRIGGER IF NOT EXISTS record_reviews_no_delete BEFORE DELETE ON record_reviews "
+                "BEGIN SELECT RAISE(ABORT, '回顾记录只追加'); END")
+
+
+def _m13_media_topics(con) -> None:
+    """主题 for episodes, apart from books.series (now shown as 来源: 马斯克访谈, 核心会员会议…, set by imports).
+    An episode has any number of topics (the model proposes 1-3); media_topics is the learner's list and its order,
+    episode_topics the links, each marked by who filed it (ai: accepted from a suggestion, me: by hand).
+    topic_suggestion holds the model's proposal (JSON), applied only when accepted. A proposal still pending
+    from 分类 (series_suggestion) becomes a topic proposal; nothing already filed changes."""
+    _add_column(con, "books", "topic_suggestion", "TEXT")
+    _script(con, """
+    CREATE TABLE IF NOT EXISTS media_topics (
+      id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, ord INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS episode_topics (
+      book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+      topic_id INTEGER NOT NULL REFERENCES media_topics(id) ON DELETE CASCADE,
+      by TEXT NOT NULL DEFAULT 'me', created_at TEXT DEFAULT (datetime('now')),
+      PRIMARY KEY (book_id, topic_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_episode_topics_topic ON episode_topics(topic_id)
+    """)
+    import unicodedata
+    from .media import DEFAULT_SERIES, SERIES_RULES   # format names (same set topics._excluded uses)
+    key = lambda n: unicodedata.normalize("NFKC", str(n)).strip().casefold()
+    sources = {key(r[0]) for r in con.execute(
+        "SELECT DISTINCT series FROM books WHERE source_type IN ('podcast','video') AND series IS NOT NULL")}
+    sources |= {key(DEFAULT_SERIES), *(key(n) for n, _ in SERIES_RULES)}
+    for r in con.execute("SELECT id, series_suggestion FROM books WHERE series_suggestion IS NOT NULL "
+                         "AND topic_suggestion IS NULL AND source_type IN ('podcast','video')").fetchall():
+        try:
+            s = json.loads(r[1])
+        except ValueError:
+            continue
+        # a proposed 分类 that is some episode's 来源 or format (马斯克访谈, 核心会员会议) is not a topic
+        if isinstance(s, dict) and s.get("category") and key(s["category"]) not in sources:
+            con.execute("UPDATE books SET topic_suggestion=? WHERE id=?", (json.dumps(
+                {"topics": [str(s["category"])], "reason": str(s.get("reason") or "")}, ensure_ascii=False), r[0]))
+
+
+def _m14_growth_system(con) -> None:
+    """个人成长 as data instead of Markdown: goals (short / mid / long term, a tree), skills (a tree the learner
+    extends), confirmed skill assessments, practical projects with tasks and results, and reading reviews (one
+    reading of one source, a books row; article is a new source_type). The learner's own words stay in notes
+    (notes.kind says note / reflection / journal / weekly, notes.review_id ties a note to a reading review),
+    AI output stays in ai_outputs, and every relation between records goes through links.
+
+    Goals, skills, projects and reviews are only archived or soft deleted. growth_changes logs every field edit
+    (old and new value), skill_assessments and project_results only take new rows, and an AI suggestion keeps
+    its decision once made: all enforced by triggers. source_ref is the stable key of an imported row, so
+    running the one-time import from the old Markdown files again finds what it made before."""
+    _add_column(con, "notes", "kind", "TEXT")          # NULL = an existing 边听边记 note
+    _add_column(con, "notes", "title", "TEXT")
+    _add_column(con, "notes", "review_id", "INTEGER")
+    _script(con, """
+    CREATE TABLE IF NOT EXISTS growth_goals (
+      id INTEGER PRIMARY KEY,
+      parent_id INTEGER REFERENCES growth_goals(id),
+      horizon TEXT NOT NULL CHECK (horizon IN ('short','mid','long')),
+      title TEXT NOT NULL, description TEXT, why TEXT, done_criteria TEXT,
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('planned','active','paused','done')),
+      priority INTEGER NOT NULL DEFAULT 0,
+      start_on TEXT, due_on TEXT,
+      source_ref TEXT UNIQUE,
+      created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')),
+      archived_at TEXT, deleted_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_growth_goals_parent ON growth_goals(parent_id);
+    CREATE TABLE IF NOT EXISTS growth_skills (
+      id INTEGER PRIMARY KEY,
+      parent_id INTEGER REFERENCES growth_skills(id),
+      name TEXT NOT NULL, definition TEXT,
+      knowledge TEXT NOT NULL DEFAULT '[]',
+      focus TEXT CHECK (focus IS NULL OR focus IN ('active','next','candidate','paused')),
+      sort INTEGER NOT NULL DEFAULT 0,
+      source_ref TEXT UNIQUE,
+      created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')),
+      archived_at TEXT, deleted_at TEXT
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_growth_skills_name ON growth_skills(coalesce(parent_id, 0), lower(name))
+      WHERE deleted_at IS NULL;
+    CREATE TABLE IF NOT EXISTS skill_assessments (
+      id INTEGER PRIMARY KEY,
+      skill_id INTEGER NOT NULL REFERENCES growth_skills(id),
+      level INTEGER NOT NULL CHECK (level BETWEEN 1 AND 7),
+      evidence_type TEXT NOT NULL CHECK (evidence_type IN
+        ('self','recall','case','exercise','project','feedback','review')),
+      evidence_kind TEXT, evidence_id INTEGER, note TEXT,
+      source TEXT NOT NULL DEFAULT 'user' CHECK (source IN ('user','ai_confirmed','import')),
+      assessed_on TEXT NOT NULL DEFAULT (date('now')),
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_skill_assessments ON skill_assessments(skill_id, created_at);
+    CREATE TABLE IF NOT EXISTS growth_projects (
+      id INTEGER PRIMARY KEY,
+      name TEXT NOT NULL, objective TEXT,
+      success_metrics TEXT NOT NULL DEFAULT '[]',
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('planned','active','paused','done')),
+      start_on TEXT, due_on TEXT,
+      lessons_note_id INTEGER REFERENCES notes(id),
+      source_ref TEXT UNIQUE,
+      created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')),
+      archived_at TEXT, deleted_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS project_tasks (
+      id INTEGER PRIMARY KEY,
+      project_id INTEGER NOT NULL REFERENCES growth_projects(id),
+      title TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo','doing','done')),
+      deliverable TEXT, evidence TEXT,
+      sort INTEGER NOT NULL DEFAULT 0, done_at TEXT,
+      source_ref TEXT UNIQUE,
+      created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')), deleted_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_project_tasks ON project_tasks(project_id, sort);
+    CREATE TABLE IF NOT EXISTS project_results (
+      id INTEGER PRIMARY KEY,
+      project_id INTEGER NOT NULL REFERENCES growth_projects(id),
+      metric TEXT NOT NULL, value REAL, value_text TEXT, note TEXT,
+      recorded_on TEXT NOT NULL DEFAULT (date('now')),
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_project_results ON project_results(project_id, recorded_on);
+    CREATE TABLE IF NOT EXISTS reading_reviews (
+      id INTEGER PRIMARY KEY,
+      book_id INTEGER REFERENCES books(id) ON DELETE SET NULL,
+      source_title TEXT NOT NULL,
+      read_on TEXT, domain TEXT, topic TEXT,
+      status TEXT NOT NULL DEFAULT 'reading' CHECK (status IN ('reading','done')),
+      created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')), deleted_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_reading_reviews_book ON reading_reviews(book_id);
+    CREATE INDEX IF NOT EXISTS idx_notes_review ON notes(review_id);
+    CREATE INDEX IF NOT EXISTS idx_notes_kind ON notes(kind, created_at);
+    CREATE TABLE IF NOT EXISTS growth_changes (
+      id INTEGER PRIMARY KEY,
+      entity TEXT NOT NULL, entity_id INTEGER NOT NULL, action TEXT NOT NULL,
+      field TEXT, old TEXT, new TEXT,
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_growth_changes ON growth_changes(entity, entity_id, created_at);
+    CREATE TABLE IF NOT EXISTS ai_suggestions (
+      id INTEGER PRIMARY KEY,
+      ai_output_id INTEGER REFERENCES ai_outputs(id),
+      kind TEXT NOT NULL CHECK (kind IN ('task','project','assessment','link','resource','action')),
+      payload TEXT NOT NULL DEFAULT '{}', reason TEXT,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','accepted','dismissed')),
+      result_kind TEXT, result_id INTEGER,
+      created_at TEXT DEFAULT (datetime('now')), decided_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_suggestions ON ai_suggestions(status, created_at)
+    """)
+    for table, msg in [("growth_goals", "目标只能归档或软删除"), ("growth_skills", "能力只能归档或软删除"),
+                       ("growth_projects", "项目只能归档或软删除"), ("project_tasks", "任务只能软删除"),
+                       ("reading_reviews", "阅读复盘只能软删除"), ("ai_suggestions", "AI 建议只能标记，不能删除")]:
+        con.execute(f"CREATE TRIGGER IF NOT EXISTS {table}_no_delete BEFORE DELETE ON {table} "
+                    f"BEGIN SELECT RAISE(ABORT, '{msg}'); END")
+    for table, msg in [("skill_assessments", "能力评估只追加"), ("project_results", "项目结果只追加"),
+                       ("growth_changes", "修改历史只追加")]:
+        for event in ("UPDATE", "DELETE"):
+            con.execute(f"CREATE TRIGGER IF NOT EXISTS {table}_no_{event.lower()} BEFORE {event} ON {table} "
+                        f"BEGIN SELECT RAISE(ABORT, '{msg}'); END")
+    con.execute("CREATE TRIGGER IF NOT EXISTS ai_suggestions_decided BEFORE UPDATE ON ai_suggestions "
+                "WHEN OLD.status <> 'pending' BEGIN SELECT RAISE(ABORT, 'AI 建议已经处理过'); END")
+
+
 MIGRATIONS = [_m1_book_metadata_and_chapter_scoped_keys, _m2_processing_pipeline, _m3_knowledge_links,
               _m4_mastery_dimensions, _m5_tutor_and_profile, _m6_shelf, _m7_media_sources, _m8_notes_and_uploads,
-              _m9_media_categories_playlists]
+              _m9_media_categories_playlists, _m10_reader, _m11_annotations,
+              _m12_record_review, _m13_media_topics, _m14_growth_system]
 SCHEMA_VERSION = len(MIGRATIONS)
 
 

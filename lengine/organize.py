@@ -188,9 +188,11 @@ def to_sort(con, source_type: str | None = None, redo: bool = False, everything:
 def estimate(n: int, model: str = "claude-haiku-5-5") -> float:
     if not n:
         return 0.0
-    calls = -(-n // BATCH)
-    prompt = calls * EST_TOKENS[0] + n * EST_PER_EPISODE_IN
-    return round(cost_usd(model, prompt, n * EST_TOKENS[1]) or 0, 4)
+    total = 0.0
+    for i in range(0, n, BATCH):     # priced per call: Haiku's band depends on one call's prompt, not the sum
+        k = min(BATCH, n - i)
+        total += cost_usd(model, EST_TOKENS[0] + k * EST_PER_EPISODE_IN, k * EST_TOKENS[1]) or 0
+    return round(total, 4)
 
 
 def _opening(con, book_id: int) -> str:

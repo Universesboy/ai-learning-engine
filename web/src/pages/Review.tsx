@@ -5,14 +5,19 @@ import { useApi } from '../hooks'
 import { ErrorBox, Skeleton } from '../components/ui'
 import { Graded, Question, QuestionCard } from '../components/QuestionCard'
 import { fmtTime, sourceLink } from '../media'
+import { Record_, recordHref } from '../components/Records'
+import { KIND_LABEL as ANN_LABEL } from '../reader/annotations'
+import '../records.css'
 
 interface Item {
   concept_id: number; name: string; book: string; dim: string; action: string; why: string
   retrievability: number; due_dims: string[]; mastery: number; dims: Record<string, number>
 }
-interface Today { limit: number; done: number; remaining: number; queue: Item[] }
+interface RecordDue { id: number; kind: string; quote: string; text: string; source_title: string | null; new: boolean }
+interface Today { limit: number; done: number; remaining: number; queue: Item[]; records: RecordDue[]; records_per_day: number }
+interface RecordItem { record: Record_; reviews: number; views: { id: number; created_at: string; text: string }[]; new: boolean }
 interface Next {
-  done: boolean; reason?: 'limit' | 'empty'; item?: Item; question?: Question | null
+  done: boolean; reason?: 'limit' | 'empty'; item?: Item; question?: Question | null; record?: RecordItem
   relearn?: { summary: string | null; passage: string | null; page: number | null; source_type?: string; book_id?: number; t?: number | null }
 }
 
@@ -22,10 +27,11 @@ function Flow({ onExit }: { onExit: () => void }) {
   const [err, setErr] = useState<string | null>(null)
   const [graded, setGraded] = useState<Graded | null>(null)
   const [skip, setSkip] = useState<number[]>([])
+  const [skipRec, setSkipRec] = useState<number[]>([])
   const [count, setCount] = useState(0)
-  const next = async (skipNow: number[] = skip) => {
+  const next = async (skipNow: number[] = skip, skipRecNow: number[] = skipRec) => {
     setBusy(true); setErr(null); setGraded(null)
-    try { setCur(await post<Next>('/review/next', { skip: skipNow })) } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
+    try { setCur(await post<Next>('/review/next', { skip: skipNow, skip_records: skipRecNow })) } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
   }
   useEffect(() => { next([]) }, [])  // eslint-disable-line react-hooks/exhaustive-deps
   if (!cur && !err) return <Skeleton h={220} />
@@ -36,6 +42,10 @@ function Flow({ onExit }: { onExit: () => void }) {
       <p className="muted mt-2">这一轮做了 {count} 题。明天到期的知识点会自动回到这里。</p>
       <button className="btn primary mt-3" onClick={onExit}>返回复习列表</button>
     </section>
+  )
+  if (cur.record) return (
+    <RecordCard key={cur.record.record.id} r={cur.record} n={count + 1} onDone={() => { setCount(count + 1); next() }}
+      onSkip={() => { const s = [...skipRec, cur.record!.record.id]; setSkipRec(s); next(skip, s) }} onExit={onExit} />
   )
   const it = cur.item!
   return (
@@ -71,6 +81,87 @@ function Flow({ onExit }: { onExit: () => void }) {
   )
 }
 
+// the same words saved twice are one review; words changed after a failed save are a new view
+function hash(s: string): string {
+  let h = 0
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0
+  return (h >>> 0).toString(36)
+}
+
+const RATINGS: [string, string][] = [['again', '忘了在说什么'], ['hard', '有点模糊'], ['good', '记得'], ['easy', '很熟']]
+
+// 回顾 one of the learner's own records: no AI. How well they remember it sets when it comes back; what they write
+// about it now is kept as a new 想法 beside the old one.
+function RecordCard({ r, n, onDone, onSkip, onExit }: { r: RecordItem; n: number; onDone: () => void; onSkip: () => void; onExit: () => void }) {
+  const a = r.record
+  const [rating, setRating] = useState<string | null>(null)
+  const [text, setText] = useState('')
+  const [solved, setSolved] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const [after, setAfter] = useState<number | null>(null)
+  const [cid] = useState(() => `${a.id}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`)   // a retried save is one review
+  const save = async () => {
+    if (!rating) return
+    setBusy(true); setErr(null)
+    try {
+      const out = await post<{ days: number }>(`/review/record/${a.id}`, { rating, reflection: text, resolved: solved, client_id: `${cid}-${hash(text.trim())}` })
+      setAfter(out.days)
+    } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
+  }
+  const body = a.note?.body
+  return (
+    <div className="stack fade-in" key={a.id}>
+      <section className="panel review-head">
+        <div className="row">
+          <div className="grow">
+            <p className="faint">回顾你的{ANN_LABEL[a.kind as keyof typeof ANN_LABEL] ?? '记录'} · {a.source_title}{a.page ? ` · 第 ${a.page} 页` : ''}</p>
+            <h2>{r.new ? '这是你之前记下的' : `第 ${r.reviews + 1} 次回顾`}</h2>
+          </div>
+          <span className="faint">本轮第 {n} 题</span>
+        </div>
+      </section>
+      <section className="panel recall-card">
+        {a.quote && <blockquote className="rec-quote">{a.quote}</blockquote>}
+        {body && <p className="mt-2">{a.quote ? '你当时写：' : ''}{body}</p>}
+        {r.views.length > 0 && (
+          <div className="mt-2">
+            <p className="faint">后来回顾时你写过：</p>
+            <ul className="recall-views">{r.views.map(v => <li key={v.id}><span className="faint">{v.created_at.slice(0, 10)}</span> {v.text}</li>)}</ul>
+          </div>
+        )}
+        <p className="mt-2"><Link to={recordHref(a)} state={{ back: true }} style={{ color: "var(--accent)" }}>回到原文看上下文 →</Link></p>
+      </section>
+      {after == null ? (
+        <section className="panel">
+          <p>现在再看，你还记得它在讲什么吗？</p>
+          <div className="row wrap mt-2" role="radiogroup" aria-label="记得的程度">
+            {RATINGS.map(([k, label]) => <button key={k} role="radio" aria-checked={rating === k} className={`btn${rating === k ? ' primary' : ''}`} onClick={() => setRating(k)}>{label}</button>)}
+          </div>
+          <label className="stack mt-3">
+            <span className="faint">现在怎么看？（选填，会存成一条新的想法，原来写的不会改）</span>
+            <textarea className="textarea" rows={3} style={{ fontSize: 16 }} value={text} onChange={e => setText(e.target.value)} placeholder="比如：现在同意 / 不同意了，因为……；最近在哪里用上了……" />
+          </label>
+          {a.kind === 'question' && !a.resolved_at && (
+            <label className="row mt-2"><input type="checkbox" checked={solved} onChange={e => setSolved(e.target.checked)} /> 这个疑问已经解决了</label>
+          )}
+          {err && <p className="error mt-2">{err}</p>}
+          <div className="row mt-3">
+            <button className="btn primary" disabled={!rating || busy} onClick={save}>{busy ? '正在保存……' : '保存'}</button>
+            <button className="btn ghost" disabled={busy} onClick={onSkip}>今天先跳过</button>
+            <button className="btn ghost" onClick={onExit}>结束这一轮</button>
+          </div>
+        </section>
+      ) : (
+        <section className="panel">
+          <p>已记下。{after <= 1 ? '明天' : `大约 ${after} 天后`}它会再回到这里。{text.trim() ? '你写的新看法已经存成一条想法。' : ''}</p>
+          <div className="row mt-3"><button className="btn primary" onClick={onDone}>下一题</button><button className="btn ghost" onClick={onExit}>结束这一轮</button></div>
+        </section>
+      )}
+    </div>
+  )
+}
+
 export default function Review() {
   const { data, error, reload } = useApi<Today>('/review/today')
   const [running, setRunning] = useState(false)
@@ -88,13 +179,22 @@ export default function Review() {
         <div className="stack">
           <section className="panel review-today">
             <div className="row">
-              <p className="grow"><b className="num today-n">{data.queue.length}</b> 个知识点待复习，今天已做 <b className="num">{data.done}</b> / {data.limit} 题</p>
-              <button className="btn primary" disabled={!data.queue.length || !data.remaining} onClick={() => setRunning(true)}>
-                {!data.remaining ? '今天的题量已满' : data.queue.length ? '开始今日复习' : '没有要复习的'}</button>
+              <p className="grow"><b className="num today-n">{data.queue.length}</b> 个知识点待复习{data.records.length > 0 && <>，另有 <b className="num">{data.records.length}</b> 条你的划线和想法要回顾</>}，今天已做 <b className="num">{data.done}</b> / {data.limit} 题</p>
+              <button className="btn primary" disabled={!(data.queue.length || data.records.length) || !data.remaining} onClick={() => setRunning(true)}>
+                {!data.remaining ? '今天的题量已满' : data.queue.length || data.records.length ? '开始今日复习' : '没有要复习的'}</button>
             </div>
             <div className="meter mt-3"><i style={{ width: pct(Math.min(1, data.done / data.limit)) }} /></div>
             <p className="faint mt-2">出题和判分用 Claude Haiku，每题约 $0.002；已经出过但还没做的题会先用掉。</p>
           </section>
+          {data.records.length > 0 && (
+            <section className="panel">
+              <h3>回顾你的记录</h3>
+              <p className="faint">划线、批注、想法、疑问和收藏，记下一天后开始按遗忘曲线回来，每天最多 {data.records_per_day} 条，穿插在题目之间。不用 AI，不花钱。</p>
+              <ul className="recall-list mt-2">{data.records.map(r => (
+                <li key={r.id}><span className="faint">{ANN_LABEL[r.kind as keyof typeof ANN_LABEL] ?? r.kind} · {r.source_title}</span> {r.text || r.quote}{(r.text || r.quote).length >= 80 ? '…' : ''}</li>
+              ))}</ul>
+            </section>
+          )}
           {data.queue.length ? (
             <section className="panel">
               <div className="table-wrap">
@@ -114,7 +214,12 @@ export default function Review() {
               </div>
             </section>
           ) : (
-            <div className="empty">现在没有要复习的知识点。做过练习的知识点会按遗忘曲线自动回到这里，分数掉到 60 分以下也会回来。</div>
+            <div className="empty">现在没有要复习的知识点。做过练习的知识点会按遗忘曲线自动回到这里，分数掉到 60 分以下也会回来。
+              <div className="row wrap mt-3" style={{ justifyContent: 'center' }}>
+                <Link className="btn" to="/library">去知识库学新的</Link>
+                <Link className="btn" to="/media">去听看</Link>
+              </div>
+            </div>
           )}
         </div>
       )}

@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, BookSummary, Concept, ERR_LABEL, KIND_LABEL, LEVEL_LABEL, STATUS_LABEL, STATUS_ORDER, Status, CATEGORIES, CategorySuggestion, fmtDate, patch, post, pct } from '../api'
 import { useApi } from '../hooks'
 import { Cover, Dot, ErrorBox, Legend, Pill, RepairBanner, Skeleton, StatusMeter } from '../components/ui'
+import { PageLinks } from '../reader/PageLinks'
 import { JobPanel } from '../components/JobPanel'
 import { RelationCard, Relation } from '../components/Relations'
 
@@ -15,6 +16,7 @@ interface Chapter {
 }
 interface Detail {
   book: { id: number; title: string; author: string | null; category: string | null; domain: string; created_at: string; license: string | null; source_kind?: "pdf" | "text"
+    format?: 'pdf' | 'epub' | 'md' | 'txt' | null; reading?: { progression: number; finished_at: string | null } | null
     kind?: 'book' | 'collection' | null; collection_prefix?: string | null; category_suggestion?: CategorySuggestion | null }
   summary: BookSummary
   chapters: Chapter[]
@@ -104,7 +106,7 @@ function ManageDialog({ d, onDone }: { d: Detail; onDone: () => void }) {
   )
 }
 
-function ChapterCard({ ch, concepts, onMapped, text }: { ch: Chapter; concepts: Concept[]; onMapped: () => void; text?: boolean }) {
+function ChapterCard({ ch, concepts, onMapped, text, bookId }: { ch: Chapter; concepts: Concept[]; onMapped: () => void; text?: boolean; bookId: number }) {
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
@@ -138,9 +140,9 @@ function ChapterCard({ ch, concepts, onMapped, text }: { ch: Chapter; concepts: 
           {ch.summary ? (
             <div className="chapter-notes">
               <p className="mt-3">{ch.summary}</p>
-              {ch.core_ideas.length > 0 && <><h4>核心思想</h4><ul>{ch.core_ideas.map((x, i) => <li key={i}>{x.text}<span className="faint"> p.{x.pages.join(', ')}</span></li>)}</ul></>}
-              {ch.arguments.length > 0 && <><h4>关键论证</h4><ul>{ch.arguments.map((x, i) => <li key={i}><b>{x.claim}</b> {x.evidence}<span className="faint"> p.{x.pages.join(', ')}</span></li>)}</ul></>}
-              {ch.cases.length > 0 && <><h4>案例</h4><ul>{ch.cases.map((x, i) => <li key={i}><b>{x.name}</b>：{x.point}<span className="faint"> p.{x.pages.join(', ')}</span></li>)}</ul></>}
+              {ch.core_ideas.length > 0 && <><h4>核心思想</h4><ul>{ch.core_ideas.map((x, i) => <li key={i}>{x.text}<span className="faint"> <PageLinks bookId={bookId} pages={x.pages} /></span></li>)}</ul></>}
+              {ch.arguments.length > 0 && <><h4>关键论证</h4><ul>{ch.arguments.map((x, i) => <li key={i}><b>{x.claim}</b> {x.evidence}<span className="faint"> <PageLinks bookId={bookId} pages={x.pages} /></span></li>)}</ul></>}
+              {ch.cases.length > 0 && <><h4>案例</h4><ul>{ch.cases.map((x, i) => <li key={i}><b>{x.name}</b>：{x.point}<span className="faint"> <PageLinks bookId={bookId} pages={x.pages} /></span></li>)}</ul></>}
               <h4>知识点</h4>
             </div>
           ) : <p className="faint mt-3">本章还没有整理核心思想和论证，在知识图谱页建立关联时会一起整理。下面是已提取的知识点。</p>}
@@ -239,6 +241,15 @@ export default function BookDetail() {
             <div className="figure"><b className="num">{s.due}</b><span className="faint">今日待复习</span></div>
           </div>
           <StatusMeter counts={counts} total={s.concepts} />
+          {d.book.format && (
+            <div className="row read-row">
+              <Link className="btn primary" to={`/read/${d.book.id}`} state={{ back: true }}>
+                {d.book.reading && !d.book.reading.finished_at ? `继续阅读 · ${Math.round(d.book.reading.progression * 100)}%` : '阅读原文'}
+              </Link>
+              <Link className="btn" to={`/archive?book=${d.book.id}`}>阅读档案</Link>
+              <span className="faint">{d.book.format === 'pdf' ? '原版页面，也可切换文字版' : d.book.format === 'epub' ? 'EPUB 重排阅读' : '排版后的全文'}</span>
+            </div>
+          )}
           <div className="row"><Legend /><span className="spacer" /><ManageDialog d={d} onDone={() => { reload(); setJobKey(k => k + 1) }} /><EditDialog d={d} onSaved={reload} /></div>
           <p className="faint">这本书累计花费 ${d.usage.usd.toFixed(2)}（{d.usage.items.map(u => `${PURPOSE[u.purpose] ?? u.purpose} ${u.calls} 次`).join('，') || '暂无调用记录'}）。2.0 之前的调用没有按书记录。</p>
         </div>
@@ -255,7 +266,7 @@ export default function BookDetail() {
           {d.chapters.map((ch, i) => (
             <Fragment key={ch.id}>
               {ch.part && ch.part !== d.chapters[i - 1]?.part && <h3 className="part-title">{ch.part}</h3>}
-              <ChapterCard ch={ch} concepts={byChapter(ch.id)} onMapped={reload} text={d.book.source_kind === 'text'} />
+              <ChapterCard ch={ch} concepts={byChapter(ch.id)} onMapped={reload} text={d.book.source_kind === 'text'} bookId={d.book.id} />
             </Fragment>
           ))}
         </div>

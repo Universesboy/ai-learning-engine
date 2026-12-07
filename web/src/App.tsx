@@ -16,6 +16,9 @@ const MediaList = lazy(() => import('./pages/MediaList'))
 const Episode = lazy(() => import('./pages/Episode'))
 const NotesPage = lazy(() => import('./pages/Notes'))
 const Playlists = lazy(() => import('./pages/Playlists'))
+const Reader = lazy(() => import('./pages/Reader'))
+const KnowledgePage = lazy(() => import('./pages/Knowledge'))
+const ArchivePage = lazy(() => import('./pages/Archive'))
 
 interface NavItem { to: string; label: string; icon: JSX.Element; end?: boolean; match?: string[] }
 const NAV: { group: string; items: NavItem[] }[] = [
@@ -26,6 +29,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
     { to: '/review', label: '复习', icon: Icon.review },
   ] },
   { group: '思考', items: [
+    { to: '/knowledge', label: '阅读记录', icon: Icon.records, match: ['/archive'] },
     { to: '/notes', label: '我的想法', icon: Icon.notes },
     { to: '/graph', label: '知识图谱', icon: Icon.graph },
     { to: '/cross-book', label: '跨书学习', icon: Icon.cross },
@@ -99,10 +103,16 @@ function OldListRedirect({ type }: { type: 'podcast' | 'video' }) {
 
 export default function App() {
   const { pathname } = useLocation()
+  // the reader takes the whole screen: no sidebar, no tab bar
+  if (pathname.startsWith('/read/')) return (
+    <Suspense fallback={<div className="rd-boot" />}>
+      <Routes><Route path="/read/:id" element={<Reader />} /></Routes>
+    </Suspense>
+  )
   return (
     <div className="shell">
       <nav className="side" aria-label="主导航">
-        <div className="brand"><BrandMark /><span>学习引擎</span></div>
+        <div className="brand"><BrandMark /><span>明辨</span></div>
         {NAV.map(g => (
           <div key={g.group} className="nav-section">
             <p className="nav-group">{g.group}</p>
@@ -126,6 +136,8 @@ export default function App() {
             <Route path="/videos" element={<OldListRedirect type="video" />} />
             <Route path="/videos/:id" element={<Episode type="video" />} />
             <Route path="/notes" element={<NotesPage />} />
+            <Route path="/knowledge" element={<KnowledgePage />} />
+            <Route path="/archive" element={<ArchivePage />} />
             <Route path="/playlists" element={<Playlists />} />
             <Route path="/playlists/:id" element={<Playlists />} />
             <Route path="/concept/:id" element={<ConceptPage />} />
