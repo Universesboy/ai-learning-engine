@@ -157,13 +157,15 @@ stop() {
   kill "$SYNC" 2>/dev/null || true
   kill -TERM "$APP" 2>/dev/null || true   # litestream stops uvicorn, then flushes the last WAL pages to R2
   rc=0; wait "$APP" 2>/dev/null || rc=$?
+  push_files   # the book files first: the fast copy below is optional, they are not
   # Only after a clean Litestream exit is every change in R2, so only then may the next start use a fast copy.
-  if [ -n "${REMOTE:-}" ] && [ "$rc" -eq 0 ]; then
-    python /usr/local/bin/fastdb.py save "$DATA/engine.db" || true
-  else
-    echo "[boot] litestream exited with $rc; no fast copy, the next start uses litestream restore"
+  if [ -n "${REMOTE:-}" ]; then
+    if [ "$rc" -eq 0 ]; then
+      python /usr/local/bin/fastdb.py save "$DATA/engine.db" || true
+    else
+      echo "[boot] litestream exited with $rc; no fast copy, the next start uses litestream restore"
+    fi
   fi
-  push_files
   exit 0
 }
 trap stop TERM INT

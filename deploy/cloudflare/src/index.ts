@@ -95,33 +95,60 @@ export default {
       return handleUpload(request, env, path);
     }
     const response = await getContainer(env.ENGINE).fetch(request);
-    return response.status >= 500 && (await stillStarting(response)) ? startingResponse(request) : response;
+    const reason = response.status >= 500 ? await transientReason(response) : null;
+    return reason ? startingResponse(request, reason) : response;
   },
 } satisfies ExportedHandler<Env>;
 
-// While the container starts (it restores the database first), @cloudflare/containers waits 20 s for the port and
-// then answers 500 "Failed to start container: ... not listening" or 503 "no Container instance". Pages get a short
-// "waking up" page that reloads itself; everything else gets 503 with Retry-After, which the app treats as an error.
-async function stillStarting(response: Response): Promise<boolean> {
-  const text = await response.clone().text();
-  return text.startsWith("Failed to start container") || text.startsWith("There is no Container instance");
+// While the container starts (it restores the database first) or shuts down (it saves the fast copy),
+// @cloudflare/containers answers 500/503 with one of these texts (dist/lib/container.js): the port did not answer
+// within 20 s, no instance yet, or the connection dropped. Pages get a "waking up" page that reloads itself; other
+// requests get 503 with Retry-After. Any other failure (an entrypoint that exits, an app error) passes through as is.
+async function transientReason(response: Response): Promise<string | null> {
+  const text = (await response.clone().text()).slice(0, 300);
+  const transient =
+    text.startsWith("There is no Container instance") ||
+    text.startsWith("Container suddenly disconnected") ||
+    ((text.startsWith("Failed to start container") || text.startsWith("Error proxying request to container")) &&
+      (text.includes("not listening") || text.includes("did not start after")));
+  return transient ? text : null;
 }
 
-function startingResponse(request: Request): Response {
+function startingResponse(request: Request, reason: string): Response {
   const headers = { "Retry-After": "5", "Cache-Control": "no-store" };
   const wantsPage = request.method === "GET" && (request.headers.get("accept") ?? "").includes("text/html");
   if (!wantsPage) {
     return Response.json({ detail: "正在唤醒，请几秒后重试" }, { status: 503, headers });
   }
-  return new Response(STARTING_PAGE, { status: 503, headers: { ...headers, "Content-Type": "text/html; charset=utf-8" } });
+  const page = STARTING_PAGE.replace("{{reason}}", escapeHtml(reason.split("\n")[0]));
+  return new Response(page, { status: 503, headers: { ...headers, "Content-Type": "text/html; charset=utf-8" } });
 }
 
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
+// Reloads every 5 s for up to 5 minutes (per tab; a wait ends when this page has
+// not been shown for 30 s), then stops and says
+// so, so a container that never comes up does not leave the page reloading forever.
 const STARTING_PAGE = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="5">
-<title>正在唤醒</title><style>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>正在唤醒</title><style>
 body{margin:0;min-height:100vh;display:grid;place-items:center;font:16px/1.6 -apple-system,system-ui,sans-serif;
 background:#faf8f5;color:#2b2a28}main{max-width:22rem;padding:2rem;text-align:center}
-h1{font-size:1.25rem;margin:0 0 .5rem}p{margin:0;color:#6b675f}
+h1{font-size:1.25rem;margin:0 0 .5rem}p{margin:0;color:#6b675f}small{display:block;margin-top:1.5rem;color:#9a958b;
+font-size:.75rem;word-break:break-word}
 @media (prefers-color-scheme:dark){body{background:#1c1b19;color:#ece8e1}p{color:#a8a296}}
-</style></head><body><main><h1>正在唤醒学习引擎</h1>
-<p>闲置一阵后会休眠，唤醒通常需要半分钟左右。页面会自动刷新。</p></main></body></html>`;
+</style></head><body><main><h1 id="t">正在唤醒学习引擎</h1>
+<p id="m">闲置一阵后会休眠，唤醒通常需要半分钟左右。页面会自动刷新。</p><small>{{reason}}</small></main>
+<script>
+var now = Date.now(), last = Number(sessionStorage.getItem("wake-last") || 0);
+var since = now - last > 30000 ? now : Number(sessionStorage.getItem("wake-since") || now);
+sessionStorage.setItem("wake-since", String(since));
+sessionStorage.setItem("wake-last", String(now));
+if (now - since > 300000) {
+  document.getElementById("t").textContent = "启动比平时久很多";
+  document.getElementById("m").textContent = "已经等了 5 分钟，可能出错了。下面是平台返回的原因；稍后手动刷新再试。";
+} else {
+  setTimeout(function () { location.reload(); }, 5000);
+}
+</script></body></html>`;

@@ -80,7 +80,7 @@ def fastdb(*args: str) -> int:
     return subprocess.run([sys.executable, str(SCRIPT), *args], env=os.environ.copy()).returncode
 
 
-def make_db(path: Path, rows: int = 300) -> None:
+def make_db(path: Path, rows: int = 300) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(path)
     con.execute("PRAGMA journal_mode=WAL")

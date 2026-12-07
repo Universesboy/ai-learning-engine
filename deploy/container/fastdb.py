@@ -39,8 +39,9 @@ def log(msg: str) -> None:
     print(f"[fastdb] {time.strftime('%H:%M:%S', time.gmtime())} {msg}", flush=True)
 
 
-def run(*args: str, check: bool = True, capture: bool = False) -> subprocess.CompletedProcess:
-    return subprocess.run(args, check=check, text=True, capture_output=capture, timeout=600)
+def run(*args: str, check: bool = True, capture: bool = False, timeout: int = 60) -> subprocess.CompletedProcess:
+    """Small calls get a minute; a stalled R2 must not hold a start for long before the fallback."""
+    return subprocess.run(args, check=check, text=True, capture_output=capture, timeout=timeout)
 
 
 def replica_txid(db: Path) -> int | None:
@@ -88,11 +89,11 @@ def save(db: Path) -> int:
             size += len(chunk)
             out.write(chunk)
     try:
-        run("rclone", "copyto", str(tmp), remote("engine.db.gz"), "--log-level", "ERROR")
+        run("rclone", "copyto", str(tmp), remote("engine.db.gz"), "--log-level", "ERROR", timeout=600)
         marker = {"sha256": digest.hexdigest(), "size": size, "txid": f"{txid:016x}",
                   "saved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         subprocess.run(["rclone", "rcat", remote("marker.json"), "--log-level", "ERROR"],
-                       input=json.dumps(marker), text=True, check=True, timeout=120)
+                       input=json.dumps(marker), text=True, check=True, timeout=60)
     except subprocess.SubprocessError as e:
         log(f"upload failed: {e}")
         return 1
@@ -120,8 +121,9 @@ def load(db: Path) -> int:
         return 1
     gz, part = Path("/tmp/fast-engine.db.gz"), Path(f"{db}.fast-part")
     try:
+        # 300 s covers ~1 GB even at a slow 4 MB/s; litestream restore is the better bet past that.
         run("rclone", "copyto", remote("engine.db.gz"), str(gz), "--multi-thread-streams", "8",
-            "--log-level", "ERROR")
+            "--log-level", "ERROR", timeout=300)
         digest, size = hashlib.sha256(), 0
         with gzip.open(gz, "rb") as src, part.open("wb") as out:
             while chunk := src.read(CHUNK):
