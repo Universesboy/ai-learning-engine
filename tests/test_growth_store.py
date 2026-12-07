@@ -228,7 +228,8 @@ def test_inputs_are_checked_before_anything_is_written(con, tmp_path):
     g = gs.create_goal(con, {"horizon": "short", "title": "G"})
     with pytest.raises(gs.GrowthDataError):
         gs.update_goal(con, g["id"], {"parent_id": str(g["id"])})   # "3" is the same row as 3
-    for bad in ("abc", [1], True):
+    assert gs.update_goal(con, g["id"], {"priority": 2.0})["priority"] == 2
+    for bad in ("abc", [1], True, 1.5, 10 ** 30):
         with pytest.raises(gs.GrowthDataError):
             gs.update_goal(con, g["id"], {"priority": bad})
     p = gs.create_project(con, {"name": "P"})
@@ -261,6 +262,9 @@ def test_sources_are_matched_carefully(con, tmp_path):
     # a new link with the title of an earlier article is a different article
     a = gs.add_article(con, tmp_path, title="Same", url="https://a.example/1")
     assert gs.add_article(con, tmp_path, title="Same", url="https://b.example/2")["book_id"] != a["book_id"]
+    # saved first without a link, then with one: still the same article
+    b = gs.add_article(con, tmp_path, title="Later", text="x")
+    assert gs.add_article(con, tmp_path, title="Later", url="https://c.example/3")["book_id"] == b["book_id"]
     with pytest.raises(gs.GrowthDataError):
         gs.add_article(con, tmp_path, title="x", url="ftp://nope")
 
@@ -286,6 +290,11 @@ def test_import_keeps_same_named_rows_apart(con, tmp_path):
     out = gi.apply(con, root)
     assert out["created"]["goals"] == 4 and out["created"]["skills"] == 4    # the repeated Beta row counts once
     assert gi.apply(con, root)["created"]["goals"] == 0
+    text = (root / "growth-map.md").read_text(encoding="utf-8")   # a goal put in front: only that one is new
+    (root / "growth-map.md").write_text(text.replace("**近期（到", "**近期**：最前面的新目标。\n**近期（到"), encoding="utf-8")
+    assert gi.apply(con, root)["created"]["goals"] == 1
+    alpha = {s["name"]: s["knowledge"] for s in gi.preview(con, root)["skills"]}
+    assert alpha["Alpha（聚焦 A）"] == [] and alpha["Alpha（聚焦 B）"] == []   # 「### Alpha」 could mean either: left out
 
 
 def test_api_bad_date_leaves_no_article(client):

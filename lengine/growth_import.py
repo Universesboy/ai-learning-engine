@@ -14,6 +14,7 @@ Resource lists and reviews are not converted: they stay readable as documents.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from pathlib import Path
 
@@ -76,12 +77,15 @@ def parse_goals(text: str) -> list[dict]:
             goals.append(cur)
         elif cur and re.match(r"^\s*[-*]\s+", line):
             cur["criteria"].append(re.sub(r"^\s*[-*]\s+", "", line).strip())
-    seen: dict[str, int] = {}
+    out, seen = [], set()
     for g in goals:
         g["done_criteria"] = "\n".join(g.pop("criteria")) or None
-        n = seen[g["horizon"]] = seen.get(g["horizon"], -1) + 1  # a second 近期 line is its own goal
-        g["source_ref"] = f"md:growth-map.md#goal:{g['horizon']}" + (f":{n}" if n else "")
-    return goals
+        # keyed by the goal's own words, so moving lines around in the file never changes which goal a key means
+        g["source_ref"] = f"md:growth-map.md#goal:{g['horizon']}:{hashlib.sha256(g['title'].encode()).hexdigest()[:10]}"
+        if g["source_ref"] not in seen:
+            seen.add(g["source_ref"])
+            out.append(g)
+    return out
 
 
 def parse_skills(text: str) -> list[dict]:
@@ -97,7 +101,10 @@ def parse_skills(text: str) -> list[dict]:
                        "evidence": None if evidence in ("—", "-", "") else evidence, "assessed_on": (DATE.search(day) or [None])[0],
                        "knowledge": [], "source_ref": f"md:capabilities.md#skill:{name.lower()}"})
     for head, body in _sections(text, 3).items():
-        target = next((s for s in skills if _base_name(s["name"]).lower() == _base_name(head).lower()), None)
+        target = next((s for s in skills if s["name"].lower() == head.lower()), None)
+        if not target:  # a heading without the bracket part, when only one row can be meant
+            same = [s for s in skills if _base_name(s["name"]).lower() == _base_name(head).lower()]
+            target = same[0] if len(same) == 1 else None
         if target:
             target["knowledge"] = [re.sub(r"^\s*[-*]\s+", "", l).strip() for l in body.splitlines() if re.match(r"^\s*[-*]\s+", l)]
     return skills

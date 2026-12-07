@@ -295,6 +295,8 @@ def delete_book(book_id: int, force: bool = False):
     # its highlights and notes go to the bin with it (soft: never hard-deleted), in the same commit as the book
     for rid in records:
         annotations.set_deleted(con, rid, True, commit=False)
+        con.execute("UPDATE links SET deleted_at=coalesce(deleted_at, datetime('now')) "
+                    "WHERE (a_kind='annotation' AND a_id=?) OR (b_kind='annotation' AND b_id=?)", (rid, rid))
     con.commit()
     for f in ([src] if src else []) + merged_srcs:  # a collection also owns the files merged into it
         if (DATA / "books").resolve() in f.resolve().parents:  # only the app's own copy

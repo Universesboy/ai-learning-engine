@@ -60,12 +60,17 @@ def _int(value, field: str, allow_none: bool = False) -> int | None:
         if allow_none:
             return None
         return 0
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
     if isinstance(value, bool) or not isinstance(value, (int, str)):
         raise GrowthDataError(f"{field}要是整数")
     try:
-        return int(value)
+        n = int(value)
     except ValueError:
         raise GrowthDataError(f"{field}要是整数")
+    if abs(n) >= 2 ** 63:
+        raise GrowthDataError(f"{field}太大了")
+    return n
 
 
 def _date(value, field: str) -> str | None:
@@ -111,8 +116,7 @@ def _set_flag(con, table: str, entity: str, row_id: int, column: str, on: bool) 
     value = "datetime('now')" if on else "NULL"
     try:
         con.execute(f"UPDATE {table} SET {column}={value}, updated_at=datetime('now') WHERE id=?", (row_id,))
-    except sqlite3.IntegrityError:  # restoring a skill whose name was given to a new one meanwhile
-        con.rollback()
+    except sqlite3.IntegrityError:  # restoring a skill whose name was given to a new one meanwhile (nothing was changed)
         raise GrowthDataError("同一级下已经有这个名字的能力了，先改掉其中一个的名字")
     _log(con, entity, row_id, {"archived_at": ("archive", "unarchive"), "deleted_at": ("delete", "restore")}[column][0 if on else 1])
     con.commit()
@@ -522,10 +526,10 @@ def find_source(con, url: str | None = None, title: str | None = None) -> dict |
         for r in rows(con.execute("SELECT id, title, external_url FROM books WHERE external_url IS NOT NULL")):
             if _norm_url(r["external_url"], strict=False) == key:
                 return r
-        return None
-    if title:
+    if title:  # with a new link, only an article saved earlier without any link can be the same one
         r = con.execute("SELECT id, title, external_url FROM books WHERE lower(trim(title))=lower(trim(?)) "
-                        "AND source_type='article' ORDER BY id LIMIT 1", (title,)).fetchone()
+                        "AND source_type='article'" + (" AND external_url IS NULL" if key else "") + " ORDER BY id LIMIT 1",
+                        (title,)).fetchone()
         if r:
             return dict(r)
     return None
