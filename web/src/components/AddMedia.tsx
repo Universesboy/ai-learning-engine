@@ -64,6 +64,7 @@ export function AddMedia({ type, onAdded }: { type: SourceType | 'all'; onAdded:
     if (!problems.length) setOpen(false)
   }
   const addLink = async () => {
+    if (busy) return
     const urls = extractLinks(url)
     if (urls.length > 1) {   // several links: they go through the import queue, one at a time, each with its own result
       addLinks(urls); setUrl(''); setMsg(null); setOpen(false)
@@ -89,9 +90,8 @@ export function AddMedia({ type, onAdded }: { type: SourceType | 'all'; onAdded:
             <form className="stack" onSubmit={e => { e.preventDefault(); if (url.trim()) addLink() }}>
               <label className="faint" htmlFor="video-url">贴 YouTube 或 B 站链接（App 里的分享文字也可以直接贴；一次贴多条就每行一个）</label>
               <div className="row">
-                <textarea id="video-url" className="input grow link-box" rows={1} value={url} onChange={e => setUrl(e.target.value)} inputMode="url"
-                  placeholder="https://www.bilibili.com/video/BV… 或 https://youtu.be/…" autoFocus
-                  onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && extractLinks(url).length <= 1) { e.preventDefault(); if (url.trim()) addLink() } }} />
+                <textarea id="video-url" className="input grow link-box" rows={2} value={url} onChange={e => setUrl(e.target.value)} inputMode="url"
+                  placeholder="https://www.bilibili.com/video/BV… 或 https://youtu.be/…" autoFocus />
                 <button className="btn primary" disabled={busy || !url.trim()}>{busy ? '添加中…' : '添加'}</button>
               </div>
             </form>
