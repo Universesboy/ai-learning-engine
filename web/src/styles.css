@@ -838,3 +838,38 @@ h2 { font-weight: 700; }
   .ep-tabs button { padding: 6px 8px; }
   .note-btn { padding: 0 12px; }
 }
+
+/* ---- 主题 (topics, several per episode) and 选择 (bulk) ---- */
+.ep-topic { color: var(--accent); }
+.ep-topic.is-ai { color: var(--ink-3, var(--ink-2)); font-style: italic; }
+.topic-picker { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.topic-picker input, .bulk-add input, .topic-sum-edit input { min-width: 0; width: 12em; height: 32px; padding: 0 10px; border-radius: var(--r-s); border: 1px solid var(--line-strong); background: var(--bg-raised); color: var(--ink); font: inherit; }
+.topic-chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 4px 3px 10px; border-radius: 99px; background: var(--accent-soft); color: var(--accent); font-size: 13px; }
+.topic-chip a, .topic-chip .link-btn { color: inherit; }
+.topic-chip.is-new { border: 1px dashed var(--accent); }
+.topic-x { border: 0; background: none; color: inherit; cursor: pointer; font-size: 15px; line-height: 1; width: 24px; height: 24px; border-radius: 99px; opacity: .7; }
+.topic-x:hover { opacity: 1; background: color-mix(in srgb, var(--accent) 15%, transparent); }
+.topic-sum { display: flex; flex-wrap: wrap; gap: 6px; max-height: 220px; overflow: auto; }
+.topic-inline { margin-right: 8px; }
+.topic-src { margin-right: 8px; }
+.topic-sources summary { cursor: pointer; padding: 4px 0; }
+.topic-sources p { font-size: 13px; }
+.ep-source { display: inline-flex; align-items: center; gap: 6px; }
+.ep-organize { flex-wrap: wrap; gap: 8px 14px; }
+.ep-pick { width: 20px; height: 20px; flex: none; accent-color: var(--accent); }
+.ep-row.is-picking { cursor: pointer; }
+.ep-row.picked { background: var(--accent-soft); }
+.bulk-bar { position: sticky; bottom: 12px; z-index: 20; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; box-shadow: 0 6px 24px rgba(0,0,0,.12); }
+.bulk-add { flex: 1 1 260px; }
+.bulk-add input { flex: 1; width: auto; }
+@media (max-width: 760px) {
+  .bulk-bar { bottom: calc(68px + env(safe-area-inset-bottom)); }
+  .bulk-count { flex-basis: 100%; }
+}
+.filter-selects { flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.filter-selects .select.small { max-width: 44vw; }
+@media (min-width: 761px) {
+  .cat-bar .chips { flex-wrap: wrap; overflow: visible; }   /* many topics: show them all, not a hidden scroll */
+  .filters:has(.cat-bar) { flex-direction: column; align-items: stretch; }
+  .filters:has(.cat-bar) .cat-bar { flex: none; }
+}

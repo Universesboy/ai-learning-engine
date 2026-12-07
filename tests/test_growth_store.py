@@ -1,4 +1,4 @@
-"""个人成长 as data (migration 13): goals, skills, assessments, projects, reading reviews, links, the one-time
+"""个人成长 as data (migration 14): goals, skills, assessments, projects, reading reviews, links, the one-time
 import from the old Markdown files, and the guarantees that protect the learner's records. All data is made up."""
 import importlib
 import sqlite3
@@ -68,7 +68,7 @@ def test_migration_adds_tables_and_keeps_old_rows(tmp_path):
     notes.create(c, "旧想法")
     c.close()
     c = db.connect(p)  # re-open: nothing migrates again
-    assert c.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 13
+    assert c.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 14
     assert c.execute("SELECT count(*) FROM books").fetchone()[0] == 1
     n = c.execute("SELECT kind, review_id, body FROM notes").fetchone()
     assert (n["kind"], n["review_id"], n["body"]) == (None, None, "旧想法")

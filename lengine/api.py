@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
-from . import (annotations, assistant, crossbook, daily, dashboard, db, growth, growth_store, ingest, insights, knowledge, maintenance, mastery, media, notes, organize, pipeline, recall, records,
+from . import (annotations, assistant, crossbook, daily, dashboard, db, growth, growth_store, ingest, insights, knowledge, maintenance, mastery, media, notes, organize, pipeline, topics, recall, records,
                practice, profile, reader, relations, shelf, teacher, transcribe, visuals)
 from . import growth_import as growth_md
 from .llm import cost_usd, make_llm
@@ -1050,6 +1050,7 @@ class Ids(BaseModel):
     ids: list[int] | None = None
     type: str | None = None
     everything: bool = False
+    since: str | None = None   # 重新整理: when this run started (skips made since are not retried)
 
 
 def _type_or_none(type: str | None) -> str | None:
@@ -1126,6 +1127,118 @@ def media_category_accept(body: Ids):
 def media_category_dismiss(body: Ids):
     organize.dismiss(con, body.ids or [])
     return {"ok": True}
+
+
+# ---- episode topics (主题): several per episode, apart from 来源 (books.series) ------------------------
+class TopicTag(BaseModel):
+    ids: list[int]
+    add: list[str] = []
+    remove: list[str] = []
+
+
+class TopicSet(BaseModel):
+    names: list[str]
+
+
+class TopicSuggestedEdit(BaseModel):
+    old: str
+    new: str | None = None     # None drops the topic from every proposal
+
+
+def _topics(fn, *a, **k):
+    try:
+        return fn(*a, **k)
+    except topics.Exists as e:
+        raise HTTPException(409, str(e))
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except FileExistsError as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+
+@app.get("/api/media/topics")
+def media_topics(type: str | None = None, everything: bool = False):
+    """The learner's topics with counts, 来源 with counts, what AI 整理主题 would cover (count, estimate), and the
+    pending proposals."""
+    t = _type_or_none(type)
+    todo = topics.to_sort(con, t, everything=everything)
+    return {"topics": topics.topics(con), "untagged": topics.untagged(con), "sources": topics.sources(con),
+            "to_sort": len(todo), "estimate_usd": topics.estimate(len(todo)), "batch": topics.BATCH,
+            "suggestions": topics.suggestions(con, t)}
+
+
+@app.post("/api/media/topics")
+def media_topic_create(body: CategoryName):
+    return {"name": _topics(topics.create, con, body.name), "topics": topics.topics(con)}
+
+
+@app.patch("/api/media/topics")
+def media_topic_rename(body: CategoryRename):
+    return {**_topics(topics.rename, con, body.old, body.new, body.merge), "topics": topics.topics(con)}
+
+
+@app.post("/api/media/topics/delete")
+def media_topic_delete(body: CategoryName):
+    return {**_topics(topics.delete, con, body.name), "topics": topics.topics(con)}
+
+
+@app.post("/api/media/topics/order")
+def media_topic_order(body: Names):
+    topics.reorder(con, body.names)
+    return {"topics": topics.topics(con)}
+
+
+@app.post("/api/media/topics/tag")
+def media_topic_tag(body: TopicTag):
+    """Many episodes at once: add and/or remove topics (adding one an episode has changes nothing)."""
+    return {**_topics(topics.tag, con, body.ids, body.add, body.remove), "topics": topics.topics(con)}
+
+
+@app.put("/api/media/{book_id}/topics")
+def media_topic_set(book_id: int, body: TopicSet):
+    return {"topics": _topics(topics.set_topics, con, book_id, body.names)}
+
+
+@app.post("/api/media/topics/from-source")
+def media_topic_from_source(body: CategoryName):
+    """A 来源 that is really a topic becomes one: its episodes get the topic and lose the source."""
+    return {**_topics(topics.from_source, con, body.name), "topics": topics.topics(con)}
+
+
+@app.post("/api/media/topics/suggest")
+def media_topic_suggest(body: Ids):
+    """AI proposals for the given episodes, or the next batch of unsorted ones (the page loops with progress)."""
+    t = _type_or_none(body.type)
+    since = body.since or topics.now(con)
+    ids = body.ids if body.ids is not None else topics.to_sort(con, t, everything=body.everything, since=since)
+    ids = ids[:topics.BATCH]
+    try:
+        out = topics.suggest(con, llm(), ids)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(502, f"AI 整理主题失败：{str(e)[:200]}")
+    return {"suggestions": out, "since": since,
+            "remaining": len(topics.to_sort(con, t, everything=body.everything, since=since))}
+
+
+@app.post("/api/media/topics/accept")
+def media_topic_accept(body: Ids):
+    return {"accepted": topics.accept(con, body.ids, _type_or_none(body.type)), "topics": topics.topics(con)}
+
+
+@app.post("/api/media/topics/dismiss")
+def media_topic_dismiss(body: Ids):
+    topics.dismiss(con, body.ids or [])
+    return {"ok": True}
+
+
+@app.post("/api/media/topics/suggested")
+def media_topic_suggested(body: TopicSuggestedEdit):
+    """Before accepting: rename a proposed topic in every proposal, or drop it (new=null)."""
+    return _topics(topics.edit_suggested, con, body.old, body.new)
 
 
 class PlaylistIn(BaseModel):
@@ -1211,6 +1324,8 @@ def media_detail(book_id: int):
     book = {k: ep[k] for k in ("id", "title", "source_type", "series", "tier", "published_at", "duration_sec",
                                "external_url", "transcript_status", "media_note", "media_mime")}
     book["suggestion"] = organize.suggestion(ep.get("series_suggestion"))
+    book["topics"] = topics.of(con, [book_id]).get(book_id, [])
+    book["topic_suggestion"] = topics.suggestion(ep.get("topic_suggestion"))
     book["playlists"] = organize.memberships(con, book_id)
     book["media_url"] = media.media_url(ep)
     book["embed"] = {"kind": ep["embed_kind"], "id": ep["embed_id"]} if ep.get("embed_kind") else None

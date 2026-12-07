@@ -1,5 +1,5 @@
 """个人成长 data: goals, skills and their assessments, practical projects, reading reviews, and the links between
-them (migration 13).
+them (migration 14).
 
 Rules every function here keeps:
 - The learner's words live in notes (versioned, never hard deleted); this module only points at them.

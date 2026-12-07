@@ -52,6 +52,18 @@ export interface EpisodeSummary {
   external_url: string | null; position_sec: number | null; completed_at: string | null; listened_at: string | null
   listened: number | null; concepts: number; concepts_started: number; chapters: number; chapters_mapped: number
   suggestion: CategorySuggestion | null
+  topics: string[]; topic_suggestion: TopicSuggestion | null
+}
+
+/** 主题: several per episode, apart from 来源 (series). Counts per kind. */
+export interface TopicCount { name: string; podcast: number; video: number }
+export interface SourceCount { name: string | null; podcast: number; video: number }
+export interface TopicSuggestion { topics: string[]; reason: string }
+export interface TopicSuggestionRow { book_id: number; title: string; source_type: SourceType; source: string | null; current: string[]; topics: string[]; new: string[]; reason: string }
+export interface TopicInfo {
+  topics: TopicCount[]; untagged: { podcast: number; video: number }; sources: SourceCount[]
+  to_sort: number; estimate_usd: number; batch: number
+  suggestions: { count: number; topics: { name: string; count: number; new: boolean }[]; rows: TopicSuggestionRow[] }
 }
 
 /** 分类: the learner's own names; name null is the 未分类 row. Counts per kind. */
@@ -81,6 +93,7 @@ export interface EpisodeDetail {
     duration_sec: number | null; external_url: string | null; transcript_status: string | null; media_note: string | null
     media_mime: string | null; media_url: string | null; embed: { kind: 'youtube' | 'bilibili'; id: string } | null
     suggestion: CategorySuggestion | null; playlists: number[]
+    topics: string[]; topic_suggestion: TopicSuggestion | null
   }
   transcribe: { available: boolean; estimate_usd: number | null; status: 'running' | 'done' | 'failed' | null; error: string | null } | null
   notes: Note[]
