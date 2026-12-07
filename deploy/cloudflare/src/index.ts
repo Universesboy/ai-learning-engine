@@ -94,6 +94,74 @@ export default {
     if (path.startsWith("/api/upload/") || path === "/api/voice/transcribe") {
       return handleUpload(request, env, path);
     }
-    return getContainer(env.ENGINE).fetch(request);
+    const response = await getContainer(env.ENGINE).fetch(request);
+    const reason = response.status >= 500 ? await transientReason(response) : null;
+    return reason ? startingResponse(request, reason) : response;
   },
 } satisfies ExportedHandler<Env>;
+
+// While the container starts (it restores the database first) or shuts down (it saves the fast copy),
+// @cloudflare/containers answers 500/503 with one of these texts (dist/lib/container.js): no instance yet, the
+// connection dropped, or the port did not answer while starting. Pages get a "waking up" page that reloads itself;
+// other requests get 503 with Retry-After. A container that crashes during the port check can still produce
+// "not listening", so the page stops reloading after 8 minutes and shows the platform's text. Anything else (an exit
+// reported with its code, an error on a request to a running app) passes through unchanged.
+const STARTING_HINTS = ["not listening", "did not start after", "timeout", "timed out"];
+
+async function transientReason(response: Response): Promise<string | null> {
+  const text = (await response.clone().text()).slice(0, 300);
+  const lower = text.toLowerCase();
+  const transient =
+    text.startsWith("There is no Container instance") ||
+    text.startsWith("Container suddenly disconnected") ||
+    (text.startsWith("Failed to start container") && STARTING_HINTS.some((hint) => lower.includes(hint))) ||
+    (text.startsWith("Error proxying request to container") && lower.includes("not listening"));
+  return transient ? text : null;
+}
+
+function startingResponse(request: Request, reason: string): Response {
+  const headers = { "Retry-After": "5", "Cache-Control": "no-store" };
+  const wantsPage = request.method === "GET" && (request.headers.get("accept") ?? "").includes("text/html");
+  if (!wantsPage) {
+    return Response.json({ detail: "正在唤醒，请几秒后重试" }, { status: 503, headers });
+  }
+  const page = STARTING_PAGE.replace("{{reason}}", () => escapeHtml(reason.split("\n")[0]));
+  return new Response(page, { status: 503, headers: { ...headers, "Content-Type": "text/html; charset=utf-8" } });
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
+// Reloads every 5 s. One wait is the run of these pages with less than 2 minutes between them (a reload can take
+// ~35 s while the platform waits for the port); after 8 minutes of one wait it stops and says so. Storage errors
+// or no JavaScript fall back to a plain reload (the <noscript> refresh).
+const STARTING_PAGE = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>正在唤醒</title>
+<noscript><meta http-equiv="refresh" content="5"></noscript><style>
+body{margin:0;min-height:100vh;display:grid;place-items:center;font:16px/1.6 -apple-system,system-ui,sans-serif;
+background:#faf8f5;color:#2b2a28}main{max-width:22rem;padding:2rem;text-align:center}
+h1{font-size:1.25rem;margin:0 0 .5rem}p{margin:0;color:#6b675f}small{display:block;margin-top:1.5rem;color:#9a958b;
+font-size:.75rem;word-break:break-word}
+@media (prefers-color-scheme:dark){body{background:#1c1b19;color:#ece8e1}p{color:#a8a296}}
+</style></head><body><main><h1 id="t">正在唤醒学习引擎</h1>
+<p id="m">闲置一阵后会休眠，唤醒通常需要半分钟左右。页面会自动刷新。</p><small>{{reason}}</small></main>
+<script>
+var waited = 0;
+try {
+  var now = Date.now(), last = Number(sessionStorage.getItem("wake-last") || 0);
+  var since = now - last > 120000 ? now : Number(sessionStorage.getItem("wake-since") || now);
+  waited = now - since;
+  if (waited > 480000) {
+    sessionStorage.removeItem("wake-since"); sessionStorage.removeItem("wake-last");   // a manual refresh starts over
+  } else {
+    sessionStorage.setItem("wake-since", String(since)); sessionStorage.setItem("wake-last", String(now));
+  }
+} catch (e) {}
+if (waited > 480000) {
+  document.getElementById("t").textContent = "启动比平时久很多";
+  document.getElementById("m").textContent = "已经等了 8 分钟，可能出错了。下面是平台返回的原因；过一会儿手动刷新再试。";
+} else {
+  setTimeout(function () { location.reload(); }, 5000);
+}
+</script></body></html>`;
