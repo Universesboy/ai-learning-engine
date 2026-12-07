@@ -27,7 +27,7 @@ from starlette.routing import Match
 
 LENGINE = Path(__file__).resolve().parent.parent / "lengine"
 PARAM = re.compile(r"\{(\w+)(?::(\w+))?\}")
-HTTP = {"get", "post", "put", "patch", "delete"}
+HTTP = {"get", "post", "put", "patch", "delete", "api_route"}
 
 
 def _table(tmp_path, monkeypatch):
@@ -81,7 +81,7 @@ def _written_routes() -> int:
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 n += sum(isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and d.func.attr in HTTP
-                         and isinstance(d.func.value, ast.Name) and d.func.value.id in ("app", "router")
+                         and isinstance(d.func.value, ast.Name)      # whatever the router is called
                          for d in node.decorator_list)
     return n
 
@@ -138,8 +138,21 @@ def _undefined_globals(path: Path) -> list[str]:
             walk(child)
 
     walk(top)
+    tree = ast.parse(src)
+    # `from __future__ import annotations` keeps annotations as text, so the pass above does not see
+    # them; FastAPI and pydantic still look them up in the module when the app loads or a route runs.
+    for node in ast.walk(tree):
+        notes = []
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            a = node.args
+            notes = [x.annotation for x in [*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg] if x]
+            notes.append(node.returns)
+        elif isinstance(node, ast.ClassDef):
+            notes = [x.annotation for x in node.body if isinstance(x, ast.AnnAssign)]
+        for note in filter(None, notes):
+            missing |= {n.id for n in ast.walk(note) if isinstance(n, ast.Name) and n.id not in bound}
     lines = {}
-    for node in ast.walk(ast.parse(src)):
+    for node in ast.walk(tree):
         if isinstance(node, ast.Name) and node.id in missing:
             lines[node.id] = min(node.lineno, lines.get(node.id, node.lineno))
     return [f"{path.name}:{lines.get(name, '?')} {name}" for name in sorted(missing)]
