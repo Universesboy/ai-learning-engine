@@ -39,8 +39,8 @@ def log(msg: str) -> None:
     print(f"[fastdb] {time.strftime('%H:%M:%S', time.gmtime())} {msg}", flush=True)
 
 
-def run(*args: str, check: bool = True, capture: bool = False, timeout: int = 60) -> subprocess.CompletedProcess:
-    """Small calls get a minute; a stalled R2 must not hold a start for long before the fallback."""
+def run(*args: str, check: bool = True, capture: bool = False, timeout: int = 30) -> subprocess.CompletedProcess:
+    """Small calls get 30 s: a stalled R2 must not hold a start for long before the fallback."""
     return subprocess.run(args, check=check, text=True, capture_output=capture, timeout=timeout)
 
 
@@ -58,6 +58,13 @@ def replica_txid(db: Path) -> int | None:
     return max(int(f["max_txid"], 16) for f in files)
 
 
+def drop_marker() -> None:
+    try:
+        run("rclone", "deletefile", remote("marker.json"), "--log-level", "ERROR", check=False)
+    except subprocess.SubprocessError as e:
+        log(f"could not delete the marker: {e}")
+
+
 def fold_wal(db: Path) -> bool:
     """Checkpoint the WAL into the database file; the last connection to close removes the WAL."""
     con = sqlite3.connect(str(db))
@@ -73,7 +80,7 @@ def save(db: Path) -> int:
     if not db.exists():
         log("no database, nothing to save")
         return 1
-    run("rclone", "deletefile", remote("marker.json"), "--log-level", "ERROR", check=False)
+    drop_marker()
     if not fold_wal(db):
         log("WAL could not be folded into the database; not saving")
         return 1
@@ -93,7 +100,7 @@ def save(db: Path) -> int:
         marker = {"sha256": digest.hexdigest(), "size": size, "txid": f"{txid:016x}",
                   "saved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         subprocess.run(["rclone", "rcat", remote("marker.json"), "--log-level", "ERROR"],
-                       input=json.dumps(marker), text=True, check=True, timeout=60)
+                       input=json.dumps(marker), text=True, check=True, timeout=30)
     except subprocess.SubprocessError as e:
         log(f"upload failed: {e}")
         return 1
@@ -121,9 +128,9 @@ def load(db: Path) -> int:
         return 1
     gz, part = Path("/tmp/fast-engine.db.gz"), Path(f"{db}.fast-part")
     try:
-        # 300 s covers ~1 GB even at a slow 4 MB/s; litestream restore is the better bet past that.
+        # 120 s is ~3 MB/s for a 350 MB copy; slower than that, litestream restore is the better bet.
         run("rclone", "copyto", remote("engine.db.gz"), str(gz), "--multi-thread-streams", "8",
-            "--log-level", "ERROR", timeout=300)
+            "--log-level", "ERROR", timeout=120)
         digest, size = hashlib.sha256(), 0
         with gzip.open(gz, "rb") as src, part.open("wb") as out:
             while chunk := src.read(CHUNK):
@@ -142,7 +149,7 @@ def load(db: Path) -> int:
         return 1
     # One use only. If this start dies early, the TXID check above still refuses the copy once Litestream has
     # replicated anything, so a failed delete is not fatal.
-    run("rclone", "deletefile", remote("marker.json"), "--log-level", "ERROR", check=False)
+    drop_marker()
     os.replace(part, db)
     log(f"restored {size} bytes from the fast copy, txid {want_txid:016x}")
     return 0

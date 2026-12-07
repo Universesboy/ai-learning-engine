@@ -101,16 +101,20 @@ export default {
 } satisfies ExportedHandler<Env>;
 
 // While the container starts (it restores the database first) or shuts down (it saves the fast copy),
-// @cloudflare/containers answers 500/503 with one of these texts (dist/lib/container.js): the port did not answer
-// within 20 s, no instance yet, or the connection dropped. Pages get a "waking up" page that reloads itself; other
-// requests get 503 with Retry-After. Any other failure (an entrypoint that exits, an app error) passes through as is.
+// @cloudflare/containers answers 500/503 with one of these texts (dist/lib/container.js): no instance yet, the
+// connection dropped, or the port did not answer in time. Pages get a "waking up" page that reloads itself; other
+// requests get 503 with Retry-After. A container that crashes on start produces the same texts, so the page stops
+// reloading after 8 minutes (longer than the slowest normal start) and shows the platform's text. Anything else,
+// such as an error from the app itself, passes through unchanged.
+const STARTING_HINTS = ["not listening", "did not start after", "timeout", "timed out", "exited before we could"];
+
 async function transientReason(response: Response): Promise<string | null> {
   const text = (await response.clone().text()).slice(0, 300);
   const transient =
     text.startsWith("There is no Container instance") ||
     text.startsWith("Container suddenly disconnected") ||
     ((text.startsWith("Failed to start container") || text.startsWith("Error proxying request to container")) &&
-      (text.includes("not listening") || text.includes("did not start after")));
+      STARTING_HINTS.some((hint) => text.toLowerCase().includes(hint)));
   return transient ? text : null;
 }
 
@@ -120,7 +124,7 @@ function startingResponse(request: Request, reason: string): Response {
   if (!wantsPage) {
     return Response.json({ detail: "正在唤醒，请几秒后重试" }, { status: 503, headers });
   }
-  const page = STARTING_PAGE.replace("{{reason}}", escapeHtml(reason.split("\n")[0]));
+  const page = STARTING_PAGE.replace("{{reason}}", () => escapeHtml(reason.split("\n")[0]));
   return new Response(page, { status: 503, headers: { ...headers, "Content-Type": "text/html; charset=utf-8" } });
 }
 
@@ -128,11 +132,12 @@ function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }
 
-// Reloads every 5 s for up to 5 minutes (per tab; a wait ends when this page has
-// not been shown for 30 s), then stops and says
-// so, so a container that never comes up does not leave the page reloading forever.
+// Reloads every 5 s. One wait is the run of these pages with less than 2 minutes between them (a reload can take
+// ~35 s while the platform waits for the port); after 8 minutes of one wait it stops and says so. Storage errors
+// or no JavaScript fall back to a plain reload (the <noscript> refresh).
 const STARTING_PAGE = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>正在唤醒</title><style>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>正在唤醒</title>
+<noscript><meta http-equiv="refresh" content="5"></noscript><style>
 body{margin:0;min-height:100vh;display:grid;place-items:center;font:16px/1.6 -apple-system,system-ui,sans-serif;
 background:#faf8f5;color:#2b2a28}main{max-width:22rem;padding:2rem;text-align:center}
 h1{font-size:1.25rem;margin:0 0 .5rem}p{margin:0;color:#6b675f}small{display:block;margin-top:1.5rem;color:#9a958b;
@@ -141,13 +146,20 @@ font-size:.75rem;word-break:break-word}
 </style></head><body><main><h1 id="t">正在唤醒学习引擎</h1>
 <p id="m">闲置一阵后会休眠，唤醒通常需要半分钟左右。页面会自动刷新。</p><small>{{reason}}</small></main>
 <script>
-var now = Date.now(), last = Number(sessionStorage.getItem("wake-last") || 0);
-var since = now - last > 30000 ? now : Number(sessionStorage.getItem("wake-since") || now);
-sessionStorage.setItem("wake-since", String(since));
-sessionStorage.setItem("wake-last", String(now));
-if (now - since > 300000) {
+var waited = 0;
+try {
+  var now = Date.now(), last = Number(sessionStorage.getItem("wake-last") || 0);
+  var since = now - last > 120000 ? now : Number(sessionStorage.getItem("wake-since") || now);
+  waited = now - since;
+  if (waited > 480000) {
+    sessionStorage.removeItem("wake-since"); sessionStorage.removeItem("wake-last");   // a manual refresh starts over
+  } else {
+    sessionStorage.setItem("wake-since", String(since)); sessionStorage.setItem("wake-last", String(now));
+  }
+} catch (e) {}
+if (waited > 480000) {
   document.getElementById("t").textContent = "启动比平时久很多";
-  document.getElementById("m").textContent = "已经等了 5 分钟，可能出错了。下面是平台返回的原因；稍后手动刷新再试。";
+  document.getElementById("m").textContent = "已经等了 8 分钟，可能出错了。下面是平台返回的原因；过一会儿手动刷新再试。";
 } else {
   setTimeout(function () { location.reload(); }, 5000);
 }
