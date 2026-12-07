@@ -98,6 +98,30 @@ fi
 if [ -n "${REMOTE:-}" ]; then
   litestream restore -config /etc/litestream.yml -if-db-not-exists -if-replica-exists "$DATA/engine.db"
   rclone copy "$REMOTE" "$DATA" $FILES --log-level ERROR
+  # A new version that migrates the database first keeps a full copy of it in R2 (backups/), because the
+  # app's own pre-migration backup lands on this disk, which is wiped on sleep. No copy, no start: the data in
+  # R2 stays as it was and the previous version can be deployed again.
+  SNAP=$(python - "$DATA/engine.db" /tmp/pre-migration.db <<'PY'
+import os, sqlite3, sys
+from datetime import datetime, timezone
+from lengine.db import SCHEMA_VERSION
+src, dest = sys.argv[1:3]
+if os.path.exists(src):
+    con = sqlite3.connect(src)
+    version = con.execute("PRAGMA user_version").fetchone()[0]
+    has_data = con.execute("SELECT count(*) FROM sqlite_master WHERE name='books'").fetchone()[0]
+    if has_data and version < SCHEMA_VERSION:
+        with sqlite3.connect(dest) as out:
+            con.backup(out)
+        print(f"engine-v{version}-to-v{SCHEMA_VERSION}-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}.db")
+PY
+  )
+  if [ -n "$SNAP" ]; then
+    rclone copyto /tmp/pre-migration.db "r2:${R2_BUCKET}/backups/$SNAP" --log-level ERROR \
+      || { echo "pre-migration backup to R2 failed; not starting"; exit 1; }
+    rm -f /tmp/pre-migration.db
+    echo "pre-migration backup: backups/$SNAP"
+  fi
   litestream replicate -config /etc/litestream.yml \
     -exec "uvicorn lengine.api:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips=*" &
 else

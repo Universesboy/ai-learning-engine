@@ -17,8 +17,9 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
-from . import (annotations, assistant, crossbook, daily, dashboard, db, growth, ingest, insights, knowledge, maintenance, mastery, media, notes, organize, pipeline, topics, recall, records,
+from . import (annotations, assistant, crossbook, daily, dashboard, db, growth, growth_store, ingest, insights, knowledge, maintenance, mastery, media, notes, organize, pipeline, topics, recall, records,
                practice, profile, reader, relations, shelf, teacher, transcribe, visuals)
+from . import growth_import as growth_md
 from .llm import cost_usd, make_llm
 
 DATA = Path(os.environ.get("ENGINE_DATA", "data"))
@@ -274,6 +275,8 @@ def delete_book(book_id: int, force: bool = False):
         raise HTTPException(409, "这本书正在处理中，等处理停下后再删除")
     # learning history and the learner's highlights/notes (a reprocess keeps those, a delete would orphan them)
     n = pipeline.learning_history(con, book_id) + len(annotations.for_source(con, book_id=book_id))
+    # 个人成长 阅读复盘 keep their own title and notes when the source goes (the link to it becomes empty)
+    n += con.execute("SELECT count(*) FROM reading_reviews WHERE book_id=? AND deleted_at IS NULL", (book_id,)).fetchone()[0]
     if n and not force:
         raise HTTPException(409, f"这本书已有 {n} 条学习记录，删除后无法恢复")
     src = _pdf_path(book_id)
@@ -284,12 +287,16 @@ def delete_book(book_id: int, force: bool = False):
     con.execute("DELETE FROM job_stages WHERE job_id IN (SELECT id FROM jobs WHERE book_id=?)", (book_id,))
     con.execute("DELETE FROM jobs WHERE book_id=?", (book_id,))
     con.execute("DELETE FROM books WHERE id=?", (book_id,))
+    con.execute("UPDATE links SET deleted_at=coalesce(deleted_at, datetime('now')) "
+                "WHERE (a_kind='book' AND a_id=?) OR (b_kind='book' AND b_id=?)", (book_id, book_id))
     con.execute("DELETE FROM merged_files WHERE book_id=?", (book_id,))
     con.execute("DELETE FROM media_cues WHERE book_id=?", (book_id,))   # episodes: subtitles and listening position
     con.execute("DELETE FROM playback WHERE book_id=?", (book_id,))
     # its highlights and notes go to the bin with it (soft: never hard-deleted), in the same commit as the book
     for rid in records:
         annotations.set_deleted(con, rid, True, commit=False)
+        con.execute("UPDATE links SET deleted_at=coalesce(deleted_at, datetime('now')) "
+                    "WHERE (a_kind='annotation' AND a_id=?) OR (b_kind='annotation' AND b_id=?)", (rid, rid))
     con.commit()
     for f in ([src] if src else []) + merged_srcs:  # a collection also owns the files merged into it
         if (DATA / "books").resolve() in f.resolve().parents:  # only the app's own copy
@@ -773,6 +780,225 @@ async def growth_import(files: list[UploadFile]):
     except growth.GrowthError as e:
         raise HTTPException(400, str(e))
     return {"saved": saved, "skipped": len(skipped), "skipped_names": skipped[:20], **growth.tree(DATA / "growth")}
+
+
+# ---- 个人成长 data (goals, skills, projects, reading reviews) ------------------------------------------------
+def _g(fn, *args, **kw):
+    """Runs a growth_store call, turning its errors into the status codes the page shows."""
+    try:
+        return fn(*args, **kw)
+    except growth_store.GrowthDataError as e:
+        raise HTTPException(422, str(e))
+    except KeyError:
+        raise HTTPException(404, "没有这条记录")
+
+
+GROWTH_ENTITIES = ("goal", "skill", "project", "task", "review")
+
+
+@app.get("/api/growth/data")
+def growth_data():
+    return growth_store.snapshot(con)
+
+
+@app.get("/api/growth/import-md")
+def growth_import_preview():
+    """What the one-time move from the old Markdown files would create; nothing is written."""
+    return growth_md.preview(con, DATA / "growth")
+
+
+@app.post("/api/growth/import-md")
+def growth_import_apply():
+    return _g(growth_md.apply, con, DATA / "growth")
+
+
+@app.post("/api/growth/goals")
+def growth_goal_create(body: dict):
+    return _g(growth_store.create_goal, con, body)
+
+
+@app.patch("/api/growth/goals/{goal_id}")
+def growth_goal_update(goal_id: int, body: dict):
+    return _g(growth_store.update_goal, con, goal_id, body)
+
+
+@app.post("/api/growth/skills")
+def growth_skill_create(body: dict):
+    return _g(growth_store.create_skill, con, body)
+
+
+@app.get("/api/growth/skills/{skill_id}")
+def growth_skill(skill_id: int):
+    return _g(growth_store.skill, con, skill_id)
+
+
+@app.patch("/api/growth/skills/{skill_id}")
+def growth_skill_update(skill_id: int, body: dict):
+    return _g(growth_store.update_skill, con, skill_id, body)
+
+
+class Assessment(BaseModel):
+    level: int
+    evidence_type: str
+    evidence_kind: str | None = None
+    evidence_id: int | None = None
+    note: str | None = None
+    assessed_on: str | None = None
+
+
+@app.post("/api/growth/skills/{skill_id}/assess")
+def growth_skill_assess(skill_id: int, body: Assessment):
+    """A confirmed assessment by the learner (an AI proposal reaches here only through the learner's OK)."""
+    return _g(growth_store.assess, con, skill_id, body.level, body.evidence_type, evidence_kind=body.evidence_kind,
+              evidence_id=body.evidence_id, note=body.note, assessed_on=body.assessed_on)
+
+
+@app.post("/api/growth/projects")
+def growth_project_create(body: dict):
+    return _g(growth_store.create_project, con, body)
+
+
+@app.get("/api/growth/projects/{project_id}")
+def growth_project(project_id: int):
+    return _g(growth_store.project, con, project_id)
+
+
+@app.patch("/api/growth/projects/{project_id}")
+def growth_project_update(project_id: int, body: dict):
+    return _g(growth_store.update_project, con, project_id, body)
+
+
+@app.post("/api/growth/projects/{project_id}/tasks")
+def growth_task_create(project_id: int, body: dict):
+    return _g(growth_store.add_task, con, project_id, body)
+
+
+@app.patch("/api/growth/tasks/{task_id}")
+def growth_task_update(task_id: int, body: dict):
+    return _g(growth_store.update_task, con, task_id, body)
+
+
+@app.post("/api/growth/projects/{project_id}/results")
+def growth_result_create(project_id: int, body: dict):
+    return _g(growth_store.add_result, con, project_id, body)
+
+
+@app.get("/api/growth/reviews")
+def growth_reviews(q: str = "", domain: str | None = None):
+    return growth_store.list_reviews(con, q, domain)
+
+
+class ReviewCreate(BaseModel):
+    book_id: int | None = None     # an existing book or article
+    title: str | None = None       # ... or a new article: title, link, author, the text read (often an excerpt)
+    url: str | None = None
+    author: str | None = None
+    text: str | None = None
+    read_on: str | None = None
+    domain: str | None = None
+    topic: str | None = None
+
+
+@app.post("/api/growth/reviews")
+def growth_review_create(body: ReviewCreate):
+    """A reading review. A new article is matched to an existing source by link or title first, so the same
+    article is never created twice."""
+    def run():
+        book_id = body.book_id
+        created = False
+        fields = {k: v for k, v in (("read_on", body.read_on), ("domain", body.domain), ("topic", body.topic)) if v is not None}
+        growth_store.check_review_fields(fields)  # a bad date must not leave a new article behind
+        if book_id is None:
+            src = growth_store.add_article(con, DATA, title=body.title or "", url=body.url, author=body.author, text=body.text)
+            book_id, created = src["book_id"], src["created"]
+        return {**growth_store.create_review(con, book_id, fields), "source_created": created}
+    return _g(run)
+
+
+@app.get("/api/growth/reviews/{review_id}")
+def growth_review(review_id: int):
+    return _g(growth_store.review, con, review_id)
+
+
+@app.patch("/api/growth/reviews/{review_id}")
+def growth_review_update(review_id: int, body: dict):
+    return _g(growth_store.update_review, con, review_id, body)
+
+
+class ReviewNote(BaseModel):
+    body: str
+    kind: str = "note"         # note (我的笔记) or reflection (我的思考)
+    title: str | None = None
+    tags: list[str] = []
+
+
+@app.post("/api/growth/reviews/{review_id}/notes")
+def growth_review_note(review_id: int, body: ReviewNote):
+    def run():
+        try:
+            return growth_store.add_review_note(con, review_id, body.body, body.kind, body.title, body.tags)
+        except notes.NoteError as e:
+            raise growth_store.GrowthDataError(str(e))
+    return _g(run)
+
+
+class JournalEntry(BaseModel):
+    body: str
+    title: str | None = None
+    tags: list[str] = []
+    kind: str = "journal"      # journal or weekly
+
+
+@app.post("/api/growth/journal")
+def growth_journal(body: JournalEntry):
+    def run():
+        try:
+            return growth_store.add_journal(con, body.body, body.title, body.tags, body.kind)
+        except notes.NoteError as e:
+            raise growth_store.GrowthDataError(str(e))
+    return _g(run)
+
+
+class GrowthLink(BaseModel):
+    a_kind: str
+    a_id: int
+    b_kind: str
+    b_id: int
+    type: str = "related"
+    note: str | None = None
+
+
+@app.post("/api/growth/links")
+def growth_link(body: GrowthLink):
+    return _g(growth_store.link, con, body.a_kind, body.a_id, body.b_kind, body.b_id, body.type, body.note)
+
+
+@app.post("/api/growth/links/{link_id}/delete")
+def growth_unlink(link_id: int):
+    _g(growth_store.unlink, con, link_id)
+    return {"ok": True}
+
+
+class Flag(BaseModel):
+    on: bool = True
+
+
+@app.post("/api/growth/{entity}/{row_id}/archive")
+def growth_archive(entity: str, row_id: int, body: Flag):
+    return _g(growth_store.set_archived, con, entity, row_id, body.on)
+
+
+@app.post("/api/growth/{entity}/{row_id}/delete")
+def growth_delete(entity: str, row_id: int, body: Flag):
+    """Soft delete (on=false restores); linked notes and highlights are never touched."""
+    return _g(growth_store.set_deleted, con, entity, row_id, body.on)
+
+
+@app.get("/api/growth/{entity}/{row_id}/history")
+def growth_history(entity: str, row_id: int):
+    if entity not in GROWTH_ENTITIES:
+        raise HTTPException(404, "没有这种记录")
+    return growth_store.history(con, entity, row_id)
 
 
 # ---- podcasts and videos ------------------------------------------------------------------------------
