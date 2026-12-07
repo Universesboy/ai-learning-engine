@@ -228,7 +228,9 @@ def import_episode(con: sqlite3.Connection, entry: dict, cues: list[Cue] | None)
     if not ext:
         raise ValueError("缺少 external_id")
     key = safe_key(entry["media_key"]) if entry.get("media_key") else None
-    usable = bool(cues) and looks_chinese(cues)
+    # a catalogue may say the speech is English ("lang": "en"): then English subtitles are the transcript, not a
+    # mislabeled track of Chinese speech
+    usable = bool(cues) and (str(entry.get("lang") or "").lower().split("-")[0] == "en" or looks_chinese(cues))
     old = find_episode(con, st, ext)
     warnings: list[str] = []
     if cues and not usable:
@@ -278,6 +280,7 @@ def import_episode(con: sqlite3.Connection, entry: dict, cues: list[Cue] | None)
         vals = [st, ext, "book", "general", "ready", "importing", entry.get("media_path"), *meta.values()]
         book_id = con.execute(f"INSERT INTO books({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})", vals).lastrowid
         status = "imported"
+    _set_embed(con, book_id, entry)
     if not usable:
         con.execute("UPDATE books SET transcript_status='pending', page_count=0 WHERE id=?", (book_id,))
         con.commit()
@@ -414,6 +417,19 @@ def search(con, query: str, source_type: str | None = None, k: int = 30) -> list
     return hits
 
 
+def _set_embed(con, book_id: int, entry: dict) -> None:
+    """A catalogued video with no file of its own plays embedded when its link is a YouTube or Bilibili page
+    (what a pasted link gets in register_link). Anything else is left as it is."""
+    if entry.get("source_type") != "video" or entry.get("media_key") or entry.get("media_path") or not entry.get("external_url"):
+        return
+    try:
+        link = parse_video_link(entry["external_url"])
+    except ValueError:
+        return
+    con.execute("UPDATE books SET embed_kind=?, embed_id=? WHERE id=?",   # the same values a pasted link stores
+                (link["kind"], link["id"] + (f"?p={link['page']}" if link["page"] else ""), book_id))
+
+
 def manifest_json(entries: list[dict]) -> str:
     return j({"version": 1, "episodes": entries})
 
@@ -465,7 +481,7 @@ def import_bundle(con: sqlite3.Connection, blob: bytes) -> dict:
         if not isinstance(e, dict) or not e.get("external_id"):
             raise ValueError("manifest.json 里有缺少 external_id 的条目")
         e = {k: e.get(k) for k in ("source_type", "external_id", "title", "published_at", "tier", "series",
-                                   "duration_sec", "external_url", "media_key", "media_mime")}
+                                   "duration_sec", "external_url", "media_key", "media_mime", "lang")}
         entries.append(e)
     return import_manifest(con, entries, lambda e: subs.get(str(e["external_id"])))
 
