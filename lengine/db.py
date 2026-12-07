@@ -434,10 +434,136 @@ def _m12_record_review(con) -> None:
                 "BEGIN SELECT RAISE(ABORT, '回顾记录只追加'); END")
 
 
+def _m13_growth_system(con) -> None:
+    """个人成长 as data instead of Markdown: goals (short / mid / long term, a tree), skills (a tree the learner
+    extends), confirmed skill assessments, practical projects with tasks and results, and reading reviews (one
+    reading of one source, a books row; article is a new source_type). The learner's own words stay in notes
+    (notes.kind says note / reflection / journal / weekly, notes.review_id ties a note to a reading review),
+    AI output stays in ai_outputs, and every relation between records goes through links.
+
+    Goals, skills, projects and reviews are only archived or soft deleted. growth_changes logs every field edit
+    (old and new value), skill_assessments and project_results only take new rows, and an AI suggestion keeps
+    its decision once made: all enforced by triggers. source_ref is the stable key of an imported row, so
+    running the one-time import from the old Markdown files again finds what it made before."""
+    _add_column(con, "notes", "kind", "TEXT")          # NULL = an existing 边听边记 note
+    _add_column(con, "notes", "title", "TEXT")
+    _add_column(con, "notes", "review_id", "INTEGER")
+    _script(con, """
+    CREATE TABLE IF NOT EXISTS growth_goals (
+      id INTEGER PRIMARY KEY,
+      parent_id INTEGER REFERENCES growth_goals(id),
+      horizon TEXT NOT NULL CHECK (horizon IN ('short','mid','long')),
+      title TEXT NOT NULL, description TEXT, why TEXT, done_criteria TEXT,
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('planned','active','paused','done')),
+      priority INTEGER NOT NULL DEFAULT 0,
+      start_on TEXT, due_on TEXT,
+      source_ref TEXT UNIQUE,
+      created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')),
+      archived_at TEXT, deleted_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_growth_goals_parent ON growth_goals(parent_id);
+    CREATE TABLE IF NOT EXISTS growth_skills (
+      id INTEGER PRIMARY KEY,
+      parent_id INTEGER REFERENCES growth_skills(id),
+      name TEXT NOT NULL, definition TEXT,
+      knowledge TEXT NOT NULL DEFAULT '[]',
+      focus TEXT CHECK (focus IS NULL OR focus IN ('active','next','candidate','paused')),
+      sort INTEGER NOT NULL DEFAULT 0,
+      source_ref TEXT UNIQUE,
+      created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')),
+      archived_at TEXT, deleted_at TEXT
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_growth_skills_name ON growth_skills(coalesce(parent_id, 0), lower(name))
+      WHERE deleted_at IS NULL;
+    CREATE TABLE IF NOT EXISTS skill_assessments (
+      id INTEGER PRIMARY KEY,
+      skill_id INTEGER NOT NULL REFERENCES growth_skills(id),
+      level INTEGER NOT NULL CHECK (level BETWEEN 1 AND 7),
+      evidence_type TEXT NOT NULL CHECK (evidence_type IN
+        ('self','recall','case','exercise','project','feedback','review')),
+      evidence_kind TEXT, evidence_id INTEGER, note TEXT,
+      source TEXT NOT NULL DEFAULT 'user' CHECK (source IN ('user','ai_confirmed','import')),
+      assessed_on TEXT NOT NULL DEFAULT (date('now')),
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_skill_assessments ON skill_assessments(skill_id, created_at);
+    CREATE TABLE IF NOT EXISTS growth_projects (
+      id INTEGER PRIMARY KEY,
+      name TEXT NOT NULL, objective TEXT,
+      success_metrics TEXT NOT NULL DEFAULT '[]',
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('planned','active','paused','done')),
+      start_on TEXT, due_on TEXT,
+      lessons_note_id INTEGER REFERENCES notes(id),
+      source_ref TEXT UNIQUE,
+      created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')),
+      archived_at TEXT, deleted_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS project_tasks (
+      id INTEGER PRIMARY KEY,
+      project_id INTEGER NOT NULL REFERENCES growth_projects(id),
+      title TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo','doing','done')),
+      deliverable TEXT, evidence TEXT,
+      sort INTEGER NOT NULL DEFAULT 0, done_at TEXT,
+      source_ref TEXT UNIQUE,
+      created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')), deleted_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_project_tasks ON project_tasks(project_id, sort);
+    CREATE TABLE IF NOT EXISTS project_results (
+      id INTEGER PRIMARY KEY,
+      project_id INTEGER NOT NULL REFERENCES growth_projects(id),
+      metric TEXT NOT NULL, value REAL, value_text TEXT, note TEXT,
+      recorded_on TEXT NOT NULL DEFAULT (date('now')),
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_project_results ON project_results(project_id, recorded_on);
+    CREATE TABLE IF NOT EXISTS reading_reviews (
+      id INTEGER PRIMARY KEY,
+      book_id INTEGER REFERENCES books(id) ON DELETE SET NULL,
+      source_title TEXT NOT NULL,
+      read_on TEXT, domain TEXT, topic TEXT,
+      status TEXT NOT NULL DEFAULT 'reading' CHECK (status IN ('reading','done')),
+      created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')), deleted_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_reading_reviews_book ON reading_reviews(book_id);
+    CREATE INDEX IF NOT EXISTS idx_notes_review ON notes(review_id);
+    CREATE INDEX IF NOT EXISTS idx_notes_kind ON notes(kind, created_at);
+    CREATE TABLE IF NOT EXISTS growth_changes (
+      id INTEGER PRIMARY KEY,
+      entity TEXT NOT NULL, entity_id INTEGER NOT NULL, action TEXT NOT NULL,
+      field TEXT, old TEXT, new TEXT,
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_growth_changes ON growth_changes(entity, entity_id, created_at);
+    CREATE TABLE IF NOT EXISTS ai_suggestions (
+      id INTEGER PRIMARY KEY,
+      ai_output_id INTEGER REFERENCES ai_outputs(id),
+      kind TEXT NOT NULL CHECK (kind IN ('task','project','assessment','link','resource','action')),
+      payload TEXT NOT NULL DEFAULT '{}', reason TEXT,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','accepted','dismissed')),
+      result_kind TEXT, result_id INTEGER,
+      created_at TEXT DEFAULT (datetime('now')), decided_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_suggestions ON ai_suggestions(status, created_at)
+    """)
+    for table, msg in [("growth_goals", "目标只能归档或软删除"), ("growth_skills", "能力只能归档或软删除"),
+                       ("growth_projects", "项目只能归档或软删除"), ("project_tasks", "任务只能软删除"),
+                       ("reading_reviews", "阅读复盘只能软删除"), ("ai_suggestions", "AI 建议只能标记，不能删除")]:
+        con.execute(f"CREATE TRIGGER IF NOT EXISTS {table}_no_delete BEFORE DELETE ON {table} "
+                    f"BEGIN SELECT RAISE(ABORT, '{msg}'); END")
+    for table, msg in [("skill_assessments", "能力评估只追加"), ("project_results", "项目结果只追加"),
+                       ("growth_changes", "修改历史只追加")]:
+        for event in ("UPDATE", "DELETE"):
+            con.execute(f"CREATE TRIGGER IF NOT EXISTS {table}_no_{event.lower()} BEFORE {event} ON {table} "
+                        f"BEGIN SELECT RAISE(ABORT, '{msg}'); END")
+    con.execute("CREATE TRIGGER IF NOT EXISTS ai_suggestions_decided BEFORE UPDATE ON ai_suggestions "
+                "WHEN OLD.status <> 'pending' BEGIN SELECT RAISE(ABORT, 'AI 建议已经处理过'); END")
+
+
 MIGRATIONS = [_m1_book_metadata_and_chapter_scoped_keys, _m2_processing_pipeline, _m3_knowledge_links,
               _m4_mastery_dimensions, _m5_tutor_and_profile, _m6_shelf, _m7_media_sources, _m8_notes_and_uploads,
               _m9_media_categories_playlists, _m10_reader, _m11_annotations,
-              _m12_record_review]
+              _m12_record_review, _m13_growth_system]
 SCHEMA_VERSION = len(MIGRATIONS)
 
 

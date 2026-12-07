@@ -1,0 +1,224 @@
+"""个人成长 as data (migration 13): goals, skills, assessments, projects, reading reviews, links, the one-time
+import from the old Markdown files, and the guarantees that protect the learner's records. All data is made up."""
+import importlib
+import sqlite3
+
+import pytest
+from fastapi.testclient import TestClient
+
+from lengine import db, growth_import as gi, growth_store as gs, notes
+
+MAP = """# 测试地图
+
+## 三层目标
+**近期（到 2030-01-31）**：卖出第一份假产品。再做点别的。
+- 过程指标：3 次假访谈
+- 1 个假渠道
+
+**中期（3–12 个月）**：找到一条假渠道。
+**长期（1–5 年）**：成为假专家；以后再说。
+"""
+CAPS = """# 能力树
+| 领域 | 状态 | 当前等级 | 最近证据 | 日期 |
+|---|---|---|---|---|
+| Alpha（聚焦 A） | 活跃 | Unfamiliar–Learning | 自评 | 2030-01-01 |
+| Beta | 候选 | Can Apply | 做过假项目 | 2030-01-02 |
+| Gamma | 暂缓 | 未评估 | — | — |
+
+### Alpha（假的）
+- 知识点一
+- 知识点二
+"""
+PROJECT = """# 项目卡：假项目
+状态：进行中 ｜ 开始：2030-01-01 ｜ 截止：2030-03-01
+
+## 目标
+做出一个假结果。
+
+## 执行步骤
+1. 第一步
+2. 第二步
+
+## 交付物
+假文档。
+
+## 成功指标
+- 主指标：1 个假客户
+"""
+
+
+@pytest.fixture
+def con():
+    c = db.connect(":memory:")
+    yield c
+    c.close()
+
+
+def write_md(root):
+    (root / "projects").mkdir(parents=True)
+    (root / "growth-map.md").write_text(MAP, encoding="utf-8")
+    (root / "capabilities.md").write_text(CAPS, encoding="utf-8")
+    (root / "projects" / "fake.md").write_text(PROJECT, encoding="utf-8")
+
+
+def test_migration_adds_tables_and_keeps_old_rows(tmp_path):
+    p = tmp_path / "engine.db"
+    c = db.connect(p)
+    c.execute("INSERT INTO books(title) VALUES ('旧书')")
+    notes.create(c, "旧想法")
+    c.close()
+    c = db.connect(p)  # re-open: nothing migrates again
+    assert c.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 13
+    assert c.execute("SELECT count(*) FROM books").fetchone()[0] == 1
+    n = c.execute("SELECT kind, review_id, body FROM notes").fetchone()
+    assert (n["kind"], n["review_id"], n["body"]) == (None, None, "旧想法")
+    for t in ("growth_goals", "growth_skills", "skill_assessments", "growth_projects", "project_tasks",
+              "project_results", "reading_reviews", "growth_changes", "ai_suggestions"):
+        assert c.execute(f"SELECT count(*) FROM {t}").fetchone()[0] == 0
+
+
+def test_history_tables_only_take_new_rows(con):
+    s = gs.create_skill(con, {"name": "Alpha"})
+    a = gs.assess(con, s["id"], 2, "self")
+    p = gs.create_project(con, {"name": "P"})
+    gs.add_result(con, p["id"], {"metric": "客户数", "value": 1})
+    gs.create_goal(con, {"horizon": "long", "title": "G"})
+    for sql in (f"UPDATE skill_assessments SET level=7 WHERE id={a['id']}", "DELETE FROM skill_assessments",
+                "UPDATE project_results SET value=99", "DELETE FROM project_results",
+                "UPDATE growth_changes SET new='x'", "DELETE FROM growth_changes",
+                "DELETE FROM growth_goals", "DELETE FROM growth_skills", "DELETE FROM growth_projects"):
+        with pytest.raises(sqlite3.IntegrityError):
+            con.execute(sql)
+
+
+def test_goal_edits_are_logged_and_tree_has_no_cycles(con):
+    g = gs.create_goal(con, {"horizon": "short", "title": "卖出第一份"})
+    child = gs.create_goal(con, {"horizon": "short", "title": "做 3 次访谈", "parent_id": g["id"]})
+    gs.update_goal(con, g["id"], {"due_on": "2030-02-01", "priority": 2})
+    gs.update_goal(con, g["id"], {"priority": 2})  # unchanged: not logged
+    h = gs.history(con, "goal", g["id"])
+    assert [(x["action"], x["field"]) for x in h] == [("create", None), ("update", "priority"), ("update", "due_on")] \
+        or [(x["action"], x["field"]) for x in h] == [("create", None), ("update", "due_on"), ("update", "priority")]
+    with pytest.raises(gs.GrowthDataError):
+        gs.update_goal(con, g["id"], {"parent_id": child["id"]})
+    with pytest.raises(gs.GrowthDataError):
+        gs.update_goal(con, g["id"], {"due_on": "下个月"})
+    gs.set_archived(con, "goal", g["id"], True)
+    assert [x["id"] for x in gs.list_goals(con)] == [child["id"]]
+    assert {x["id"] for x in gs.list_goals(con, archived=True)} == {g["id"], child["id"]}
+
+
+def test_level_needs_evidence(con):
+    s = gs.create_skill(con, {"name": "Marketing"})
+    gs.assess(con, s["id"], 3, "self")
+    with pytest.raises(gs.GrowthDataError):
+        gs.assess(con, s["id"], 4, "self")          # Can Explain needs more than a self-assessment
+    with pytest.raises(gs.GrowthDataError):
+        gs.assess(con, s["id"], 5, "recall")        # Can Apply needs practice
+    with pytest.raises(gs.GrowthDataError):
+        gs.assess(con, s["id"], 5, "project")       # ... pointing at a record
+    p = gs.create_project(con, {"name": "P"})
+    r = gs.add_result(con, p["id"], {"metric": "访谈", "value": 3})
+    gs.assess(con, s["id"], 5, "project", evidence_kind="result", evidence_id=r["id"])
+    assert gs.skill(con, s["id"])["level"]["name"] == "Can Apply"
+    assert [x["level"] for x in gs.list_skills(con)] == [5]
+
+
+def test_skill_names_and_requires_cycle(con):
+    a = gs.create_skill(con, {"name": "Sales"})
+    b = gs.create_skill(con, {"name": "Offer"})
+    with pytest.raises(gs.GrowthDataError):
+        gs.create_skill(con, {"name": "sales"})
+    gs.link(con, "skill", a["id"], "skill", b["id"], "requires")
+    with pytest.raises(gs.GrowthDataError):
+        gs.link(con, "skill", b["id"], "skill", a["id"], "requires")
+
+
+def test_progress_counts_only_tasks_with_deliverables(con):
+    p = gs.create_project(con, {"name": "P", "success_metrics": ["1 个客户"]})
+    assert p["progress"]["ratio"] is None             # no tasks: no made-up percentage
+    t1 = gs.add_task(con, p["id"], {"title": "访谈"})
+    t2 = gs.add_task(con, p["id"], {"title": "定价"})
+    gs.update_task(con, t1["id"], {"status": "done"})
+    pr = gs.project(con, p["id"])["progress"]
+    assert (pr["done"], pr["done_without_deliverable"], pr["ratio"]) == (0, 1, 0)
+    gs.update_task(con, t1["id"], {"deliverable": "访谈记录"})
+    assert gs.project(con, p["id"])["progress"]["ratio"] == 0.5
+    gs.set_deleted(con, "task", t2["id"], True)
+    assert gs.project(con, p["id"])["progress"]["ratio"] == 1.0
+
+
+def test_review_keeps_my_words_apart_and_survives_project_delete(con, tmp_path):
+    src = gs.add_article(con, tmp_path, title="假文章", url="https://www.example.com/post?utm=1", text="原文第一段。\n\n第二段。")
+    again = gs.add_article(con, tmp_path, title="别的标题", url="http://example.com/post/")
+    assert again == {"book_id": src["book_id"], "created": False}   # same link: same source
+    assert gs.add_article(con, tmp_path, title="假文章")["created"] is False
+    assert con.execute("SELECT source_type, format FROM books WHERE id=?", (src["book_id"],)).fetchone()[:] == ("article", "md")
+    r = gs.create_review(con, src["book_id"], {"read_on": "2030-01-05", "domain": "Marketing"})
+    n = gs.add_review_note(con, r["id"], "我的总结", "note", title="要点")
+    gs.add_review_note(con, r["id"], "我怀疑这一点", "reflection")
+    p = gs.create_project(con, {"name": "P"})
+    gs.link(con, "review", r["id"], "project", p["id"], "practices")
+    gs.set_deleted(con, "project", p["id"], True)
+    view = gs.review(con, r["id"])
+    assert [x["body"] for x in view["my_notes"]] == ["我的总结"]
+    assert [x["body"] for x in view["my_reflections"]] == ["我怀疑这一点"]
+    assert view["source"]["source_type"] == "article"
+    # the note is an ordinary versioned note: editing keeps the old words
+    notes.update(con, n["id"], body="我的总结（改）")
+    assert [v["body"] for v in notes.get(con, n["id"])["versions"]] == ["我的总结", "我的总结（改）"]
+
+
+def test_markdown_import_preview_apply_idempotent(con, tmp_path):
+    root = tmp_path / "growth"
+    write_md(root)
+    plan = gi.preview(con, root)
+    assert [(g["horizon"], g["title"], g["due_on"]) for g in plan["goals"]] == [
+        ("short", "卖出第一份假产品", "2030-01-31"), ("mid", "找到一条假渠道", None), ("long", "成为假专家", None)]
+    assert plan["goals"][0]["done_criteria"] == "过程指标：3 次假访谈\n1 个假渠道"
+    sk = {s["name"]: s for s in plan["skills"]}
+    assert (sk["Alpha（聚焦 A）"]["level"], sk["Alpha（聚焦 A）"]["focus"]) == (1, "active")   # a range takes the lower end
+    assert sk["Alpha（聚焦 A）"]["knowledge"] == ["知识点一", "知识点二"]
+    assert sk["Gamma"]["level"] is None
+    assert plan["projects"][0]["tasks"] == ["第一步", "第二步"] and plan["projects"][0]["due_on"] == "2030-03-01"
+    assert con.execute("SELECT count(*) FROM growth_goals").fetchone()[0] == 0   # preview writes nothing
+    out = gi.apply(con, root)
+    assert out["created"] == {"goals": 3, "skills": 3, "projects": 1, "assessments": 2, "tasks": 2}
+    beta = next(s for s in gs.list_skills(con) if s["name"] == "Beta")
+    assert (beta["level"], beta["level_source"]) == (5, "import")
+    assert gi.apply(con, root)["created"] == {"goals": 0, "skills": 0, "projects": 0, "assessments": 0, "tasks": 0}
+    assert (root / "growth-map.md").read_text(encoding="utf-8") == MAP     # the files are only read
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("ENGINE_DATA", str(tmp_path))
+    import lengine.api as api
+    importlib.reload(api)
+    return TestClient(api.app), tmp_path
+
+
+def test_api_round_trip(client):
+    c, tmp = client
+    write_md(tmp / "growth")
+    assert c.get("/api/growth/import-md").json()["new"]["goals"] == 3
+    assert c.post("/api/growth/import-md").json()["created"]["skills"] == 3
+    data = c.get("/api/growth/data").json()
+    assert len(data["goals"]) == 3 and data["levels"][0] == "Unfamiliar"
+    r = c.post("/api/growth/reviews", json={"title": "假文章", "url": "https://example.com/a", "text": "原文", "domain": "Marketing"}).json()
+    assert r["source_created"] is True
+    assert c.post("/api/growth/reviews", json={"title": "假文章", "url": "https://example.com/a"}).json()["source_created"] is False
+    assert c.post(f"/api/growth/reviews/{r['id']}/notes", json={"body": "我的笔记"}).status_code == 200
+    assert c.post(f"/api/growth/reviews/{r['id']}/notes", json={"body": "  "}).status_code == 422
+    skill = data["skills"][0]["id"]
+    link = c.post("/api/growth/links", json={"a_kind": "review", "a_id": r["id"], "b_kind": "skill", "b_id": skill}).json()
+    assert c.get(f"/api/growth/reviews/{r['id']}").json()["links"][0]["kind"] == "skill"
+    assert c.post(f"/api/growth/links/{link['id']}/delete").json() == {"ok": True}
+    assert c.post(f"/api/growth/skills/{skill}/assess", json={"level": 6, "evidence_type": "self"}).status_code == 422
+    g = data["goals"][0]["id"]
+    assert c.patch(f"/api/growth/goals/{g}", json={"title": "新名字"}).json()["title"] == "新名字"
+    assert [h["field"] for h in c.get(f"/api/growth/goal/{g}/history").json()][-1] == "title"
+    assert c.post(f"/api/growth/goal/{g}/delete", json={"on": True}).json()["deleted_at"]
+    assert c.patch("/api/growth/goals/999", json={"title": "x"}).status_code == 404
+    assert c.post("/api/growth/goal/1/archive", json={"on": True}).status_code == 200
+    assert c.post("/api/growth/review/1/archive", json={"on": True}).status_code == 422
