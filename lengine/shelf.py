@@ -152,7 +152,16 @@ def merge_books(con: sqlite3.Connection, target_id: int, source_ids: list[int], 
         con.execute("UPDATE llm_usage SET book_id=? WHERE book_id=?", (target_id, sid))
         con.execute("UPDATE notes SET book_id=? WHERE book_id=?", (target_id, sid))   # 我的想法 follow the pages
         con.execute("UPDATE reading_reviews SET book_id=? WHERE book_id=?", (target_id, sid))  # 个人成长 阅读复盘 too
-        for side in ("a", "b"):  # links to the book move with it (a link the collection already has stays one)
+        # links to the book move with it; one between the two books would become a self-link, so it is dropped
+        con.execute("UPDATE links SET deleted_at=coalesce(deleted_at, datetime('now')) WHERE a_kind='book' AND b_kind='book' "
+                    "AND ((a_id=? AND b_id=?) OR (a_id=? AND b_id=?))", (sid, target_id, target_id, sid))
+        for side in ("a", "b"):
+            other = "b" if side == "a" else "a"
+            # the collection already has this link (maybe unlinked once): a live one on the source revives it
+            con.execute(f"UPDATE links SET deleted_at=NULL WHERE {side}_kind='book' AND {side}_id=? AND EXISTS ("
+                        f"SELECT 1 FROM links s WHERE s.{side}_kind='book' AND s.{side}_id=? AND s.deleted_at IS NULL "
+                        f"AND s.{other}_kind=links.{other}_kind AND s.{other}_id=links.{other}_id AND s.type=links.type)",
+                        (target_id, sid))
             con.execute(f"UPDATE OR IGNORE links SET {side}_id=? WHERE {side}_kind='book' AND {side}_id=?", (target_id, sid))
             con.execute(f"UPDATE links SET deleted_at=coalesce(deleted_at, datetime('now')) WHERE {side}_kind='book' AND {side}_id=?", (sid,))
         # highlights and notes too, onto the pages' new numbers; what pointed into the old file (EPUB document,
