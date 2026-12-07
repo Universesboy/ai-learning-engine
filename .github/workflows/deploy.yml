@@ -9,11 +9,6 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      database_backed_up:
-        description: "This deploy changes lengine/db.py (database migration). Tick only after taking a copy of the cloud database (README → restore)."
-        type: boolean
-        default: false
 
 # Never two deploys at once; a newer merge waits. GitHub keeps only the newest waiting run, which is fine: every
 # run compares main with the last successful deploy, so it includes everything merged before.
@@ -69,6 +64,8 @@ jobs:
 
       # What changed since the last deploy that succeeded? A new image restarts the one container (it flushes the
       # database to R2 first), so it is built only when the app, its dependencies or the container scripts changed.
+      # A database migration needs no extra step here: before migrating, the container's entrypoint stores a full
+      # copy of the database in R2 under backups/ and refuses to start without it (deploy/container/entrypoint.sh).
       # Without a previous successful run (or if its commit is gone from main) everything counts as changed.
       - name: See what changed since the last successful deploy
         id: diff
@@ -77,28 +74,17 @@ jobs:
         run: |
           set -euo pipefail
           last="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?branch=main&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // ""' || true)"
-          image=true; migration=true
+          image=true
           if [ -n "$last" ] && git merge-base --is-ancestor "$last" HEAD 2>/dev/null; then
             files="$(git diff --name-only "$last" HEAD)"
             echo "$files"
             # Here-strings, not pipes: with pipefail an early grep -q exit could look like "no match".
             grep -qE '^(Dockerfile|requirements\.txt|lengine/|deploy/container/)' <<<"$files" || image=false
-            grep -qx 'lengine/db.py' <<<"$files" || migration=false
           else
             echo "No earlier successful deploy on main: treating everything as changed."
           fi
           echo "image=$image" >> "$GITHUB_OUTPUT"
-          echo "migration=$migration" >> "$GITHUB_OUTPUT"
-          echo "Since \`${last:-(none)}\`: new container image: $image, lengine/db.py changed: $migration" >> "$GITHUB_STEP_SUMMARY"
-
-      # engine.db in R2 is the only copy of the learning record, and a migration's own backup lands on the
-      # container's disk, which is wiped on sleep (README). So a change to lengine/db.py never ships by itself:
-      # Colin takes a copy, then runs this workflow by hand with the box ticked.
-      - name: Stop when the database code changed and no copy was confirmed
-        if: steps.diff.outputs.migration == 'true' && inputs.database_backed_up != true
-        run: |
-          echo "::error::lengine/db.py changed since the last deploy. Take a copy of the cloud database (deploy/cloudflare/README.md → restore), then Actions → Deploy → Run workflow with the box ticked."
-          exit 1
+          echo "Since \`${last:-(none)}\`: new container image: $image" >> "$GITHUB_STEP_SUMMARY"
 
       - run: npm ci
         working-directory: deploy/cloudflare

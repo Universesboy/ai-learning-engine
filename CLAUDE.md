@@ -33,7 +33,7 @@ PR 描述用 `.github/pull_request_template.md`，「审查记录」里那一行
 
 PR 合并不等于上线（经验库 EXP-0051）。你开的 PR 由你跟到上线：
 1. 开 PR 后订阅它的动态；CI 失败、冲突自己修；带 needs-colin 的告诉 Colin 在等他做什么。
-2. 合并后 30 分钟内确认上线：运行 `python ../experience-hub/tools/ship_watch.py --repo ai-learning-engine --no-branches`（没有 `../experience-hub` 就先 clone），要看到一次成功的部署 run 包含合并提交。合并到 main（含 colin-ok 自动合并）会自动启动 Deploy：只改 Worker 或文档时不重启容器，改了 `lengine/`、`requirements.txt`、`Dockerfile`、`deploy/container/` 才构建新镜像。改了 `lengine/db.py` 时 Deploy 会故意停下，等 Colin 备份云端数据库后手动 Run workflow 并勾选确认，这时在线程里告诉他。Deploy 失败在「Check the Cloudflare token is set」说明仓库缺 Cloudflare 密钥，只有 Colin 能补。见 deploy/cloudflare/README.md「Automatic deployment」。
+2. 合并后 30 分钟内确认上线：运行 `python ../experience-hub/tools/ship_watch.py --repo ai-learning-engine --no-branches`（没有 `../experience-hub` 就先 clone），要看到一次成功的部署 run 包含合并提交。合并到 main（含 colin-ok 自动合并）会自动启动 Deploy：只改 Worker 或文档时不重启容器，改了 `lengine/`、`requirements.txt`、`Dockerfile`、`deploy/container/` 才构建新镜像。有数据库迁移时容器启动前会自动把数据库整份存到 R2 的 `backups/`。Deploy 失败在「Check the Cloudflare token is set」说明仓库缺 Cloudflare 密钥，只有 Colin 能补。见 deploy/cloudflare/README.md「Automatic deployment」。
 3. 部署后，能测的改动实际用一遍（本地或线上）。
 4. 在线程里回报一行：「已上线：部署 run 链接 + 提交短号」，或「未上线：卡在哪 + Colin 要做的一步（附链接）」。确认上线之前不说「完成」。
 

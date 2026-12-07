@@ -91,11 +91,9 @@ comment on the PR with the result (`deploy-notify.yml`).
 - `lengine/`, `requirements.txt`, `Dockerfile` or `deploy/container/` changed: the image is built on the GitHub
   runner and rolled out. The running container gets SIGTERM, flushes the database and files to R2 and restarts;
   a book being processed at that moment is interrupted.
-- `lengine/db.py` changed: the run stops on purpose. `engine.db` in R2 is the only copy of the learning record and
-  the migration's own backup is written to the container's disk, which is wiped on sleep. Take a copy with the
-  restore command below, then Actions → Deploy → Run workflow and tick the box.
-- The very first run has nothing to compare with, so it counts everything as changed: start it by hand with the
-  box ticked.
+- A database migration needs nothing extra: before migrating, the container stores a full copy of the database
+  in R2 under `backups/` and does not start without it (`deploy/container/entrypoint.sh`).
+- The very first run has nothing to compare with, so it builds the image.
 
 One-time setup (repository Settings → Secrets and variables → Actions): `CLOUDFLARE_API_TOKEN` and
 `CLOUDFLARE_ACCOUNT_ID`. The token needs to deploy Workers and push the container image; if the first run fails
