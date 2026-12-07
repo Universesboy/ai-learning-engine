@@ -76,7 +76,7 @@ function Detail({ id, back, p }: { id: number; back: () => void; p: TabProps }) 
   const { data: r, error, reload } = useApi<ReviewDetail>(`/growth/reviews/${id}`)
   const [mode, setMode] = useState<'view' | 'edit' | 'history'>('view')
   const { busy, error: flagErr, run } = useSave()
-  if (error) return <ErrorBox message={error} retry={reload} />
+  if (error) return <div className="g-review"><button className="btn small ghost" onClick={back}>← 全部阅读复盘</button><ErrorBox message={error} retry={reload} /></div>
   if (!r) return <Skeleton h={320} />
   const changed = async () => { await reload(); await p.reload() }
   return (
@@ -201,7 +201,8 @@ export function Reviews({ p, open, setOpen }: { p: TabProps; open: number | null
   if (open !== null) return <Detail key={open} id={open} back={() => setOpen(null)} p={p} />
   const all = p.data.reviews
   const domains = [...new Set(all.map(r => r.domain).filter(Boolean))] as string[]
-  const rows = (found ?? all).filter(r => !domain || r.domain === domain)
+  const picked = domains.includes(domain) ? domain : ''  // a filter whose last review moved to another domain is dropped
+  const rows = (found ?? all).filter(r => !picked || r.domain === picked)
   return (
     <div>
       <div className="row g-toolbar">
@@ -211,8 +212,8 @@ export function Reviews({ p, open, setOpen }: { p: TabProps; open: number | null
       {adding && <NewReview onCancel={() => setAdding(false)} onCreated={async (id, msg) => { await p.reload(); setAdding(false); p.toast(msg); setOpen(id) }} />}
       {domains.length > 1 && (
         <div className="chips g-domains" role="group" aria-label="按领域筛选">
-          <button className={`chip${!domain ? ' on' : ''}`} onClick={() => setDomain('')}>全部</button>
-          {domains.map(d => <button key={d} className={`chip${domain === d ? ' on' : ''}`} onClick={() => setDomain(d)}>{d}</button>)}
+          <button className={`chip${!picked ? ' on' : ''}`} onClick={() => setDomain('')}>全部</button>
+          {domains.map(d => <button key={d} className={`chip${picked === d ? ' on' : ''}`} onClick={() => setDomain(d)}>{d}</button>)}
         </div>
       )}
       {searchErr && <p className="error">{searchErr}</p>}

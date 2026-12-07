@@ -27,7 +27,7 @@ export function nextAction(s: Snapshot): Next | null {
       }
     }
   }
-  const unproven = s.skills.find(k => k.focus === 'active' && (!k.level || k.evidence_type === 'self'))
+  const unproven = s.skills.find(k => k.focus === 'active' && !k.archived_at && (!k.level || k.evidence_type === 'self'))
   if (unproven) return {
     title: `给「${unproven.name}」做一次有证据的评估`, tab: 'skills', cta: '去评估',
     reason: unproven.level ? '这项活跃能力的等级目前只有自评，没有主动回忆、练习或项目证据。' : '这项活跃能力还没有评估过。',
@@ -63,9 +63,10 @@ function ImportOffer({ onDone }: { onDone: (msg: string) => void }) {
 
 export function Overview({ data, go, onImported }: { data: Snapshot; go: (tab: string) => void; onImported: (msg: string) => void }) {
   const next = nextAction(data)
-  const goals = data.goals.filter(g => g.status !== 'done' && !g.parent_id)
-  const focus = data.skills.filter(k => k.focus === 'active' || k.focus === 'next').sort((a, b) => Number(a.focus === 'next') - Number(b.focus === 'next'))
-  const projects = data.projects.filter(p => p.status === 'active')
+  // 显示已归档 may be on from another tab: the overview is about current work only
+  const goals = data.goals.filter(g => g.status !== 'done' && !g.parent_id && !g.archived_at)
+  const focus = data.skills.filter(k => (k.focus === 'active' || k.focus === 'next') && !k.archived_at).sort((a, b) => Number(a.focus === 'next') - Number(b.focus === 'next'))
+  const projects = data.projects.filter(p => p.status === 'active' && !p.archived_at)
   const empty = !data.goals.length && !data.skills.length && !data.projects.length && !data.reviews.length
   return (
     <div className="g-overview">

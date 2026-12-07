@@ -25,13 +25,13 @@ function AssessForm({ skill, data, onDone, onCancel }: { skill: Skill; data: Sna
   const [note, setNote] = useState('')
   const [on, setOn] = useState(today())
   const { busy, error, run } = useSave()
-  const practice = ['project', 'exercise', 'feedback'].includes(etype)
   const records = data.projects.flatMap(p => [
     ...p.tasks.filter(t => t.status === 'done').map(t => [`task:${t.id}`, `${p.name} · 任务：${t.title}`] as [string, string]),
     ...p.results.map(r => [`result:${r.id}`, `${p.name} · 结果：${r.metric} ${r.value ?? r.value_text ?? ''}`] as [string, string]),
   ])
   const allowed = Object.keys(data.evidence).filter(e => (level < 4 || e !== 'self') && (level < 5 || ['project', 'exercise', 'feedback'].includes(e)))
   const type = allowed.includes(etype) ? etype : allowed[0]
+  const practice = ['project', 'exercise', 'feedback'].includes(type)  // of the type shown, not the one last picked
   const send = (e: FormEvent) => {
     e.preventDefault()
     const [kind, id] = record ? record.split(':') : [null, null]
@@ -105,7 +105,8 @@ function Detail({ id, data }: { id: number; data: Snapshot }) {
   )
 }
 
-function SkillCard({ s, subs, p }: { s: Skill; subs: Skill[]; p: TabProps }) {
+function SkillCard({ s, p }: { s: Skill; p: TabProps }) {
+  const subs = p.data.skills.filter(x => x.parent_id === s.id)  // any depth: each card shows its own children
   const [open, setOpen] = useState(false)
   const [mode, setMode] = useState<'view' | 'edit' | 'assess' | 'history'>('view')
   const [seen, setSeen] = useState(0)  // re-reads the detail after a new assessment
@@ -149,7 +150,7 @@ function SkillCard({ s, subs, p }: { s: Skill; subs: Skill[]; p: TabProps }) {
           }} />
       )}
       {mode === 'history' && <div className="g-card-body"><History entity="skill" id={s.id} /><button className="btn small ghost" onClick={() => setMode('view')}>收起</button></div>}
-      {subs.length > 0 && <div className="g-children">{subs.map(c => <SkillCard key={c.id} s={c} subs={[]} p={p} />)}</div>}
+      {subs.length > 0 && <div className="g-children">{subs.map(c => <SkillCard key={c.id} s={c} p={p} />)}</div>}
     </article>
   )
 }
@@ -187,7 +188,7 @@ export function Skills(p: TabProps) {
         return (
           <section key={f ?? 'none'} className="g-section">
             <h2>{f ? FOCUS_ZH[f] : '没有设关注度'}</h2>
-            {group.map(s => <SkillCard key={s.id} s={s} subs={skills.filter(x => x.parent_id === s.id)} p={p} />)}
+            {group.map(s => <SkillCard key={s.id} s={s} p={p} />)}
           </section>
         )
       })}

@@ -12,6 +12,9 @@ import { Roadmap } from '../growth/Roadmap'
 import { Skills } from '../growth/Skills'
 import '../growth/growth.css'
 
+/** The tab a document belongs on (the server files sections without regard to capitals). */
+const docTab = (path: string) => { const p = path.toLowerCase(); return p.startsWith('reviews/') ? 'weekly' : p === 'journal.md' ? 'journal' : 'docs' }
+
 const TABS: [string, string][] = [
   ['overview', '总览'], ['roadmap', '目标'], ['skills', '能力'], ['reviews', '阅读复盘'], ['projects', '项目'],
   ['weekly', '周复盘'], ['journal', '日志'], ['docs', '原始文档'],
@@ -20,7 +23,7 @@ const TABS: [string, string][] = [
 /** Where a link made for the old page (tabs were document groups) lands now. */
 function oldLink(tab: string | null, file: string | null): { tab: string; file?: string } | null {
   if (file && !['weekly', 'journal', 'docs'].includes(tab ?? ''))
-    return { tab: file.startsWith('reviews/') ? 'weekly' : file === 'journal.md' ? 'journal' : 'docs', file }
+    return { tab: docTab(file), file }
   if (tab === 'capabilities') return { tab: 'skills' }
   if (tab === 'resources' || tab === 'integration' || tab === 'other') return { tab: 'docs' }
   return null
@@ -49,7 +52,7 @@ export default function Growth() {
   const go = (key: string, extra?: Record<string, string>) => { setParams(new URLSearchParams({ tab: key, ...extra })); window.scrollTo({ top: 0 }) }
   const review = Number(params.get('review')) || null
   const docsImported = (msg: string) => { setToast(msg); setImports(n => n + 1); tree.reload() }
-  const openDoc = (path: string) => go(path.startsWith('reviews/') ? 'weekly' : path === 'journal.md' ? 'journal' : 'docs', { file: path })
+  const openDoc = (path: string) => go(docTab(path), { file: path })
 
   const tabProps = data && { data, reload, toast: setToast, archived, setArchived }
   const docs = (only: string[] | undefined, emptyText: string) => tree.error ? <ErrorBox message={tree.error} retry={tree.reload} />

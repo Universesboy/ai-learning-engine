@@ -13,13 +13,13 @@ export function useOnline() {
   return online
 }
 
-/** One save at a time, with its state: busy while it runs, the server's own words when it is refused. */
+/** One save at a time, with its state: busy while it runs, the server's own words when it is refused. The request
+ *  is always tried (a local server answers without a network); a failure while offline says so. */
 export function useSave() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const run = async (fn: () => Promise<unknown>): Promise<boolean> => {
     if (busy) return false
-    if (!navigator.onLine) { setError('现在没有网络，内容还在这里，联网后再保存'); return false }
     setBusy(true); setError(null)
     try { await fn(); return true } catch (e: any) {
       setError(navigator.onLine ? e.message : '网络断了，没有保存。内容还在这里，联网后再试')

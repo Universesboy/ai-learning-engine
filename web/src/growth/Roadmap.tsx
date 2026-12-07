@@ -19,7 +19,8 @@ const fields = (horizons: Snapshot['horizons'], child: boolean): FieldSpec[] => 
   { key: 'description', label: '补充说明', type: 'area' },
 ]
 
-function GoalCard({ g, subs, p }: { g: Goal; subs: Goal[]; p: TabProps }) {
+function GoalCard({ g, p }: { g: Goal; p: TabProps }) {
+  const subs = p.data.goals.filter(x => x.parent_id === g.id)  // any depth: each card shows its own children
   const [mode, setMode] = useState<'view' | 'edit' | 'child' | 'history'>('view')
   const [open, setOpen] = useState(false)
   const { busy, error, run } = useSave()
@@ -52,7 +53,7 @@ function GoalCard({ g, subs, p }: { g: Goal; subs: Goal[]; p: TabProps }) {
           {error && <p className="error" role="alert">{error}</p>}
           <div className="row g-actions">
             {!g.archived_at && <button className="btn small" onClick={() => setMode('edit')}>编辑</button>}
-            {!g.archived_at && !g.parent_id && <button className="btn small" onClick={() => setMode('child')}>加子目标</button>}
+            {!g.archived_at && <button className="btn small" onClick={() => setMode('child')}>加子目标</button>}
             <button className="btn small ghost" onClick={() => setMode('history')}>修改历史</button>
             <button className="btn small ghost" disabled={busy} onClick={() => flag('archive', !g.archived_at, g.archived_at ? '已取消归档' : '已归档')}>{g.archived_at ? '取消归档' : '归档'}</button>
             <button className="btn small ghost g-danger" disabled={busy} onClick={remove}>删除</button>
@@ -68,7 +69,7 @@ function GoalCard({ g, subs, p }: { g: Goal; subs: Goal[]; p: TabProps }) {
           onSave={async c => { await post('/growth/goals', { ...c, horizon: g.horizon, parent_id: g.id }); await p.reload(); setMode('view'); setOpen(true) }} />
       )}
       {mode === 'history' && <div className="g-card-body"><History entity="goal" id={g.id} /><button className="btn small ghost" onClick={() => setMode('view')}>收起</button></div>}
-      {subs.length > 0 && <div className="g-children">{subs.map(c => <GoalCard key={c.id} g={c} subs={[]} p={p} />)}</div>}
+      {subs.length > 0 && <div className="g-children">{subs.map(c => <GoalCard key={c.id} g={c} p={p} />)}</div>}
     </article>
   )
 }
@@ -76,7 +77,6 @@ function GoalCard({ g, subs, p }: { g: Goal; subs: Goal[]; p: TabProps }) {
 export function Roadmap(p: TabProps) {
   const [adding, setAdding] = useState(false)
   const { goals, horizons } = p.data
-  const kids = (id: number) => goals.filter(g => g.parent_id === id)
   return (
     <div>
       <div className="row g-toolbar">
@@ -94,7 +94,7 @@ export function Roadmap(p: TabProps) {
         return (
           <section key={h} className="g-section">
             <h2>{horizons[h]}</h2>
-            {top.length ? top.map(g => <GoalCard key={g.id} g={g} subs={kids(g.id)} p={p} />)
+            {top.length ? top.map(g => <GoalCard key={g.id} g={g} p={p} />)
               : <p className="empty">这个期限还没有目标。</p>}
           </section>
         )
