@@ -102,3 +102,5 @@ def test_source_ids_stay_out_of_the_prose():
     assert _plain("对“估计值”（S7）的理解", ids) == "对“估计值”的理解"
     assert _plain("HSBC2 和 SB12 不是编号", ids) == "HSBC2 和 SB12 不是编号"
     assert _plain("M2 增速放缓，G20 峰会（M9）", ids) == "M2 增速放缓，G20 峰会（M9）"   # not this run's sources
+    assert _plain("书中给出了估计方法（S7）", ids, set()) == "书中给出了估计方法"   # a source of the run, not cited
+    assert _plain("结合 M3 的想法", ids, set()) == "结合 M3 的想法"   # a bare word is only replaced when cited

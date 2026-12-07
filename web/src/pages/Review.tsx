@@ -81,6 +81,13 @@ function Flow({ onExit }: { onExit: () => void }) {
   )
 }
 
+// the same words saved twice are one review; words changed after a failed save are a new view
+function hash(s: string): string {
+  let h = 0
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0
+  return (h >>> 0).toString(36)
+}
+
 const RATINGS: [string, string][] = [['again', '忘了在说什么'], ['hard', '有点模糊'], ['good', '记得'], ['easy', '很熟']]
 
 // 回顾 one of the learner's own records: no AI. How well they remember it sets when it comes back; what they write
@@ -98,7 +105,7 @@ function RecordCard({ r, n, onDone, onSkip, onExit }: { r: RecordItem; n: number
     if (!rating) return
     setBusy(true); setErr(null)
     try {
-      const out = await post<{ days: number }>(`/review/record/${a.id}`, { rating, reflection: text, resolved: solved, client_id: cid })
+      const out = await post<{ days: number }>(`/review/record/${a.id}`, { rating, reflection: text, resolved: solved, client_id: `${cid}-${hash(text.trim())}` })
       setAfter(out.days)
     } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
   }

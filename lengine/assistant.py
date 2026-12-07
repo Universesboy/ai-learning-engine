@@ -364,9 +364,9 @@ def _check(points, by_id: dict[str, dict]) -> list[dict]:
         if typ in NEEDS_QUOTE and ok and not any(c[0] in "SB" for c in found):
             typ = "inference"   # the quote is the learner's own note or growth file, not what a book says
         if typ in NEEDS_QUOTE and not ok:
-            out.append({"text": _plain(p["text"], set(cites)), "type": typ, "cites": [], "quote": "", "verified": False})
+            out.append({"text": _plain(p["text"], by_id, set(cites)), "type": typ, "cites": [], "quote": "", "verified": False})
         else:
-            out.append({"text": _plain(p["text"], set(cites)), "type": typ, "cites": cites, "quote": quote if ok else "",
+            out.append({"text": _plain(p["text"], by_id, set(cites)), "type": typ, "cites": cites, "quote": quote if ok else "",
                         "verified": ok or typ not in NEEDS_QUOTE})
     return out
 
@@ -377,14 +377,16 @@ _IDS_BARE = re.compile(rf"{_ID}(?:\s*[、,，和与/]\s*{_ID})*")
 _ID_WORD = {"S": "原文", "B": "书库里的书", "M": "你的记录", "G": "你的成长笔记"}
 
 
-def _plain(text, ids) -> str:
+def _plain(text, ids, cited=None) -> str:
     """The model sometimes names sources by id in its prose; the ids belong in cites (the reader sees chips there).
-    "(S7)" goes; a bare "M3" in a sentence becomes what it is ("你的记录"). Only ids the point itself cites (for the
-    summary and gaps: this run's sources): "M2 增速" or "G20" in a book about economics are words, not sources."""
-    def ours(m):
-        return all(i in ids for i in re.findall(_ID, m.group(0)))
-    t = _IDS_PAREN.sub(lambda m: "" if ours(m) else m.group(0), str(text or ""))
-    return _IDS_BARE.sub(lambda m: _ID_WORD[m.group(0)[0]] if ours(m) else m.group(0), t).strip()
+    "(S7)" goes when S7 is one of this run's sources (ids); a bare "M3" in a sentence becomes what it is ("你的记录")
+    only when the point cites it (cited; for the summary and gaps, any source of the run): "M2 增速" or "G20" in a
+    book about economics are words, not sources."""
+    cited = ids if cited is None else cited
+    def all_in(m, pool):
+        return all(i in pool for i in re.findall(_ID, m.group(0)))
+    t = _IDS_PAREN.sub(lambda m: "" if all_in(m, ids) else m.group(0), str(text or ""))
+    return _IDS_BARE.sub(lambda m: _ID_WORD[m.group(0)[0]] if all_in(m, cited) else m.group(0), t).strip()
 
 
 def _actions(actions, by_id: dict[str, dict]) -> list[dict]:
@@ -395,7 +397,7 @@ def _actions(actions, by_id: dict[str, dict]) -> list[dict]:
             continue
         cites = [c for c in (a.get("cites") or []) if isinstance(c, str) and c in by_id]
         if cites:
-            out.append({"text": _plain(a["text"], set(cites)), "when": str(a.get("when") or "").strip()[:40], "cites": cites})
+            out.append({"text": _plain(a["text"], by_id, set(cites)), "when": str(a.get("when") or "").strip()[:40], "cites": cites})
     return out[:5]
 
 

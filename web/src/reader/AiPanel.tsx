@@ -260,10 +260,12 @@ function ActionItem({ o, a, i, cite }: { o: AiOutput; a: AiAction; i: number; ci
   const keep = async () => {
     setKept('saving'); setErr(null)
     try {
-      const r = await api<{ id: number; deleted_at?: string | null }>('/annotations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+      const text = a.when ? `${a.text}（${a.when}）` : a.text
+      let r = await api<{ id: number; deleted_at?: string | null; note: { body: string } | null }>('/annotations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
         kind: 'thought', anchor: {}, quote: '', book_id: o.book_id, doc_path: o.doc_path, tags: ['行动计划'],
-        text: a.when ? `${a.text}（${a.when}）` : a.text, client_id: `ai-${o.id}-action-${i}` }) })   // pressed twice: one record
-      if (r.deleted_at) await api(`/annotations/${r.id}/restore`, { method: 'POST' })   // kept before, deleted since: back again
+        text, client_id: `ai-${o.id}-action-${i}` }) })   // pressed twice: one record
+      if (r.deleted_at) r = await api(`/annotations/${r.id}/restore`, { method: 'POST' })   // kept before, deleted since: back again
+      if (!r.note) await api(`/annotations/${r.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) })   // its words deleted on 我的想法
       setKept('yes')
     } catch (e: any) { setKept('no'); setErr(e.message) }
   }
