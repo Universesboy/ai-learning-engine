@@ -338,10 +338,12 @@ def media_url(book: dict) -> str | None:
 def episodes(con, source_type: str) -> list[dict]:
     """The list page: every episode with listening and learning progress (fixed number of queries)."""
     eps = rows(con.execute(
-        "SELECT b.id, b.title, b.series, b.series_suggestion, b.tier, b.published_at, b.duration_sec, b.transcript_status, b.media_note, "
+        "SELECT b.id, b.title, b.series, b.series_suggestion, b.topic_suggestion, b.tier, b.published_at, b.duration_sec, b.transcript_status, b.media_note, "
         "b.external_url, p.position_sec, p.completed_at, p.updated_at listened_at FROM books b "
         "LEFT JOIN playback p ON p.book_id=b.id WHERE b.source_type=? ORDER BY b.published_at DESC, b.id DESC",
         (source_type,)))
+    from . import topics
+    filed = topics.of(con)
     concepts = {r["book_id"]: r for r in con.execute(
         "SELECT c.book_id, count(DISTINCT c.id) n, count(DISTINCT a.concept_id) started FROM concepts c "
         "JOIN books b ON b.id=c.book_id AND b.source_type=? LEFT JOIN attempts a ON a.concept_id=c.id GROUP BY c.book_id",
@@ -355,6 +357,8 @@ def episodes(con, source_type: str) -> list[dict]:
             e["suggestion"] = json.loads(raw) if raw else None
         except ValueError:
             e["suggestion"] = None
+        e["topics"] = filed.get(e["id"], [])
+        e["topic_suggestion"] = topics.suggestion(e.pop("topic_suggestion"))
         c = concepts.get(e["id"])
         e["concepts"] = c["n"] if c else 0
         e["concepts_started"] = c["started"] if c else 0
