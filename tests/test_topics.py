@@ -172,3 +172,26 @@ def test_migration_skips_proposals_that_name_a_source(tmp_path):
     con.execute("UPDATE books SET topic_suggestion=NULL")
     db._m13_media_topics(con)
     assert con.execute("SELECT topic_suggestion FROM books").fetchone()[0] is None
+
+
+def test_review_round_2_fixes(tmp_path, monkeypatch):
+    api, c = _app(tmp_path, monkeypatch, FakeLLM())
+    a, b = _ep(c, "2026-01-01_一.m4a"), _ep(c, "2026-01-02_二.m4a")
+    r = c.post("/api/media/topics/suggest", json={"everything": True}).json()
+    c.post("/api/media/topics/accept", json={"ids": [a]})          # accepted during the run: not proposed again
+    c.post("/api/media/topics/dismiss", json={"ids": [b]})         # dismissed during the run: same
+    assert c.get("/api/media/topics?everything=true").json()["to_sort"] == 2   # a new 重新整理 run covers both again
+    r2 = c.post("/api/media/topics/suggest", json={"everything": True, "since": r["since"]}).json()
+    assert r2["suggestions"] == [] and r2["remaining"] == 0
+    # a spelling-only edit of a suggested topic that already exists keeps the stored name
+    c.post("/api/media/topics", json={"name": "AI产业"})
+    assert c.post("/api/media/topics/suggested", json={"old": "人物背景", "new": "ai产业"}).json()["name"] == "AI产业"
+
+
+def test_migration_skips_format_names(tmp_path):
+    con = db.connect(tmp_path / "e.db")
+    con.execute("INSERT INTO books(title, source_type, series_suggestion, status) VALUES ('a','podcast',?, 'ready')",
+                (json.dumps({"category": "会员播客"}),))
+    con.execute("UPDATE books SET topic_suggestion=NULL")
+    db._m13_media_topics(con)
+    assert con.execute("SELECT topic_suggestion FROM books").fetchone()[0] is None

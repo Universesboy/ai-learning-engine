@@ -171,6 +171,8 @@ function AiTopics({ kind, info, onChanged }: { kind: SourceType | 'all'; info: T
   const [todo, setTodo] = useState({ n: info.to_sort, usd: info.estimate_usd })
   const stop = useRef(false)
   const total = useRef(0)
+  // when this run started: what the model skips in it is not sent again, also after 再点一次继续
+  const since = useRef<string | null>(null)
   useEffect(() => {
     if (!everything) { setTodo({ n: info.to_sort, usd: info.estimate_usd }); return }
     api<TopicInfo>(`/media/topics?${type ? `type=${type}&` : ''}everything=true`).then(r => setTodo({ n: r.to_sort, usd: r.estimate_usd })).catch(() => {})
@@ -178,18 +180,21 @@ function AiTopics({ kind, info, onChanged }: { kind: SourceType | 'all'; info: T
   const start = async () => {
     if (!window.confirm(`让 AI 给 ${todo.n} 集提主题建议，预计约 $${todo.usd.toFixed(3)}。建议要你接受后才生效。开始吗？`)) return
     stop.current = false; setErr(null); setDone(0); total.current = todo.n; setState('running')
-    let since: string | null = null   // when this run started: what the model skips in it is not sent again
+    let left = Infinity
     try {
       for (let guard = 0; guard < 400 && !stop.current; guard++) {
         type Batch = { suggestions: { error?: string }[]; remaining: number; since: string }
-        const r: Batch = await post<Batch>('/media/topics/suggest', { type, everything, since })
-        since = r.since
+        const r: Batch = await post<Batch>('/media/topics/suggest', { type, everything, since: since.current })
+        since.current = r.since
         setDone(d => d + r.suggestions.filter(s => !s.error).length)
         if (guard % 4 === 3) onChanged()
-        // episodes the model skipped are remembered; stop instead of asking about them again and again
-        if (!r.remaining || r.suggestions.every(s => s.error)) break
+        // skips are remembered and not sent again, so the queue shrinks every batch; stop if it ever does not
+        if (!r.remaining || !r.suggestions.length || r.remaining >= left) break
+        left = r.remaining
       }
-    } catch (e: any) { setErr(`${e.message}。已生成的建议都保留了，可以再点一次继续。`) } finally { setState('idle'); setEverything(false); onChanged() }
+      since.current = null
+      setEverything(false)
+    } catch (e: any) { setErr(`${e.message}。已生成的建议都保留了，可以再点一次继续。`) } finally { setState('idle'); onChanged() }
   }
   return (
     <div className="cat-ai">

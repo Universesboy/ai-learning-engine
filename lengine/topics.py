@@ -247,9 +247,10 @@ def to_sort(con, source_type: str | None = None, everything: bool = False, since
     params: list = []
     if everything:
         sql += " AND (topic_suggestion IS NULL OR json_extract(topic_suggestion, '$.topics') IS NULL)"
-        if since:
-            sql += " AND coalesce(json_extract(topic_suggestion, '$.at'), '') < ?"
-            params.append(since)
+        if since:   # not again in this run: skipped, dismissed or accepted (updated_at) since it started
+            sql += (" AND coalesce(json_extract(topic_suggestion, '$.at'), '') < ?"
+                    " AND (topic_suggestion IS NOT NULL OR coalesce(updated_at, '') < ?)")
+            params += [since, since]
     else:
         sql += " AND topic_suggestion IS NULL AND NOT EXISTS (SELECT 1 FROM episode_topics et WHERE et.book_id=books.id)"
     t, tp = _type_sql(source_type)
@@ -396,8 +397,8 @@ def accept(con, ids: list[int] | None = None, source_type: str | None = None) ->
 
 def dismiss(con, ids: list[int]) -> None:
     """Dropped proposals are remembered as dismissed, so the automatic run does not propose them again."""
-    con.executemany("UPDATE books SET topic_suggestion=? WHERE id=?",
-                    [(json.dumps({"error": "不要"}, ensure_ascii=False), i) for i in ids])
+    mark = json.dumps({"error": "不要", "at": now(con)}, ensure_ascii=False)
+    con.executemany("UPDATE books SET topic_suggestion=? WHERE id=?", [(mark, i) for i in ids])
     con.commit()
 
 
@@ -410,7 +411,8 @@ def _rename_in_suggestions(con, old: str, new: str | None) -> int:
         if not s or not any(t.casefold() == key for t in s["topics"]):
             continue
         names = list(dict.fromkeys(new if t.casefold() == key else t for t in s["topics"] if new or t.casefold() != key))
-        val = json.dumps({**s, "topics": names}, ensure_ascii=False) if names else json.dumps({"error": "不要"}, ensure_ascii=False)
+        val = (json.dumps({**s, "topics": names}, ensure_ascii=False) if names
+               else json.dumps({"error": "不要", "at": now(con)}, ensure_ascii=False))
         con.execute("UPDATE books SET topic_suggestion=? WHERE id=?", (val, r["id"]))
         n += 1
     return n
@@ -422,7 +424,7 @@ def edit_suggested(con, old: str, new: str | None) -> dict:
     if not old_n:
         raise ValueError("主题名不能是空的")
     new_n = _checked(con, new) if new is not None else None
-    if new_n and new_n.casefold() == old_n.casefold():
+    if new_n and new_n.casefold() == old_n.casefold() and not _find(con, new_n):
         new_n = _norm(new)             # only the spelling changes
     n = _rename_in_suggestions(con, old_n, new_n)
     con.commit()
