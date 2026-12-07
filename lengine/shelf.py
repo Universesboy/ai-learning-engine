@@ -151,6 +151,10 @@ def merge_books(con: sqlite3.Connection, target_id: int, source_ids: list[int], 
                     "part=coalesce(part, ?) WHERE book_id=?", (target_id, ord_off, page_off, page_off, title, sid))
         con.execute("UPDATE llm_usage SET book_id=? WHERE book_id=?", (target_id, sid))
         con.execute("UPDATE notes SET book_id=? WHERE book_id=?", (target_id, sid))   # 我的想法 follow the pages
+        con.execute("UPDATE reading_reviews SET book_id=? WHERE book_id=?", (target_id, sid))  # 个人成长 阅读复盘 too
+        for side in ("a", "b"):  # links to the book move with it (a link the collection already has stays one)
+            con.execute(f"UPDATE OR IGNORE links SET {side}_id=? WHERE {side}_kind='book' AND {side}_id=?", (target_id, sid))
+            con.execute(f"UPDATE links SET deleted_at=coalesce(deleted_at, datetime('now')) WHERE {side}_kind='book' AND {side}_id=?", (sid,))
         # highlights and notes too, onto the pages' new numbers; what pointed into the old file (EPUB document,
         # CFI, page as made) is dropped, so they are found again by their page and words
         con.execute("UPDATE annotations SET book_id=?, page=page+?, source_title=?, "

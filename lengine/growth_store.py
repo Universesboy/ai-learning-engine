@@ -55,6 +55,19 @@ def _clean(value, field: str, required: bool = False, limit: int = MAX_TEXT) -> 
     return value or None
 
 
+def _int(value, field: str, allow_none: bool = False) -> int | None:
+    if value is None or value == "":
+        if allow_none:
+            return None
+        return 0
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise GrowthDataError(f"{field}要是整数")
+    try:
+        return int(value)
+    except ValueError:
+        raise GrowthDataError(f"{field}要是整数")
+
+
 def _date(value, field: str) -> str | None:
     if value in (None, ""):
         return None
@@ -96,7 +109,11 @@ def _set_flag(con, table: str, entity: str, row_id: int, column: str, on: bool) 
     if bool(old[column]) == on:
         return old
     value = "datetime('now')" if on else "NULL"
-    con.execute(f"UPDATE {table} SET {column}={value}, updated_at=datetime('now') WHERE id=?", (row_id,))
+    try:
+        con.execute(f"UPDATE {table} SET {column}={value}, updated_at=datetime('now') WHERE id=?", (row_id,))
+    except sqlite3.IntegrityError:  # restoring a skill whose name was given to a new one meanwhile
+        con.rollback()
+        raise GrowthDataError("同一级下已经有这个名字的能力了，先改掉其中一个的名字")
     _log(con, entity, row_id, {"archived_at": ("archive", "unarchive"), "deleted_at": ("delete", "restore")}[column][0 if on else 1])
     con.commit()
     return _one(con, table, row_id)
@@ -111,7 +128,8 @@ def _exists(con, kind: str, row_id: int) -> bool:
     table = {"goal": "growth_goals", "skill": "growth_skills", "project": "growth_projects",
              "review": "reading_reviews", "book": "books", "note": "notes", "annotation": "annotations",
              "concept": "concepts", "task": "project_tasks", "result": "project_results"}[kind]
-    return bool(con.execute(f"SELECT 1 FROM {table} WHERE id=?", (row_id,)).fetchone())
+    live = " AND deleted_at IS NULL" if table not in ("books", "concepts", "project_results") else ""
+    return bool(con.execute(f"SELECT 1 FROM {table} WHERE id=?{live}", (row_id,)).fetchone())
 
 
 # ---- links -----------------------------------------------------------------------------------------------
@@ -201,12 +219,12 @@ def _goal_fields(data: dict, partial: bool) -> dict:
             raise GrowthDataError(f"状态只能是 {STATUSES}")
         out["status"] = data["status"]
     if "priority" in data:
-        out["priority"] = int(data["priority"] or 0)
+        out["priority"] = _int(data["priority"], "优先级")
     for k, label in (("start_on", "开始日期"), ("due_on", "截止日期")):
         if k in data:
             out[k] = _date(data[k], label)
     if "parent_id" in data:
-        out["parent_id"] = data["parent_id"]
+        out["parent_id"] = _int(data["parent_id"], "上级", allow_none=True)
     return out
 
 
@@ -215,10 +233,11 @@ def _check_parent(con, table: str, row_id: int | None, parent_id: int | None) ->
         return
     if not con.execute(f"SELECT 1 FROM {table} WHERE id=? AND deleted_at IS NULL", (parent_id,)).fetchone():
         raise GrowthDataError("上级不存在")
-    cur = parent_id
-    while cur is not None:  # a row may not end up under itself
+    cur, seen = parent_id, set()
+    while cur is not None and cur not in seen:  # a row may not end up under itself
         if cur == row_id:
             raise GrowthDataError("不能把它放到自己下面")
+        seen.add(cur)
         cur = con.execute(f"SELECT parent_id FROM {table} WHERE id=?", (cur,)).fetchone()[0]
 
 
@@ -265,9 +284,9 @@ def _skill_fields(data: dict, partial: bool) -> dict:
             raise GrowthDataError(f"状态只能是 {FOCUS}")
         out["focus"] = data["focus"]
     if "sort" in data:
-        out["sort"] = int(data["sort"] or 0)
+        out["sort"] = _int(data["sort"], "排序")
     if "parent_id" in data:
-        out["parent_id"] = data["parent_id"]
+        out["parent_id"] = _int(data["parent_id"], "上级", allow_none=True)
     return out
 
 
@@ -426,10 +445,11 @@ def add_task(con, project_id: int, data: dict, source_ref: str | None = None, co
         raise GrowthDataError("没有这个项目")
     title = _clean(data.get("title"), "任务", required=True, limit=300)
     sort = data.get("sort")
+    sort = _int(sort, "排序", allow_none=True)
     if sort is None:
         sort = con.execute("SELECT coalesce(max(sort), -1) + 1 FROM project_tasks WHERE project_id=?", (project_id,)).fetchone()[0]
     tid = con.execute("INSERT INTO project_tasks(project_id, title, deliverable, sort, source_ref) VALUES (?,?,?,?,?)",
-                      (project_id, title, _clean(data.get("deliverable"), "交付物"), int(sort), source_ref)).lastrowid
+                      (project_id, title, _clean(data.get("deliverable"), "交付物"), sort, source_ref)).lastrowid
     _log(con, "task", tid, "create", new=title)
     if commit:
         con.commit()
@@ -444,7 +464,7 @@ def update_task(con, task_id: int, data: dict) -> dict:
         if k in data:
             f[k] = _clean(data[k], label)
     if "sort" in data:
-        f["sort"] = int(data["sort"] or 0)
+        f["sort"] = _int(data["sort"], "排序")
     if "status" in data:
         if data["status"] not in TASK_STATUSES:
             raise GrowthDataError(f"状态只能是 {TASK_STATUSES}")
@@ -480,36 +500,42 @@ def add_result(con, project_id: int, data: dict) -> dict:
 
 
 # ---- reading reviews ---------------------------------------------------------------------------------------
-def _norm_url(url: str | None) -> str | None:
+def _norm_url(url: str | None, strict: bool = True) -> str | None:
+    """A link as a comparison key (no scheme, www, query, fragment or trailing slash). Only the learner's own input
+    is checked (strict); links stored by other imports are compared as they are."""
     if not url:
         return None
     url = url.strip()
     if not re.match(r"^https?://", url, re.I):
-        raise GrowthDataError("链接要以 http:// 或 https:// 开头")
+        if strict:
+            raise GrowthDataError("链接要以 http:// 或 https:// 开头")
+        return url.lower()
     key = re.sub(r"^https?://(www\.)?", "", re.sub(r"[#?].*$", "", url), flags=re.I)
     return key.rstrip("/").lower()
 
 
 def find_source(con, url: str | None = None, title: str | None = None) -> dict | None:
-    """The existing source (book or article) for a link, or else for exactly this title."""
+    """The existing source for a link; with no link, the article saved earlier under exactly this title (books and
+    episodes are picked by id, never matched by title: two works may share a name)."""
     key = _norm_url(url)
     if key:
         for r in rows(con.execute("SELECT id, title, external_url FROM books WHERE external_url IS NOT NULL")):
-            if _norm_url(r["external_url"]) == key:
+            if _norm_url(r["external_url"], strict=False) == key:
                 return r
+        return None
     if title:
         r = con.execute("SELECT id, title, external_url FROM books WHERE lower(trim(title))=lower(trim(?)) "
-                        "AND coalesce(kind,'book')<>'collection' ORDER BY id LIMIT 1", (title,)).fetchone()
+                        "AND source_type='article' ORDER BY id LIMIT 1", (title,)).fetchone()
         if r:
             return dict(r)
     return None
 
 
 def add_article(con, data_dir: Path, *, title: str, url: str | None = None, author: str | None = None,
-                text: str | None = None, commit: bool = True) -> dict:
+                text: str | None = None) -> dict:
     """An article as a source (a books row with source_type 'article'), or the one already there for this link
     or title. The text given (often an excerpt pasted after reading) becomes a readable, annotatable Markdown
-    file; nothing is sent to a model. Returns {"book_id", "created"}."""
+    file; nothing is sent to a model. It commits (the chapter writer does). Returns {"book_id", "created"}."""
     title = _clean(title, "标题", required=True, limit=300)
     found = find_source(con, url, title)
     if found:
@@ -531,8 +557,7 @@ def add_article(con, data_dir: Path, *, title: str, url: str | None = None, auth
                     [(book_id, i + 1, t, "text") for i, t in enumerate(pages)])
     ingest.write_chapters(con, book_id, chapters, pages, clean=False)  # commits
     con.execute("UPDATE chapters SET map_status='not_planned' WHERE book_id=?", (book_id,))  # never mapped unasked
-    if commit:
-        con.commit()
+    con.commit()
     return {"book_id": book_id, "created": True}
 
 
@@ -548,6 +573,10 @@ def _review_fields(data: dict) -> dict:
             raise GrowthDataError("状态只能是 reading / done")
         out["status"] = data["status"]
     return out
+
+
+def check_review_fields(data: dict) -> dict:
+    return _review_fields(data)
 
 
 def create_review(con, book_id: int, data: dict | None = None, commit: bool = True) -> dict:
@@ -616,8 +645,9 @@ def add_review_note(con, review_id: int, body: str, kind: str = "note", title: s
         raise GrowthDataError("这条阅读复盘已删除")
     if kind not in ("note", "reflection"):
         raise GrowthDataError("只能是笔记或思考")
+    title = _clean(title, "标题", limit=200)
     n = notes_mod.create(con, body, book_id=r["book_id"], tags=tags)
-    con.execute("UPDATE notes SET kind=?, title=?, review_id=? WHERE id=?", (kind, _clean(title, "标题", limit=200), review_id, n["id"]))
+    con.execute("UPDATE notes SET kind=?, title=?, review_id=? WHERE id=?", (kind, title, review_id, n["id"]))
     con.commit()
     return {**n, "kind": kind, "title": title, "review_id": review_id}
 
@@ -626,8 +656,9 @@ def add_journal(con, body: str, title: str | None = None, tags=None, kind: str =
     from . import notes as notes_mod
     if kind not in ("journal", "weekly"):
         raise GrowthDataError("只能是日志或周复盘")
+    title = _clean(title, "标题", limit=200)
     n = notes_mod.create(con, body, tags=tags)
-    con.execute("UPDATE notes SET kind=?, title=? WHERE id=?", (kind, _clean(title, "标题", limit=200), n["id"]))
+    con.execute("UPDATE notes SET kind=?, title=? WHERE id=?", (kind, title, n["id"]))
     con.commit()
     return {**n, "kind": kind, "title": title}
 

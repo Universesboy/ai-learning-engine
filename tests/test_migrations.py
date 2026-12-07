@@ -67,3 +67,28 @@ def test_old_answers_and_cards_become_dimension_evidence(tmp_path):
     assert con.execute("SELECT dim FROM dim_cards WHERE concept_id=1").fetchone()[0] == "recall"
     st = practice.concept_progress(con, 1, datetime.now(timezone.utc))
     assert st["dims"]["recall"]["n"] == 1 and st["status"] != "not_started"
+
+
+def test_v12_to_v13_adds_growth_tables_and_keeps_notes(tmp_path):
+    """Migration 13 (个人成长): a v12 database with a book, a note and an annotation keeps them as they were."""
+    p = tmp_path / "engine.db"
+    con = sqlite3.connect(p)
+    con.isolation_level = None
+    con.executescript(db.BASE_SCHEMA)
+    for i in range(12):
+        con.execute("BEGIN")
+        db.MIGRATIONS[i](con)
+        con.execute(f"PRAGMA user_version = {i + 1}")
+        con.execute("COMMIT")
+    con.execute("INSERT INTO books(id,title) VALUES (1,'b')")
+    con.execute("INSERT INTO notes(id,book_id,body) VALUES (1,1,'我的想法')")
+    con.close()
+    con = db.connect(p)
+    assert con.execute("PRAGMA user_version").fetchone()[0] == 13
+    note = con.execute("SELECT body, kind, review_id FROM notes WHERE id=1").fetchone()
+    assert tuple(note) == ("我的想法", None, None)  # an old note stays a plain note
+    for t in ("growth_goals", "growth_skills", "skill_assessments", "growth_projects", "project_tasks",
+              "project_results", "reading_reviews", "growth_changes", "ai_suggestions"):
+        assert con.execute(f"SELECT count(*) FROM {t}").fetchone()[0] == 0
+    assert list(tmp_path.glob("engine.db.bak-v12-*"))
+    con.close()

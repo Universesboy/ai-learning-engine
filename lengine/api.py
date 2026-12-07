@@ -275,6 +275,8 @@ def delete_book(book_id: int, force: bool = False):
         raise HTTPException(409, "这本书正在处理中，等处理停下后再删除")
     # learning history and the learner's highlights/notes (a reprocess keeps those, a delete would orphan them)
     n = pipeline.learning_history(con, book_id) + len(annotations.for_source(con, book_id=book_id))
+    # 个人成长 阅读复盘 keep their own title and notes when the source goes (the link to it becomes empty)
+    n += con.execute("SELECT count(*) FROM reading_reviews WHERE book_id=? AND deleted_at IS NULL", (book_id,)).fetchone()[0]
     if n and not force:
         raise HTTPException(409, f"这本书已有 {n} 条学习记录，删除后无法恢复")
     src = _pdf_path(book_id)
@@ -285,6 +287,8 @@ def delete_book(book_id: int, force: bool = False):
     con.execute("DELETE FROM job_stages WHERE job_id IN (SELECT id FROM jobs WHERE book_id=?)", (book_id,))
     con.execute("DELETE FROM jobs WHERE book_id=?", (book_id,))
     con.execute("DELETE FROM books WHERE id=?", (book_id,))
+    con.execute("UPDATE links SET deleted_at=coalesce(deleted_at, datetime('now')) "
+                "WHERE (a_kind='book' AND a_id=?) OR (b_kind='book' AND b_id=?)", (book_id, book_id))
     con.execute("DELETE FROM merged_files WHERE book_id=?", (book_id,))
     con.execute("DELETE FROM media_cues WHERE book_id=?", (book_id,))   # episodes: subtitles and listening position
     con.execute("DELETE FROM playback WHERE book_id=?", (book_id,))
@@ -900,10 +904,11 @@ def growth_review_create(body: ReviewCreate):
     def run():
         book_id = body.book_id
         created = False
+        fields = {k: v for k, v in (("read_on", body.read_on), ("domain", body.domain), ("topic", body.topic)) if v is not None}
+        growth_store.check_review_fields(fields)  # a bad date must not leave a new article behind
         if book_id is None:
             src = growth_store.add_article(con, DATA, title=body.title or "", url=body.url, author=body.author, text=body.text)
             book_id, created = src["book_id"], src["created"]
-        fields = {k: v for k, v in (("read_on", body.read_on), ("domain", body.domain), ("topic", body.topic)) if v is not None}
         return {**growth_store.create_review(con, book_id, fields), "source_created": created}
     return _g(run)
 

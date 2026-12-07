@@ -222,3 +222,75 @@ def test_api_round_trip(client):
     assert c.patch("/api/growth/goals/999", json={"title": "x"}).status_code == 404
     assert c.post("/api/growth/goal/1/archive", json={"on": True}).status_code == 200
     assert c.post("/api/growth/review/1/archive", json={"on": True}).status_code == 422
+
+
+def test_inputs_are_checked_before_anything_is_written(con, tmp_path):
+    g = gs.create_goal(con, {"horizon": "short", "title": "G"})
+    with pytest.raises(gs.GrowthDataError):
+        gs.update_goal(con, g["id"], {"parent_id": str(g["id"])})   # "3" is the same row as 3
+    for bad in ("abc", [1], True):
+        with pytest.raises(gs.GrowthDataError):
+            gs.update_goal(con, g["id"], {"priority": bad})
+    p = gs.create_project(con, {"name": "P"})
+    with pytest.raises(gs.GrowthDataError):
+        gs.add_task(con, p["id"], {"title": "t", "sort": "x"})
+    # a skill restored while its name is taken: a clear refusal, both stay as they are
+    old = gs.create_skill(con, {"name": "Copy"})
+    gs.set_deleted(con, "skill", old["id"], True)
+    gs.create_skill(con, {"name": "copy"})
+    with pytest.raises(gs.GrowthDataError):
+        gs.set_deleted(con, "skill", old["id"], False)
+    # a deleted record is not linkable
+    with pytest.raises(gs.GrowthDataError):
+        gs.link(con, "skill", old["id"], "project", p["id"], "practices")
+    # a long title is refused before the note exists
+    r = gs.create_review(con, gs.add_article(con, tmp_path, title="A", text="x")["book_id"])
+    before = con.execute("SELECT count(*) FROM notes").fetchone()[0]
+    with pytest.raises(gs.GrowthDataError):
+        gs.add_review_note(con, r["id"], "正文", "note", title="长" * 300)
+    assert con.execute("SELECT count(*) FROM notes").fetchone()[0] == before
+
+
+def test_sources_are_matched_carefully(con, tmp_path):
+    con.execute("INSERT INTO books(id,title,source_type,external_url) VALUES (50,'同名','book','file:///C:/x.pdf')")
+    con.execute("INSERT INTO books(id,title,source_type) VALUES (51,'Hooked','book')")
+    con.commit()
+    # a stored link that is not http does not break the search; a book is never matched by title
+    assert gs.add_article(con, tmp_path, title="Hooked", url="https://example.com/hooked")["created"] is True
+    assert gs.add_article(con, tmp_path, title="Hooked")["book_id"] != 51   # the article above, not the book
+    # a new link with the title of an earlier article is a different article
+    a = gs.add_article(con, tmp_path, title="Same", url="https://a.example/1")
+    assert gs.add_article(con, tmp_path, title="Same", url="https://b.example/2")["book_id"] != a["book_id"]
+    with pytest.raises(gs.GrowthDataError):
+        gs.add_article(con, tmp_path, title="x", url="ftp://nope")
+
+
+def test_merge_and_delete_keep_reviews(con, tmp_path):
+    from lengine import shelf
+    con.execute("INSERT INTO books(id,title) VALUES (60,'目标'),(61,'来源')")
+    con.commit()
+    r = gs.create_review(con, 61, {"domain": "Marketing"})
+    s = gs.create_skill(con, {"name": "S"})
+    gs.link(con, "book", 61, "skill", s["id"], "related")
+    shelf.merge_books(con, 60, [61])
+    assert gs.review(con, r["id"])["book_id"] == 60
+    assert [(l["kind"], l["ref_id"]) for l in gs.links_of(con, "skill", s["id"])] == [("book", 60)]
+
+
+def test_import_keeps_same_named_rows_apart(con, tmp_path):
+    root = tmp_path / "growth"
+    write_md(root)
+    (root / "growth-map.md").write_text(MAP.replace("**中期", "**近期（第二条）**：再卖一份假产品。\n**中期"), encoding="utf-8")
+    (root / "capabilities.md").write_text(CAPS + "| Alpha（聚焦 B） | 候选 | Learning | — | — |\n| Beta | 候选 | Learning | — | — |\n",
+                                          encoding="utf-8")
+    out = gi.apply(con, root)
+    assert out["created"]["goals"] == 4 and out["created"]["skills"] == 4    # the repeated Beta row counts once
+    assert gi.apply(con, root)["created"]["goals"] == 0
+
+
+def test_api_bad_date_leaves_no_article(client):
+    c, _ = client
+    before = c.get("/api/growth/reviews").json()
+    assert c.post("/api/growth/reviews", json={"title": "新文章", "text": "x", "read_on": "昨天"}).status_code == 422
+    assert c.post("/api/growth/reviews", json={"title": "新文章", "text": "x"}).json()["source_created"] is True
+    assert len(c.get("/api/growth/reviews").json()) == len(before) + 1

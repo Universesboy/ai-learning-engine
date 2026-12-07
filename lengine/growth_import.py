@@ -76,9 +76,11 @@ def parse_goals(text: str) -> list[dict]:
             goals.append(cur)
         elif cur and re.match(r"^\s*[-*]\s+", line):
             cur["criteria"].append(re.sub(r"^\s*[-*]\s+", "", line).strip())
+    seen: dict[str, int] = {}
     for g in goals:
         g["done_criteria"] = "\n".join(g.pop("criteria")) or None
-        g["source_ref"] = f"md:growth-map.md#goal:{g['horizon']}"
+        n = seen[g["horizon"]] = seen.get(g["horizon"], -1) + 1  # a second 近期 line is its own goal
+        g["source_ref"] = f"md:growth-map.md#goal:{g['horizon']}" + (f":{n}" if n else "")
     return goals
 
 
@@ -89,9 +91,11 @@ def parse_skills(text: str) -> list[dict]:
         if not line.strip().startswith("|") or len(cells) < 5 or cells[0] in ("领域", "") or set(cells[0]) <= set("-: "):
             continue
         name, status, level, evidence, day = cells[:5]
+        if any(s["name"].lower() == name.lower() for s in skills):  # a repeated row: the first one counts
+            continue
         skills.append({"name": name, "focus": FOCUS_WORDS.get(status), "level": _level(level), "level_text": level,
                        "evidence": None if evidence in ("—", "-", "") else evidence, "assessed_on": (DATE.search(day) or [None])[0],
-                       "knowledge": [], "source_ref": f"md:capabilities.md#skill:{_base_name(name).lower()}"})
+                       "knowledge": [], "source_ref": f"md:capabilities.md#skill:{name.lower()}"})
     for head, body in _sections(text, 3).items():
         target = next((s for s in skills if _base_name(s["name"]).lower() == _base_name(head).lower()), None)
         if target:
