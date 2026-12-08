@@ -114,3 +114,21 @@ def test_a_failed_sync_says_why_and_is_not_retried_at_once(tmp_path, monkeypatch
     monkeypatch.delenv("NOTION_TOKEN")
     with pytest.raises(notion_sync.NotionError):
         notion_sync.Client("")
+
+
+def test_two_pages_about_one_link_do_not_fight_and_a_bad_page_is_skipped(tmp_path, monkeypatch):
+    api, c = _app(tmp_path, monkeypatch, FakeLLM())
+    n = FakeNotion()
+    n.pages = [_page(A, "假分析甲", "2026-12-08T10:00:00.000Z", url="https://x.com/fake/status/1"),
+               _page(B, "假分析甲的第二次分析", "2026-12-08T09:00:00.000Z", url="https://x.com/fake/status/1"),
+               _page("d" * 32, "坏的一页", "2026-12-08T08:00:00.000Z")]
+    n.pages[2]["properties"]["作者"] = {"type": "rich_text", "rich_text": "not a list"}
+    n.text = {A: "甲的正文", B: "另一份正文"}
+    r = notion_sync.run(api.con, api.DATA, n.client())
+    assert (r["seen"], r["added"], r["changed"], r["skipped"], r["error"]) == (3, 1, 0, 1, None)
+    for _ in range(2):                                                    # and it stays quiet afterwards
+        n.calls.clear()
+        r = notion_sync.run(api.con, api.DATA, n.client())
+        assert (r["added"], r["changed"]) == (0, 0) and not [x for x in n.calls if x.endswith("/markdown")]
+    assert c.get("/api/articles").json()["items"][0]["origin_changed_at"] is None
+    assert notion_sync.status(api.con)["running"] is False

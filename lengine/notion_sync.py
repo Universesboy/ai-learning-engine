@@ -142,63 +142,84 @@ def tidy(md: str) -> str:
 
 
 def markdown(client: Client, page_id: str) -> str:
-    return tidy(client.call("GET", f"/pages/{page_id}/markdown").get("markdown", ""))
+    got = client.call("GET", f"/pages/{page_id}/markdown")
+    if got.get("truncated"):
+        raise articles.ArticleError("这一页太长，Notion 没有给全")     # half a text is not stored
+    return tidy(got.get("markdown", ""))
 
 
 def _hash(text: str) -> str:
     return hashlib.sha256(re.sub(r"\s+", " ", text).strip().encode("utf-8")).hexdigest()[:32]
 
 
+def _one(con, data_dir: Path, client: Client, page: dict, n: dict) -> None:
+    raw, edited = row(page), page.get("last_edited_time") or ""
+    if not raw["标题"].strip():
+        return
+    a = articles.clean(raw)
+    book_id = articles._existing(con, a)
+    if articles._not_article(con, book_id):
+        return                                         # the link is a book or an episode here: left alone
+    meta = con.execute("SELECT origin_ref, origin_edited_at, origin_text_hash FROM article_meta WHERE book_id=?",
+                       (book_id,)).fetchone() if book_id else None
+    if meta and meta["origin_ref"] not in (None, a["origin_ref"]):
+        # found by its link, but the article here belongs to another Notion page (a second analysis of the same
+        # original): its empty properties may be filled, and it is tracked by its own page only
+        n["filled"] += articles.save(con, data_dir, raw)["filled"]
+        return
+    if meta and meta["origin_edited_at"] == edited and meta["origin_text_hash"]:
+        return                                         # nothing changed in Notion since the last look
+    text = markdown(client, page["id"])
+    differs = False
+    if book_id is None:
+        raw["text"] = text
+        saved = articles.save(con, data_dir, raw)
+        book_id = saved["book_id"]
+        n["added"] += saved["created"]
+    else:
+        n["filled"] += articles.save(con, data_dir, raw)["filled"]
+        # the text here is never replaced: a different text in Notion only marks the article
+        differs = bool(meta and meta["origin_text_hash"] and meta["origin_text_hash"] != _hash(text))
+        n["changed"] += differs
+    con.execute("UPDATE article_meta SET origin_edited_at=?, origin_text_hash=?, "
+                "origin_changed_at=CASE WHEN ? THEN datetime('now') ELSE origin_changed_at END WHERE book_id=?",
+                (edited, _hash(text), differs, book_id))
+    con.commit()
+
+
 def run(con, data_dir: Path, client: Client | None = None) -> dict:
-    """One sync, start to finish. Returns its row in article_sync_runs. One at a time."""
+    """One sync, start to finish. Returns its row in article_sync_runs. One at a time. A page that cannot be
+    read is skipped and counted; the others still arrive."""
     if not _lock.acquire(blocking=False):
         raise NotionError("正在同步，等它跑完")
-    run_id = con.execute("INSERT INTO article_sync_runs(source) VALUES ('notion')").lastrowid
-    con.commit()
-    n = {"seen": 0, "added": 0, "filled": 0, "changed": 0}
-    error = None
     try:
-        client = client or Client()
-        for page in pages(client, data_source(client)):
-            if page.get("in_trash") or page.get("archived"):
-                continue
-            n["seen"] += 1
-            raw, edited = row(page), page.get("last_edited_time") or ""
-            if not raw["标题"].strip():
-                continue
-            a = articles.clean(raw)
-            book_id = articles._existing(con, a)
-            if articles._not_article(con, book_id):
-                continue                                   # the link is a book or an episode here: left alone
-            meta = con.execute("SELECT origin_edited_at, origin_text_hash FROM article_meta WHERE book_id=?", (book_id,)).fetchone() if book_id else None
-            if meta and meta["origin_edited_at"] == edited and meta["origin_text_hash"]:
-                continue                                   # nothing changed in Notion since the last look
-            text = markdown(client, page["id"])
-            if book_id is None:
-                raw["text"] = text
-                saved = articles.save(con, data_dir, raw)
-                book_id, changed_at = saved["book_id"], None
-                n["added"] += saved["created"]
-            else:
-                n["filled"] += articles.save(con, data_dir, raw)["filled"]
-                # the text here is never replaced: a different text in Notion only marks the article
-                differs = bool(meta and meta["origin_text_hash"] and meta["origin_text_hash"] != _hash(text))
-                n["changed"] += differs
-                changed_at = "now" if differs else None
-            con.execute("UPDATE article_meta SET origin_edited_at=?, origin_text_hash=?, "
-                        "origin_changed_at=CASE WHEN ? THEN datetime('now') ELSE origin_changed_at END WHERE book_id=?",
-                        (edited, _hash(text), changed_at is not None, book_id))
-            con.commit()
-    except (NotionError, articles.ArticleError) as e:
-        error = str(e)
-    except Exception as e:                                 # recorded, so a broken run is visible on the page
-        error = f"同步中断：{type(e).__name__}"
-    finally:
-        con.execute("UPDATE article_sync_runs SET finished_at=datetime('now'), seen=?, added=?, filled=?, changed=?, error=? WHERE id=?",
-                    (n["seen"], n["added"], n["filled"], n["changed"], error, run_id))
+        run_id = con.execute("INSERT INTO article_sync_runs(source) VALUES ('notion')").lastrowid
         con.commit()
+        n = {"seen": 0, "added": 0, "filled": 0, "changed": 0, "skipped": 0}
+        error = None
+        try:
+            client = client or Client()
+            for page in pages(client, data_source(client)):
+                if page.get("in_trash") or page.get("archived"):
+                    continue
+                n["seen"] += 1
+                try:
+                    _one(con, data_dir, client, page, n)
+                except NotionError:
+                    raise                              # Notion itself is not answering: stop the run
+                except Exception:                      # this page only (too long, an odd property)
+                    con.rollback()
+                    n["skipped"] += 1
+        except NotionError as e:
+            error = str(e)
+        except Exception as e:                         # recorded, so a broken run is visible on the page
+            error = f"同步中断：{type(e).__name__}"
+        con.execute("UPDATE article_sync_runs SET finished_at=datetime('now'), seen=?, added=?, filled=?, changed=?, skipped=?, error=? WHERE id=?",
+                    (n["seen"], n["added"], n["filled"], n["changed"], n["skipped"], error, run_id))
+        con.commit()
+        return dict(con.execute("SELECT * FROM article_sync_runs WHERE id=?", (run_id,)).fetchone())
+    finally:
         _lock.release()
-    return dict(con.execute("SELECT * FROM article_sync_runs WHERE id=?", (run_id,)).fetchone())
 
 
 def status(con) -> dict:

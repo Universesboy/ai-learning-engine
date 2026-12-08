@@ -119,6 +119,9 @@ def test_v14_to_v15_adds_resources_and_keeps_growth_rows(tmp_path):
     # migration 16 (文章): the filing table is there, empty, and its rows cannot be hard-deleted
     assert con.execute("SELECT count(*) FROM article_meta").fetchone()[0] == 0
     con.execute("INSERT INTO article_meta(book_id) VALUES (1)")
+    # migration 17 (Notion 同步): three empty columns on the filing row and an empty sync log
+    assert tuple(con.execute("SELECT origin_edited_at, origin_text_hash, origin_changed_at FROM article_meta WHERE book_id=1").fetchone()) == (None, None, None)
+    assert con.execute("SELECT count(*) FROM article_sync_runs").fetchone()[0] == 0
     import pytest
     with pytest.raises(sqlite3.DatabaseError):
         con.execute("DELETE FROM article_meta WHERE book_id=1")

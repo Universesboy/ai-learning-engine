@@ -68,7 +68,7 @@ interface Listing {
   status_labels: Record<Status, string>
   sync?: SyncState
 }
-interface SyncState { configured: boolean; running: boolean; last: { finished_at: string; added: number; filled: number; changed: number; error: string | null } | null }
+interface SyncState { configured: boolean; running: boolean; last: { finished_at: string; added: number; filled: number; changed: number; skipped: number; error: string | null } | null }
 interface ImportRow { title: string; author: string | null; url: string | null; chars: number; state: 'new' | 'exists' | 'invalid' | 'duplicate'; notes: string[] }
 interface ImportReport { dry_run: boolean; total: number; new: number; exists: number; invalid: number; duplicate: number; items: ImportRow[] }
 
@@ -265,7 +265,7 @@ function SyncLine({ sync, onChanged, toast }: { sync: SyncState; onChanged: () =
       {running ? '正在从 Notion 同步……'
         : !l ? 'Notion 同步：还没有同步过'
         : l.error ? <span className="art-warn">Notion 同步没成功：{l.error}</span>
-        : `Notion 同步：上次 ${fmtDateTime(l.finished_at)}，新增 ${l.added} 篇${l.filled ? `，补全 ${l.filled} 篇的属性` : ''}${l.changed ? `，${l.changed} 篇在 Notion 改过正文` : ''}`}
+        : `Notion 同步：上次 ${fmtDateTime(l.finished_at)}，新增 ${l.added} 篇${l.filled ? `，补全 ${l.filled} 篇的属性` : ''}${l.changed ? `，${l.changed} 篇在 Notion 改过正文` : ''}${l.skipped ? `，${l.skipped} 页没读成` : ''}`}
       {!running && <button className="btn small ghost" onClick={now}>立即同步</button>}
     </p>
   )

@@ -661,7 +661,7 @@ def _m17_article_sync(con) -> None:
       id INTEGER PRIMARY KEY, source TEXT NOT NULL DEFAULT 'notion',
       started_at TEXT NOT NULL DEFAULT (datetime('now')), finished_at TEXT,
       seen INTEGER NOT NULL DEFAULT 0, added INTEGER NOT NULL DEFAULT 0, filled INTEGER NOT NULL DEFAULT 0,
-      changed INTEGER NOT NULL DEFAULT 0, error TEXT
+      changed INTEGER NOT NULL DEFAULT 0, skipped INTEGER NOT NULL DEFAULT 0, error TEXT
     )
     """)
 
