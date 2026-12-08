@@ -126,3 +126,37 @@ def test_accept_never_overwrites_the_learners_own_link(con, tmp_path):
     again = gs.create_review(con, a["book_id"])                                      # a second reading of the same source
     with pytest.raises(gs.GrowthDataError):
         gr.decide(con, a["id"], again["id"], "dismiss")
+
+
+def test_note_check_compares_my_notes_with_the_source(tmp_path, monkeypatch):
+    """对照原文看我的笔记: an assistant run over the learner's review notes and the closest passages of the source.
+    It is kept in ai_outputs; the notes are untouched; the same notes on the same day are not paid for twice."""
+    from tests.fake_llm import FakeLLM
+    from tests.test_assistant import _wait
+    from tests.test_pipeline import _app
+    api, c = _app(tmp_path, monkeypatch, FakeLLM())
+    text = "前十个客户要一个一个亲手找来。\n\n不要一开始就想规模化，先做不能规模化的事情。"
+    r = c.post("/api/growth/reviews", json={"title": "假文章甲", "text": text}).json()
+    bid = r["book_id"]
+    no = c.post("/api/ai/run", json={"task": "note_check", "book_id": bid})
+    assert no.status_code == 422 and "还没有你的笔记" in no.json()["detail"]
+    n = c.post(f"/api/growth/reviews/{r['id']}/notes", json={"body": "前十个客户要一个一个亲手找来，我理解是先靠人脉"}).json()
+    c.post(f"/api/growth/reviews/{r['id']}/notes", json={"body": "和我的产品的关系还没想清楚", "kind": "reflection"})
+    run = c.post("/api/ai/run", json={"task": "note_check", "book_id": bid})
+    assert run.status_code == 200, run.text
+    out = _wait(c, run.json()["id"])
+    assert out["status"] == "draft" and out["label"] == "对照原文看我的笔记"
+    srcs = {s["id"]: s for s in out["citations"]["sources"]}
+    assert "前十个客户" in srcs["S1"]["text"] and srcs["M1"]["text"].startswith("（我的笔记）") and srcs["M2"]["text"].startswith("（我的思考）")
+    pts = out["result"]["points"]
+    assert pts[0]["verified"] and not pts[1]["verified"]                           # the made-up quote is marked, not trusted
+    assert c.get(f"/api/growth/reviews/{r['id']}").json()["my_notes"][0]["body"] == n["body"]   # their words are untouched
+    assert [a["task"] for a in c.get(f"/api/growth/reviews/{r['id']}").json()["ai"]] == ["note_check"]
+    assert c.post("/api/ai/run", json={"task": "note_check", "book_id": bid}).json()["reused"]
+    c.post(f"/api/growth/reviews/{r['id']}/notes", json={"body": "又补了一条"})
+    assert not c.post("/api/ai/run", json={"task": "note_check", "book_id": bid}).json().get("reused")
+    bare = c.post("/api/growth/reviews", json={"title": "只有标题的假书"}).json()
+    c.post(f"/api/growth/reviews/{bare['id']}/notes", json={"body": "随便写一句"})
+    none = c.post("/api/ai/run", json={"task": "note_check", "book_id": bare["book_id"]})
+    assert none.status_code == 422 and "没有保存原文" in none.json()["detail"]
+    assert c.post("/api/ai/run", json={"task": "note_check", "doc_path": "journal.md"}).status_code == 422
