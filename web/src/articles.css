@@ -1,0 +1,48 @@
+/* 文章: one card per article; the status colour is the only colour, same scale as mastery */
+.art-tools { display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; }
+.art-search { width: 100%; height: 42px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--line-strong); background: var(--bg-raised); font-size: 15px; }
+.art-selects { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.art-selects select, .art-select { height: 34px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--bg-raised); font-size: 13px; max-width: 100%; }
+.art-count { margin: 0 0 8px; }
+.art-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 28px; }
+.art { padding: 16px 18px; display: flex; flex-direction: column; gap: 6px; border-left: 4px solid var(--c, var(--line-strong)); }
+.art p { margin: 0; }
+.s-unread { --c: var(--m-none); } .s-pending { --c: var(--m-shaky); } .s-reading { --c: var(--m-apply); }
+.s-read { --c: var(--m-mastered); } .s-practiced { --c: var(--accent); }
+.art-head { display: flex; align-items: flex-start; gap: 10px; }
+.art-title { flex: 1; min-width: 0; font-family: var(--font-display); font-size: 17px; font-weight: 650; line-height: 1.45; color: var(--ink); text-decoration: none; overflow-wrap: anywhere; }
+.art-title:hover { text-decoration: underline; }
+.art-status { flex: none; font-size: 12px; padding: 2px 9px; border-radius: 99px; white-space: nowrap;
+  background: color-mix(in srgb, var(--c) 16%, transparent); color: color-mix(in srgb, var(--c) 60%, var(--ink)); }
+.art-warn { color: color-mix(in srgb, var(--m-shaky) 60%, var(--ink)); }
+.art-kinds { display: flex; gap: 6px; flex-wrap: wrap; }
+.art-kind { font-size: 12px; padding: 1px 8px; border-radius: 99px; border: 1px solid var(--line); color: var(--ink-2); }
+.art-sum { font-size: 14.5px; line-height: 1.7; color: var(--ink-2); overflow-wrap: anywhere; }
+.art-sum.clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.art-match { font-size: 13.5px; line-height: 1.6; padding: 6px 10px; border-radius: 8px; background: var(--accent-soft); color: var(--ink); overflow-wrap: anywhere; }
+.art-more { font-size: 14px; line-height: 1.7; }
+.art-more b { font-size: 13px; color: var(--ink-2); }
+.art-more p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.art-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+.art-add { display: flex; flex-direction: column; gap: 10px; scroll-margin-top: 80px; }
+.art-add p { margin: 0; }
+.art-add-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.art-form { display: flex; flex-direction: column; gap: 12px; }
+.art-form label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--ink-2); }
+.art-form input, .art-form textarea { padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line-strong); background: var(--bg-raised); font-size: 15px; color: var(--ink); }
+.art-form textarea { resize: vertical; line-height: 1.6; }
+.art-preview { display: flex; flex-direction: column; gap: 10px; }
+.art-preview-list { max-height: 360px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
+.art-preview table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.art-preview th, .art-preview td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.art-preview th { position: sticky; top: 0; background: var(--bg-sunken); font-weight: 600; white-space: nowrap; }
+.art-preview td:nth-child(n+2) { white-space: nowrap; }
+.art-preview tr.st-exists td, .art-preview tr.st-duplicate td { color: var(--ink-3); }
+.art-preview tr.st-invalid td { color: var(--m-relearn); }
+@media (max-width: 640px) {
+  .art { padding: 14px; }
+  .art-foot .spacer { flex-basis: 100%; height: 0; }
+  .art-foot .btn, .art-select { height: 40px; }
+  .art-preview th:nth-child(2), .art-preview td:nth-child(2) { display: none; }
+  .art-selects select { flex: 1; min-width: 0; height: 40px; }
+}

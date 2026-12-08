@@ -269,6 +269,9 @@ def reprocess(book_id: int, reocr: bool = False, force: bool = False):
 @app.delete("/api/books/{book_id}")
 def delete_book(book_id: int, force: bool = False):
     _book_or_404(book_id)
+    if con.execute("SELECT 1 FROM article_meta m JOIN books b ON b.id=m.book_id WHERE m.book_id=? AND b.source_type='article'", (book_id,)).fetchone():
+        # an article's record is never hard-deleted (its filing row forbids it): it is taken off the list instead
+        raise HTTPException(409, "这是文章库里的一篇文章，不能在这里删除：请在「文章」里把它移出列表")
     if con.execute("SELECT 1 FROM jobs WHERE book_id=? AND status IN ('queued','running')", (book_id,)).fetchone():
         raise HTTPException(409, "这本书正在处理中，等处理停下后再删除")
     # learning history and the learner's highlights/notes (a reprocess keeps those, a delete would orphan them)
@@ -1054,9 +1057,10 @@ def growth_history(entity: str, row_id: int):
 # after those exist, and included at the place their routes used to be (the first matching route answers).
 # UPLOADS stays here because it follows ENGINE_DATA, which tests change by reloading this module.
 UPLOADS = DATA / "media" / "upload"
-from .routes import media as media_routes, upload as upload_routes  # noqa: E402
+from .routes import articles as article_routes, media as media_routes, upload as upload_routes  # noqa: E402
 app.include_router(media_routes.router)
 app.include_router(upload_routes.router)
+app.include_router(article_routes.router)
 
 
 # ---- my notes ------------------------------------------------------------------------------------------
