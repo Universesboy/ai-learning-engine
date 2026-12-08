@@ -2,6 +2,7 @@ import { FormEvent, useState } from 'react'
 import { patch, post } from '../api'
 import { useApi } from '../hooks'
 import { EditForm, FieldSpec, History, LevelBar, useSave } from './bits'
+import { LinkEditor } from './Links'
 import { FOCUS_ORDER, FOCUS_ZH, Focus, Skill, SkillDetail, Snapshot, day, today } from './model'
 import type { TabProps } from './Roadmap'
 
@@ -80,7 +81,8 @@ function AssessForm({ skill, data, onDone, onCancel }: { skill: Skill; data: Sna
 }
 
 function Detail({ id, data }: { id: number; data: Snapshot }) {
-  const { data: s, error, reload } = useApi<SkillDetail>(`/growth/skills/${id}`)
+  const { data: s, error, reload: again } = useApi<SkillDetail>(`/growth/skills/${id}`)
+  const reload = async () => { await again() }
   if (error) return <p className="error">{error} <button className="btn small ghost" onClick={reload}>重试</button></p>
   if (!s) return <p className="faint">正在读取评估记录……</p>
   return (
@@ -100,7 +102,7 @@ function Detail({ id, data }: { id: number; data: Snapshot }) {
           </ol>
         ) : <p className="faint">还没有评估。没有评估就没有等级，不会显示成最低级。</p>}
       </div>
-      {s.links.length > 0 && <p className="faint">关联：{s.links.map(l => l.title ?? `${l.kind} ${l.ref_id}`).join('、')}</p>}
+      <LinkEditor kind="skill" id={s.id} links={s.links} data={data} onChanged={reload} />
     </>
   )
 }

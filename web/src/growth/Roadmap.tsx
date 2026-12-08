@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { LinkEditor } from './Links'
 import { patch, post } from '../api'
 import { EditForm, FieldSpec, History, useSave } from './bits'
 import { Goal, GoalStatus, HORIZONS, STATUS_ZH, Snapshot, day, daysLeft } from './model'
@@ -49,7 +50,7 @@ function GoalCard({ g, p }: { g: Goal; p: TabProps }) {
           {g.why && <p><b>为什么重要：</b>{g.why}</p>}
           {g.done_criteria && <div><b>完成标准：</b><ul>{g.done_criteria.split('\n').filter(Boolean).map((c, i) => <li key={i}>{c}</li>)}</ul></div>}
           {g.description && !g.description.startsWith(g.title) && <p className="muted">{g.description}</p>}
-          {g.links.length > 0 && <p className="faint">关联：{g.links.map(l => l.title ?? `${l.kind} ${l.ref_id}`).join('、')}</p>}
+          <LinkEditor kind="goal" id={g.id} links={g.links} data={p.data} onChanged={p.reload} />
           {error && <p className="error" role="alert">{error}</p>}
           <div className="row g-actions">
             {!g.archived_at && <button className="btn small" onClick={() => setMode('edit')}>编辑</button>}

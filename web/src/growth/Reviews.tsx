@@ -4,6 +4,7 @@ import { api, patch, post } from '../api'
 import { useApi } from '../hooks'
 import { ErrorBox, Skeleton } from '../components/ui'
 import { EditForm, History, useSave } from './bits'
+import { LinkEditor } from './Links'
 import { MyNote, ReviewDetail, ReviewRow, day, today } from './model'
 import type { TabProps } from './Roadmap'
 
@@ -12,7 +13,7 @@ const AI_TASK: Record<string, string> = { explain: '解释', summarize: '摘要'
 
 /** One of my notes or reflections. Editing saves a new version (the earlier words stay in the note's history);
  *  nothing but these buttons ever changes it. */
-function NoteItem({ n, onChanged, toast }: { n: MyNote; onChanged: () => Promise<void>; toast: (t: string) => void }) {
+export function NoteItem({ n, onChanged, toast }: { n: MyNote; onChanged: () => Promise<void>; toast: (t: string) => void }) {
   const [edit, setEdit] = useState(false)
   const [body, setBody] = useState(n.body)
   const { busy, error, run } = useSave()
@@ -147,12 +148,9 @@ function Detail({ id, back, p }: { id: number; back: () => void; p: TabProps }) 
         ) : <p className="faint">这篇还没有 AI 输出。在原文里选中文字可以让 AI 解释；针对整篇的深度分析在后面的阶段加入。</p>}
       </section>
 
-      {r.links.length > 0 && (
-        <section className="panel g-part">
-          <div className="panel-head"><h3>关联</h3></div>
-          <ul className="g-list">{r.links.map(l => <li key={l.id}><span className="g-list-main">{l.title ?? `${l.kind} ${l.ref_id}`}</span><span className="faint">{l.kind} · {l.type}</span></li>)}</ul>
-        </section>
-      )}
+      <section className="panel g-part">
+        <LinkEditor kind="review" id={r.id} links={r.links} data={p.data} onChanged={changed} />
+      </section>
     </div>
   )
 }
