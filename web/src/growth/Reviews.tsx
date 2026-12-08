@@ -12,7 +12,9 @@ import { MyNote, ReviewDetail, ReviewRow, day, today } from './model'
 import type { TabProps } from './Roadmap'
 
 interface BookOption { id: number; title: string; author: string | null; source_type?: string | null }
-const AI_TASK: Record<string, string> = { explain: '解释', summarize: '摘要', ask: '问答', analyze: '深度分析' }
+const AI_TASK: Record<string, string> = { explain: '深度解读', summarize: '摘要', ask: '问答', analyze: '深度分析', critique: '批判性思考',
+  extend: '延伸研究', apply: '联系我的实际', own_view: '帮我成观点', wrapup: '读完总结' }
+const AI_STATUS: Record<string, string> = { running: '生成中', failed: '没生成成功', saved: '已保存', draft: '草稿' }
 
 /** One of my notes or reflections. Editing saves a new version (the earlier words stay in the note's history);
  *  nothing but these buttons ever changes it. */
@@ -153,7 +155,7 @@ function Detail({ id, back, p }: { id: number; back: () => void; p: TabProps }) 
         {other.length > 0 && (
           <ul className="g-list">
             {other.map(a => <li key={a.id}><span className="g-list-main">{AI_TASK[a.task] ?? a.task}</span>
-              <span className="faint">{day(a.created_at)} · {a.status === 'saved' || a.saved_at ? '已保存' : '草稿'} · 在原文的 AI 助手里看</span></li>)}
+              <span className="faint">{day(a.created_at)} · {a.saved_at ? '已保存' : AI_STATUS[a.status] ?? a.status} · 在原文的 AI 助手里看</span></li>)}
           </ul>
         )}
       </section>

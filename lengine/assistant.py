@@ -292,31 +292,39 @@ def _gather_note_check(con, book_id: int | None) -> dict:
     if not b:
         raise AssistantError("要先有这篇的原文，才能对照")
     title = b["title"]
-    mine = rows(con.execute(
-        "SELECT n.id, n.kind, n.body FROM notes n JOIN reading_reviews r ON r.id=n.review_id WHERE r.book_id=? "
-        "AND r.deleted_at IS NULL AND n.deleted_at IS NULL AND trim(n.body) <> '' ORDER BY n.id", (book_id,)))[:NOTE_CHECK_NOTES]
-    if not mine:
+    live = ("FROM notes n JOIN reading_reviews r ON r.id=n.review_id WHERE r.book_id=? AND r.deleted_at IS NULL "
+            "AND n.deleted_at IS NULL AND trim(n.body) <> ''")
+    total = con.execute(f"SELECT count(*) {live}", (book_id,)).fetchone()[0]
+    if not total:
         raise AssistantError("这篇还没有你的笔记或思考：先用自己的话写几句，再来对照原文")
-    src: list[dict] = []
-    seen: set[int] = set()
-    hits = [h for n in mine for h in ingest.search(con, book_id, n["body"][:300], k=2)]
+    # the newest notes, shown oldest first: a note added later is always part of the next comparison
+    mine = rows(con.execute(f"SELECT n.id, n.kind, n.body {live} ORDER BY n.id DESC LIMIT ?", (book_id, NOTE_CHECK_NOTES)))[::-1]
+    per_note = [ingest.search(con, book_id, n["body"][:300], k=2) for n in mine]
+    # every note's closest passage first, then the second closest: early notes don't use up all the room
+    hits = [h[rank] for rank in range(2) for h in per_note if len(h) > rank]
     if not hits:
         hits = rows(con.execute("SELECT id, page, chapter_id, text FROM chunks WHERE book_id=? ORDER BY page, ord LIMIT ?",
                                 (book_id, NOTE_CHECK_PASSAGES)))
+    src: list[dict] = []
+    seen: set[int] = set()
     for h in hits:
         if h["id"] in seen or len(seen) >= NOTE_CHECK_PASSAGES or "（只记了标题，没有保存原文）" in h["text"]:
             continue
         seen.add(h["id"])
-        src.append({"id": f"S{len(seen)}", "text": h["text"][:PASSAGE_CHARS], "book_id": book_id, "title": title, "page": h["page"]})
+        # the whole passage: the part that matched a note may be at its end
+        src.append({"id": f"S{len(seen)}", "text": h["text"], "book_id": book_id, "title": title, "page": h["page"]})
     if not src:
         raise AssistantError("这篇只记了标题，没有保存原文，没法对照")
     for i, n in enumerate(mine, 1):
+        # no book_id here: these are the learner's own words, not a place in the source to open
         src.append({"id": f"M{i}", "text": ("（我的思考）" if n["kind"] == "reflection" else "（我的笔记）") + n["body"][:600],
-                    "note_id": n["id"], "book_id": book_id, "title": title})
+                    "note_id": n["id"], "title": title})
     # what the comparison is made of: a note written, edited or deleted makes it a new version
     stamp = hashlib.sha1(json.dumps([[x["id"], x["text"]] for x in src], ensure_ascii=False).encode()).hexdigest()[:16]
     return {"task": "note_check", "book_id": book_id, "doc_path": None, "title": title, "quote": "", "question": "",
-            "version": f"{len(mine)}/{stamp}", "sources": src}
+            "version": f"{total}/{stamp}", "sources": src,
+            "partial": f"Only the latest {len(mine)} of the learner's {total} notes are included: say so in \"gaps\"."
+            if total > len(mine) else ""}
 
 
 def prompt(g: dict) -> tuple[str, str]:
@@ -330,6 +338,7 @@ def prompt(g: dict) -> tuple[str, str]:
         blocks.append(f"[{s['id']}] {where}\n{s['text']}")
     user = (f"Selected passage: {g['quote']}\n\n" if g["quote"] else "") + \
            (f"Learner's question: {g['question']}\n\n" if g["question"] else "") + \
+           (g["partial"] + "\n\n" if g.get("partial") else "") + \
            "Sources:\n\n" + "\n\n".join(blocks)
     return system, user
 

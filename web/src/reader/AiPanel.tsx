@@ -34,7 +34,7 @@ const SINGLE = {
   wrapup: { title: '读完总结 · 行动计划', label: '读完总结', button: '生成读完总结', none: '还没有生成过读完总结。',
     hint: '把你在这里的划线、批注、想法和疑问整理成一份总结：你抓住了哪些要点、自己的想法怎么变化、和作者哪里不同，再给 2–5 条带出处的行动建议。每条建议可以「记成想法」。' },
   note_check: { title: '对照原文看我的笔记', label: '对照原文看我的笔记', button: '让 AI 对照原文看我的笔记', none: '还没有对照过。',
-    hint: '把你写的笔记和思考，和原文里最接近的段落放在一起比：哪些抓住了、原文说了而你没记的、和原文不一样的地方。每条都标出处；AI 只看到节选，不打分、不评等级，也不会改你的笔记。' },
+    hint: '把你写的笔记和思考，和原文里最接近的段落放在一起比：哪些抓住了、原文说了而你没记的、和原文不一样的地方。每条都标出处；AI 只看到节选（笔记超过 12 条时只看最近 12 条），不打分、不评等级，也不会改你的笔记。' },
 } as const
 
 export function AiPanel({ bookId, docPath, selection, inline, wrapup, noteCheck, onClearSelection, onOpenSource, onClose }: {
