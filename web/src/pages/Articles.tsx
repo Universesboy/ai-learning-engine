@@ -5,6 +5,7 @@ import { useApi } from '../hooks'
 import { ErrorBox, Skeleton, Toast } from '../components/ui'
 import { TASK_ZH } from '../growth/model'
 import '../articles.css'
+import { SortOption, SortSelect, byText, byValue, useSort, useSorted } from '../sort'
 
 type Status = 'pending' | 'unread' | 'reading' | 'read' | 'practiced'
 interface Article {
@@ -19,6 +20,16 @@ interface Article {
   records: { highlights: number; notes: number; questions: number } | null
   reading: { progression: number; finished_at: string | null } | null
 }
+const SORTS: SortOption<Article>[] = [
+  { key: 'default', label: '默认（没读完的在前）' },
+  { key: 'collected-new', label: '收录日期：新到旧', cmp: byValue(a => a.collected_on ?? a.created_at.slice(0, 10), 'desc') },
+  { key: 'collected-old', label: '收录日期：旧到新', cmp: byValue(a => a.collected_on ?? a.created_at.slice(0, 10), 'asc') },
+  { key: 'published-new', label: '发布日期：新到旧', cmp: byValue(a => a.published_on, 'desc') },
+  { key: 'published-old', label: '发布日期：旧到新', cmp: byValue(a => a.published_on, 'asc') },
+  { key: 'title', label: '标题：A 到 Z（中文按拼音）', cmp: byText(a => a.title) },
+  { key: 'author', label: '作者：A 到 Z（中文按拼音）', cmp: byText(a => a.author) },
+  { key: 'progress', label: '读到哪：多到少', cmp: byValue(a => a.reading?.progression || null, 'desc') },
+]
 interface ActionItem { key: string; text: string; task: { id: number; project_id: number; project: string; status: 'todo' | 'doing' | 'done' } | null }
 
 /** The article's next steps, one by one. 变成任务 files one under a 个人成长 project: only on this click. */
@@ -271,6 +282,8 @@ function SyncLine({ sync, onChanged, toast }: { sync: SyncState; onChanged: () =
   )
 }
 
+const NONE: Article[] = []
+
 export default function Articles() {
   const [q, setQ] = useState('')
   const [typed, setTyped] = useState('')
@@ -295,6 +308,8 @@ export default function Articles() {
   const last = useRef<Listing | null>(null)
   if (data) last.current = data
   const d = data ?? last.current
+  const sort = useSort('articles.sort', SORTS)
+  const items = useSorted(d?.items ?? NONE, sort.option)
   if (error && !d) return <ErrorBox message={error} retry={reload} />
   const filtered = !!(q || kind || author || status)
   return (
@@ -327,6 +342,7 @@ export default function Articles() {
                   <option value="">所有作者</option>{d.facets.authors.map(k => <option key={k}>{k}</option>)}
                 </select>
               )}
+              {d.items.length > 1 && <SortSelect options={SORTS} value={sort.option.key} onChange={sort.pick} />}
               {filtered && <button className="btn small ghost" onClick={() => { setTyped(''); setQ(''); setKind(''); setAuthor(''); setStatus('') }}>清除筛选</button>}
             </div>
           </div>
@@ -335,7 +351,7 @@ export default function Articles() {
           )}
           {filtered && d.items.length > 0 && <p className="faint art-count">找到 {d.items.length} 篇</p>}
           <div className="art-list">
-            {d.items.map(a => <ArticleCard key={a.id} a={a} labels={d.status_labels} onChanged={reload} toast={setToast} />)}
+            {items.map(a => <ArticleCard key={a.id} a={a} labels={d.status_labels} onChanged={reload} toast={setToast} />)}
           </div>
           {(d.facets.removed > 0 || removed) && (
             <p className="art-removed"><button className="btn small ghost" onClick={() => { setTyped(''); setQ(''); setKind(''); setAuthor(''); setStatus(''); setRemoved(r => !r) }}>{removed ? '回到文章列表' : `看移出列表的 ${d.facets.removed} 篇`}</button></p>
