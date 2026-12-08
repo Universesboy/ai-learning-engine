@@ -8,7 +8,7 @@ import { api, ApiError } from '../api'
  * until 保存; the learner's own records are never changed. A day's spend is capped; going over asks first.
  */
 
-export type AiTask = 'explain' | 'critique' | 'extend' | 'apply' | 'own_view' | 'ask' | 'wrapup' | 'note_check'
+export type AiTask = 'explain' | 'critique' | 'extend' | 'apply' | 'own_view' | 'ask' | 'wrapup' | 'note_check' | 'assess'
 export const AI_TASKS: [AiTask, string, string][] = [
   ['explain', '深度解读', '这段在说什么、关键概念、作者的推理'],
   ['critique', '批判性思考', '论证强不强、隐含前提、反例'],
@@ -20,12 +20,18 @@ const TYPE_LABEL: Record<string, string> = { fact: '原文事实', author: '作�
 
 export interface AiSource { id: string; title?: string; page?: number | null; chapter?: string | null; book_id?: number | null; doc_path?: string | null; annotation_id?: number; selected?: boolean; text: string }
 export interface AiAction { text: string; when: string; cites: string[] }
+/** A level the AI proposes for a skill. It is written nowhere until the learner accepts it. */
+export interface AiProposal {
+  suggestion_id: number; level: number; asked: number; current: number | null; level_name: string; level_zh: string
+  evidence_type: string; evidence_label: string; cites: string[]; reason: string
+}
 export interface AiPoint { text: string; type: string; cites: string[]; quote: string; verified: boolean }
 export interface AiOutput {
   id: number; task: AiTask; label: string; status: 'running' | 'draft' | 'saved' | 'failed'; quote: string | null; question: string | null
-  result: { summary: string; points: AiPoint[]; gaps: string; actions?: AiAction[]; stats: { points: number; verified: number } } | null
+  result: { summary: string; points: AiPoint[]; gaps: string; actions?: AiAction[]; proposal?: AiProposal | null; stats: { points: number; verified: number } } | null
   error: string | null; citations: { sources?: AiSource[] }; cost_usd: number | null; model: string | null; created_at: string; reused?: boolean
   book_id: number | null; doc_path: string | null; anchor: Record<string, any> | null
+  suggestion?: { id: number; status: 'pending' | 'accepted' | 'dismissed'; level: number | null } | null
 }
 export interface AiSelection { quote: string; page: number | null; anchor?: Record<string, any> }
 
@@ -35,12 +41,16 @@ const SINGLE = {
     hint: '把你在这里的划线、批注、想法和疑问整理成一份总结：你抓住了哪些要点、自己的想法怎么变化、和作者哪里不同，再给 2–5 条带出处的行动建议。每条建议可以「记成想法」。' },
   note_check: { title: '对照原文看我的笔记', label: '对照原文看我的笔记', button: '让 AI 对照原文看我的笔记', none: '还没有对照过。',
     hint: '把你写的笔记和思考，和原文里最接近的段落放在一起比：哪些抓住了、原文说了而你没记的、和原文不一样的地方。每条都标出处；AI 只看到节选（笔记超过 12 条时只看最近 12 条），不打分、不评等级，也不会改你的笔记。' },
+  assess: { title: 'AI 提议等级', label: 'AI 提议等级', button: '让 AI 根据我的记录提议等级', none: '还没有让 AI 提议过。',
+    hint: 'AI 只看关联到这项能力的记录：阅读复盘里你写的笔记、项目结果、完成并写了交付物的任务。它不看你的自评，也不会自己改等级：提议要你点「采纳」才记成一次评估，你可以改成自己认为的等级。没有记录时不会猜。记录多的时候最多看 12 条，项目记录优先。' },
 } as const
 
-export function AiPanel({ bookId, docPath, selection, inline, wrapup, noteCheck, onClearSelection, onOpenSource, onClose }: {
+export function AiPanel({ bookId, docPath, selection, inline, wrapup, noteCheck, assess, onChanged, onClearSelection, onOpenSource, onClose }: {
   bookId?: number; docPath?: string; selection: AiSelection | null; inline?: boolean
   wrapup?: boolean   // 读完总结 only (the archive page): one button, no passage, its own results
   noteCheck?: boolean   // 对照原文看我的笔记 only (a reading review)
+  assess?: boolean      // AI 提议等级 only (a skill: docPath is "skill:<id>")
+  onChanged?: () => void   // an accepted proposal changed the skill
   onClearSelection: () => void
   onOpenSource?: (s: AiSource, quote: string | null) => boolean   // true: handled in place (a page of this book); else a link is followed
   onClose: () => void
@@ -52,7 +62,7 @@ export function AiPanel({ bookId, docPath, selection, inline, wrapup, noteCheck,
   const [error, setError] = useState<string | null>(null)
   const [over, setOver] = useState<{ body: Record<string, any>; message: string } | null>(null)
   const tz = new Date().getTimezoneOffset()
-  const only = wrapup ? 'wrapup' : noteCheck ? 'note_check' : null
+  const only = wrapup ? 'wrapup' : noteCheck ? 'note_check' : assess ? 'assess' : null
   const single = only && SINGLE[only]
   const where = bookId != null ? `book_id=${bookId}` : `doc_path=${encodeURIComponent(docPath ?? '')}`
 
@@ -99,7 +109,7 @@ export function AiPanel({ bookId, docPath, selection, inline, wrapup, noteCheck,
   }
   const ask = (task: AiTask) => {
     const q = question.trim()
-    if (task === 'wrapup' || task === 'note_check') { run({ task, book_id: bookId ?? null, doc_path: docPath ?? null }); return }
+    if (task === 'wrapup' || task === 'note_check' || task === 'assess') { run({ task, book_id: bookId ?? null, doc_path: docPath ?? null }); return }
     if (task === 'ask' && !q) return
     if (!selection?.quote && !q) { setError('先在原文里选中一段，再点「问 AI」；或者直接写下问题。'); return }
     run({ task, book_id: bookId ?? null, doc_path: docPath ?? null, quote: selection?.quote ?? '', question: task === 'ask' ? q : (q || ''),
@@ -111,6 +121,15 @@ export function AiPanel({ bookId, docPath, selection, inline, wrapup, noteCheck,
       const path = what === 'delete' ? `/ai/${o.id}/delete` : `/ai/${o.id}/save${what === 'unsave' ? '?saved=false' : ''}`
       const r = await api<AiOutput>(path, { method: 'POST' })
       setItems(cur => what === 'delete' ? cur?.filter(i => i.id !== o.id) ?? cur : cur?.map(i => i.id === o.id ? r : i) ?? cur)
+    } catch (e: any) { setError(e.message) }
+  }
+  const decide = async (o: AiOutput, action: 'accept' | 'dismiss', level?: number): Promise<void> => {
+    setError(null)
+    try {
+      await api(`/growth/suggestions/${o.result?.proposal?.suggestion_id}/decide`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, level }) })
+      const r = await api<AiOutput>(`/ai/${o.id}`)
+      setItems(cur => cur?.map(i => i.id === o.id ? r : i) ?? cur)
+      if (action === 'accept') onChanged?.()
     } catch (e: any) { setError(e.message) }
   }
 
@@ -146,7 +165,7 @@ export function AiPanel({ bookId, docPath, selection, inline, wrapup, noteCheck,
       </div>
       <div className="rd-panel-body">
         {shownItems && !shownItems.length && <p className="rd-empty">{single ? single.none : '还没有用过 AI 助手。'}</p>}
-        {shownItems?.map(o => <AiCard key={o.id} o={o} onOpenSource={onOpenSource} onAct={act}
+        {shownItems?.map(o => <AiCard key={o.id} o={o} onOpenSource={onOpenSource} onAct={act} onDecide={decide}
           onRetry={() => run({ task: o.task, book_id: bookId ?? null, doc_path: docPath ?? null, quote: o.quote ?? '', question: o.question ?? '',
             page: o.citations.sources?.find(s => s.selected)?.page ?? null, anchor: o.anchor ?? null })} />)}
       </div>
@@ -164,8 +183,8 @@ function sourceHref(s: AiSource): string {
 
 const SOURCE_KIND: Record<string, string> = { S: '原文', B: '书库', M: '你的记录', G: '成长笔记' }
 
-function AiCard({ o, onOpenSource, onAct, onRetry }: {
-  o: AiOutput; onOpenSource?: (s: AiSource, quote: string | null) => boolean; onAct: (o: AiOutput, what: 'save' | 'unsave' | 'delete') => void; onRetry: () => void
+function AiCard({ o, onOpenSource, onAct, onDecide, onRetry }: {
+  o: AiOutput; onDecide: (o: AiOutput, action: 'accept' | 'dismiss', level?: number) => Promise<void>; onOpenSource?: (s: AiSource, quote: string | null) => boolean; onAct: (o: AiOutput, what: 'save' | 'unsave' | 'delete') => void; onRetry: () => void
 }) {
   const sources = new Map((o.citations.sources ?? []).map(s => [s.id, s]))
   const [open, setOpen] = useState<string | null>(null)
@@ -223,6 +242,7 @@ function AiCard({ o, onOpenSource, onAct, onRetry }: {
             {(shown.book_id || shown.doc_path) ? <SourceLink s={shown} onOpen={s => onOpenSource?.(s, null) ?? false} /> : null}
           </div>
         )}
+        {o.task === 'assess' && <Proposal o={o} onDecide={onDecide} />}
         {o.result.gaps && <p className="faint rd-ai-gaps">资料里没有覆盖：{o.result.gaps}</p>}
       </>}
       <footer>
@@ -234,6 +254,35 @@ function AiCard({ o, onOpenSource, onAct, onRetry }: {
         {o.status !== 'running' && <button className="rd-btn danger" onClick={() => onAct(o, 'delete')}>删除</button>}
       </footer>
     </article>
+  )
+}
+
+const LEVEL_ZH = ['没接触过', '在学', '能判断例子', '能讲清', '用过一次', '能教别人', '熟练掌握']
+
+/** The proposed level and the learner's answer. Nothing about the skill changes until 采纳 is pressed. */
+function Proposal({ o, onDecide }: { o: AiOutput; onDecide: (o: AiOutput, action: 'accept' | 'dismiss', level?: number) => Promise<void> }) {
+  const p = o.result?.proposal
+  const [level, setLevel] = useState(p?.level ?? 1)
+  const [busy, setBusy] = useState(false)
+  const answer = async (action: 'accept' | 'dismiss') => { setBusy(true); try { await onDecide(o, action, action === 'accept' ? level : undefined) } finally { setBusy(false) } }
+  if (!p) return <p className="rd-ai-proposal faint">AI 没有提议等级：现有记录还不足以支持一个等级。</p>
+  const st = o.suggestion?.status ?? 'pending'
+  const top = ['project', 'exercise', 'feedback'].includes(p.evidence_type) ? 7 : 4   // the same limit the server holds a manual assessment to
+  return (
+    <div className="rd-ai-proposal">
+      <p><b>AI 提议：第 {p.level} 级 {p.level_zh}</b><span className="faint">（{p.level_name}）· 依据类型：{p.evidence_label} · {p.current ? `现在记录的是第 ${p.current} 级` : '现在还没有评估'}</span></p>
+      {p.asked > p.level && <p className="faint">AI 原本想提第 {p.asked} 级，但引用的记录里没有项目、练习或真实反馈，按评估规则只能到第 {p.level} 级。</p>}
+      {p.reason && <p>{p.reason}</p>}
+      {st === 'pending' ? (
+        <div className="rd-ai-decide">
+          <label className="faint">我认为是 <select className="rd-input" value={level} onChange={e => setLevel(Number(e.target.value))} aria-label="我认为的等级">
+            {LEVEL_ZH.slice(0, top).map((zh, i) => <option key={i} value={i + 1}>第 {i + 1} 级 {zh}</option>)}</select></label>
+          <button className="rd-btn primary" disabled={busy} onClick={() => answer('accept')}>采纳，记成一次评估</button>
+          <button className="rd-btn" disabled={busy} onClick={() => answer('dismiss')}>不采纳</button>
+          {top < 7 && <span className="faint">第 5 级以上要有项目记录作依据，这次引用的记录里没有。</span>}
+        </div>
+      ) : <p className="faint">{st === 'accepted' ? `你已采纳，记成了第 ${o.suggestion?.level ?? p.level} 级的一次评估。` : '你没有采纳，等级没有变。'}</p>}
+    </div>
   )
 }
 

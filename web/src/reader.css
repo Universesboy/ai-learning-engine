@@ -401,6 +401,10 @@
 .rd-ai-src { margin: 6px 0; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--rd-fg) 5%, transparent); font-size: 13px; }
 .rd-ai-src p { margin: 0 0 6px; white-space: pre-wrap; }
 .rd-ai-gaps { font-size: 12.5px; margin: 4px 0; }
+.rd-ai-proposal { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--rd-line); border-radius: 10px; }
+.rd-ai-proposal p { margin: 2px 0 6px; }
+.rd-ai-decide { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.rd-ai-decide select { width: auto; margin-left: 4px; }
 .rd-ai-card footer { display: flex; gap: 8px; align-items: center; margin-top: 6px; font-size: 12px; }
 .rd-ai-card footer .rd-btn { padding: 4px 10px; font-size: 12.5px; }
 .rd-btn.small { padding: 4px 10px; font-size: 12.5px; }
