@@ -17,7 +17,10 @@ const fields: FieldSpec[] = [
 function TaskRow({ t, p }: { t: Task; p: TabProps }) {
   const [edit, setEdit] = useState(false)
   const { busy, error, run } = useSave()
-  const set = (status: TaskStatus) => run(async () => { await patch(`/growth/tasks/${t.id}`, { status }); await p.reload() })
+  // done_on: the device's own date, so a task finished in the evening is not dated tomorrow (the server runs on UTC)
+  const set = (status: TaskStatus) => run(async () => {
+    await patch(`/growth/tasks/${t.id}`, status === 'done' ? { status, done_on: today() } : { status }); await p.reload()
+  })
   const counted = t.status === 'done' && !!t.deliverable?.trim()
   return (
     <li className={`g-task s-${t.status}`}>

@@ -462,6 +462,20 @@ def add_task(con, project_id: int, data: dict, source_ref: str | None = None, co
     return _one(con, "project_tasks", tid)
 
 
+def _done_day(value) -> str:
+    """The day a task is marked done, as the learner's device sees it. The container's clock is UTC, so in Vancouver
+    every task finished after 4 or 5 PM used to land on tomorrow (and a Sunday evening one in next week's review).
+    The page sends its own date; it may differ from the server's UTC day by one day at most (time zones span
+    UTC-12 to UTC+14), anything further is refused. Without one, the server's day is used as before."""
+    server = date.today()
+    if value in (None, ""):
+        return server.isoformat()
+    d = _date(value, "完成日期")
+    if abs(date.fromisoformat(d).toordinal() - server.toordinal()) > 1:
+        raise GrowthDataError("完成日期只能是今天")
+    return d
+
+
 def update_task(con, task_id: int, data: dict) -> dict:
     f = {}
     if "title" in data:
@@ -477,7 +491,7 @@ def update_task(con, task_id: int, data: dict) -> dict:
         f["status"] = data["status"]
         old = _one(con, "project_tasks", task_id)
         if data["status"] == "done" and old["status"] != "done":
-            f["done_at"] = date.today().isoformat()
+            f["done_at"] = _done_day(data.get("done_on"))
         elif data["status"] != "done":
             f["done_at"] = None
     return _update(con, "project_tasks", "task", task_id, f)
@@ -768,7 +782,7 @@ def week_evidence(con, start, tz_minutes: int = 0) -> dict:
     """What the records show for one week (Monday to Sunday), counted from rows only: nothing here is written by a
     model. Timestamps are stored in UTC, so tz_minutes (the learner's offset, e.g. -420) decides which day they
     fall on; plain dates (read on, assessed on, recorded on, a task's done_at) are compared as written. done_at is
-    the server's day (UTC in the container), so a task finished near midnight can land on the neighbouring day."""
+    the learner's own day, sent by the page when the task is marked done (see _done_day)."""
     start = _monday(start)
     if not isinstance(tz_minutes, int) or abs(tz_minutes) > 14 * 60:
         raise GrowthDataError("时区不对")

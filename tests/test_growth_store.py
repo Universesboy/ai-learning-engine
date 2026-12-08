@@ -480,3 +480,27 @@ def test_journal_api(client):
     assert c.get("/api/growth/journal?kind=x").status_code == 422
     assert c.get("/api/growth/week?start=2030-01-07&tz=-420").json()["journal"] == 0
     assert c.get("/api/growth/week?start=2030-01-08").status_code == 422
+
+
+def test_task_done_day_is_the_learners_own_day(con):
+    """The container's clock is UTC: a task finished at 6 PM in Vancouver used to be dated tomorrow. The page now
+    sends its own date, which may be the server's day or one day either side, nothing further."""
+    from datetime import date, timedelta
+    p = gs.create_project(con, {"name": "假项目"})
+    server = date.today()
+    for offset in (-1, 0, 1):
+        t = gs.add_task(con, p["id"], {"title": f"任务{offset}"})
+        local = (server + timedelta(days=offset)).isoformat()
+        assert gs.update_task(con, t["id"], {"status": "done", "done_on": local})["done_at"] == local
+    t = gs.add_task(con, p["id"], {"title": "没带日期"})
+    assert gs.update_task(con, t["id"], {"status": "done"})["done_at"] == server.isoformat()   # old pages still work
+    for bad in ((server - timedelta(days=2)).isoformat(), "明天"):
+        t = gs.add_task(con, p["id"], {"title": f"坏日期{bad}"})
+        with pytest.raises(gs.GrowthDataError):
+            gs.update_task(con, t["id"], {"status": "done", "done_on": bad})
+    # already done: marking it done again keeps the first day; reopening clears it
+    t = gs.add_task(con, p["id"], {"title": "再标一次"})
+    first = (server - timedelta(days=1)).isoformat()
+    gs.update_task(con, t["id"], {"status": "done", "done_on": first})
+    assert gs.update_task(con, t["id"], {"status": "done", "done_on": server.isoformat()})["done_at"] == first
+    assert gs.update_task(con, t["id"], {"status": "todo"})["done_at"] is None
