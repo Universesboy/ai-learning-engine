@@ -13,6 +13,7 @@ overwritten by one. Nothing is hard deleted.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import re
@@ -234,11 +235,85 @@ def parse_upload(name: str, data: bytes) -> list[dict]:
 
 
 # ---- records ----------------------------------------------------------------------------------------------------
-def _view(r: dict) -> dict:
+def action_items(text: str | None) -> list[dict]:
+    """The next steps of an article one by one: "1) … 2) …" numbering, else one per line. Each has a key made
+    from its own words, so a task made from it is still found after the list is reordered."""
+    text = (text or "").strip()
+    if not text:
+        return []
+    # numbered steps count only when the numbers run 1, 2, 3 …: "预算 10) 元" or "RFC 12." is not a list
+    found = re.finditer(r"(?:^|(?<=[\s；;。，,：:？?！!]))\s*(?:(\d{1,2})[)）]|[（(](\d{1,2})[)）]|(\d{1,2})[.、](?!\d))\s*", text)
+    marks = []
+    for m in found:                       # a number out of turn ("（1）" inside step 3) is part of the text
+        if int(next(g for g in m.groups() if g)) == len(marks) + 1:
+            marks.append(m)
+    if len(marks) >= 2:
+        lead = text[:marks[0].start()].strip()
+        parts = ([] if lead.endswith(("：", ":")) else [lead]) + [
+            text[m.end():(marks[i + 1].start() if i + 1 < len(marks) else len(text))] for i, m in enumerate(marks)]
+    else:
+        parts = [re.sub(r"^\s*[-*•]\s+", "", x) for x in text.splitlines()]
+    out, seen = [], set()
+    for x in parts:
+        x = x.strip().strip("；;").strip()
+        key = hashlib.sha256(_key(x).encode("utf-8")).hexdigest()[:12]
+        if x and key not in seen:
+            seen.add(key)
+            out.append({"key": key, "text": x})
+    return out
+
+
+def _tasks(con, book_id: int | None = None) -> dict[str, dict]:
+    """Tasks made from articles' next steps, by their source_ref ("article:<book>:<key>")."""
+    like = f"article:{book_id}:%" if book_id else "article:%"
+    return {r["source_ref"]: dict(r) for r in con.execute(
+        "SELECT t.id, t.project_id, t.status, t.source_ref, coalesce(t.deleted_at, p.deleted_at) AS deleted_at, p.name AS project "
+        "FROM project_tasks t "
+        "JOIN growth_projects p ON p.id=t.project_id WHERE t.source_ref LIKE ?", (like,))}
+
+
+def _view(r: dict, tasks: dict[str, dict] | None = None) -> dict:
     r["kinds"], r["lenses"] = json.loads(r.get("kinds") or "[]"), json.loads(r.get("lenses") or "[]")
     r["status"] = r.get("status") or "unread"
     r["status_label"] = STATUS[r["status"]]
+    r["action_items"] = action_items(r.get("actions"))
+    for it in r["action_items"]:
+        t = (tasks or {}).get(f"article:{r['id']}:{it['key']}")
+        it["task"] = {k: t[k] for k in ("id", "project_id", "project", "status")} if t and not t["deleted_at"] else None
     return r
+
+
+def make_task(con, book_id: int, key: str, project_id: int) -> dict:
+    """One next step of an article becomes a task of a 个人成长 project, tied to the article. Only ever on the
+    learner's own click; the same step twice gives the task already made (a deleted one is put back)."""
+    a = get(con, book_id)
+    item = next((i for i in a["action_items"] if i["key"] == key), None)
+    if not item:
+        raise ArticleError("这条行动建议已经改过了，刷新后再试")
+    ref = f"article:{book_id}:{key}"
+    old = _tasks(con, book_id).get(ref)
+    try:
+        if old and not old["deleted_at"]:
+            tid = old["id"]
+        elif old:
+            # the task was deleted, or its project was: it comes back in the project chosen now
+            if not con.execute("SELECT 1 FROM growth_projects WHERE id=? AND deleted_at IS NULL", (project_id,)).fetchone():
+                raise gs.GrowthDataError("没有这个项目")
+            tid = old["id"]
+            con.execute("UPDATE project_tasks SET project_id=?, deleted_at=NULL, updated_at=datetime('now') WHERE id=?", (project_id, tid))
+            gs._log(con, "task", tid, "restore")
+        else:
+            title = item["text"] if len(item["text"]) <= 300 else item["text"][:299] + "…"
+            tid = gs.add_task(con, project_id, {"title": title}, source_ref=ref, commit=False)["id"]
+        gs.link(con, "book", book_id, "task", tid, "practices", note=f"来自文章《{a['title']}》的行动建议", commit=False)
+        con.commit()
+    except gs.GrowthDataError as e:
+        con.rollback()
+        raise ArticleError(str(e))
+    except Exception:
+        con.rollback()
+        raise
+    return get(con, book_id)
 
 
 _SELECT = ("SELECT b.id, b.title, b.author, b.external_url AS url, b.created_at, b.page_count, m.kinds, m.lenses, m.published_on, "
@@ -250,14 +325,15 @@ def get(con, book_id: int) -> dict:
     r = con.execute(_SELECT + " AND b.id=?", (book_id,)).fetchone()
     if not r:
         raise KeyError(book_id)
-    return _view(dict(r))
+    return _view(dict(r), _tasks(con, book_id))
 
 
 def listing(con, q: str = "", kind: str | None = None, author: str | None = None, status: str | None = None,
             deleted: bool = False) -> dict:
     """Articles, unread first then newest. q looks in the title, author, conclusion and next steps, and in the
     text (full-text index): a text match carries the passage it was found in."""
-    items = [_view(r) for r in rows(con.execute(_SELECT + " ORDER BY b.id DESC"))]
+    tasks = _tasks(con)
+    items = [_view(r, tasks) for r in rows(con.execute(_SELECT + " ORDER BY b.id DESC"))]
     removed = sum(bool(a["deleted_at"]) for a in items)
     items = [a for a in items if bool(a["deleted_at"]) == deleted]
     facets = {"kinds": sorted({k for a in items for k in a["kinds"]}), "authors": sorted({a["author"] for a in items if a["author"]}),

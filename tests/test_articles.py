@@ -203,3 +203,39 @@ def test_a_link_that_is_a_book_or_an_episode_is_not_filed_as_an_article(tmp_path
     pre = c.post("/api/articles/import?dry_run=false", files={"file": ("a.json", '[{"title": "假", "url": "https://pod.example/e1"}]', "application/json")}).json()
     assert pre["invalid"] == 1 and pre["new"] == 0
     assert api.con.execute("SELECT count(*) FROM article_meta").fetchone()[0] == 0
+
+
+def test_a_next_step_becomes_a_task_only_once(tmp_path, monkeypatch):
+    api, c = _app(tmp_path, monkeypatch, FakeLLM())
+    assert [i["text"] for i in articles.action_items("1) 做这个；2) 做那个，版本 3.5 不拆")] == ["做这个", "做那个，版本 3.5 不拆"]
+    assert [i["text"] for i in articles.action_items("第一行\n第二行")] == ["第一行", "第二行"] and articles.action_items(None) == []
+    a = c.post("/api/articles", json={"title": "假文章", "text": "正文"}).json()
+    a = c.patch(f"/api/articles/{a['id']}", json={"actions": "1) 假行动甲；2) 假行动乙"}).json()
+    keys = [i["key"] for i in a["action_items"]]
+    assert len(keys) == 2 and all(i["task"] is None for i in a["action_items"])
+    p = c.post("/api/growth/projects", json={"name": "假项目"}).json()
+    made = c.post(f"/api/articles/{a['id']}/tasks", json={"key": keys[0], "project_id": p["id"]}).json()
+    task = made["action_items"][0]["task"]
+    assert task["project"] == "假项目" and task["status"] == "todo" and made["action_items"][1]["task"] is None
+    again = c.post(f"/api/articles/{a['id']}/tasks", json={"key": keys[0], "project_id": p["id"]}).json()
+    assert again["action_items"][0]["task"]["id"] == task["id"]
+    tasks = c.get(f"/api/growth/projects/{p['id']}").json()["tasks"]
+    assert [(t["title"], t["source_ref"]) for t in tasks] == [("假行动甲", f"article:{a['id']}:{keys[0]}")]
+    # the task and the article are tied, and the list carries the task too
+    assert api.con.execute("SELECT count(*) FROM links WHERE a_kind='book' AND a_id=? AND b_kind='task' AND b_id=? AND deleted_at IS NULL",
+                           (a["id"], task["id"])).fetchone()[0] == 1
+    assert c.get("/api/articles").json()["items"][0]["action_items"][0]["task"]["id"] == task["id"]
+    # a step that is no longer there, or a project that is not, is refused and nothing is made
+    assert c.post(f"/api/articles/{a['id']}/tasks", json={"key": "nope", "project_id": p["id"]}).status_code == 422
+    assert c.post(f"/api/articles/{a['id']}/tasks", json={"key": keys[1], "project_id": 999}).status_code == 422
+    assert len(c.get(f"/api/growth/projects/{p['id']}").json()["tasks"]) == 1
+    # the project goes to the recycle bin: the step is free again, and the same task comes back in the project picked now
+    assert [i["text"] for i in articles.action_items("预算 10) 元，另外 20) 元")] == ["预算 10) 元，另外 20) 元"]
+    assert [i["text"] for i in articles.action_items("步骤：1) 甲；2) 乙")] == ["甲", "乙"]
+    api.con.execute("UPDATE growth_projects SET deleted_at=datetime('now') WHERE id=?", (p["id"],))
+    api.con.commit()
+    assert c.get(f"/api/articles/{a['id']}").json()["action_items"][0]["task"] is None
+    p2 = c.post("/api/growth/projects", json={"name": "假项目二"}).json()
+    back = c.post(f"/api/articles/{a['id']}/tasks", json={"key": keys[0], "project_id": p2["id"]}).json()["action_items"][0]["task"]
+    assert (back["id"], back["project"]) == (task["id"], "假项目二")
+    assert [t["id"] for t in c.get(f"/api/growth/projects/{p2['id']}").json()["tasks"]] == [task["id"]]
