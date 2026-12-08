@@ -258,9 +258,10 @@ def listing(con, q: str = "", kind: str | None = None, author: str | None = None
     """Articles, unread first then newest. q looks in the title, author, conclusion and next steps, and in the
     text (full-text index): a text match carries the passage it was found in."""
     items = [_view(r) for r in rows(con.execute(_SELECT + " ORDER BY b.id DESC"))]
+    removed = sum(bool(a["deleted_at"]) for a in items)
     items = [a for a in items if bool(a["deleted_at"]) == deleted]
     facets = {"kinds": sorted({k for a in items for k in a["kinds"]}), "authors": sorted({a["author"] for a in items if a["author"]}),
-              "status": {s: sum(a["status"] == s for a in items) for s in STATUS}, "total": len(items)}
+              "status": {s: sum(a["status"] == s for a in items) for s in STATUS}, "total": len(items), "removed": removed}
     q = (q or "").strip()[:200]
     if q:
         hits: dict[int, str] = {}

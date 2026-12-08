@@ -18,7 +18,7 @@ interface Article {
 }
 interface Listing {
   items: Article[]
-  facets: { kinds: string[]; authors: string[]; status: Record<Status, number>; total: number }
+  facets: { kinds: string[]; authors: string[]; status: Record<Status, number>; total: number; removed: number }
   status_labels: Record<Status, string>
 }
 interface ImportRow { title: string; author: string | null; url: string | null; chars: number; state: 'new' | 'exists' | 'invalid' | 'duplicate'; notes: string[] }
@@ -33,6 +33,11 @@ function ArticleCard({ a, labels, onChanged, toast }: { a: Article; labels: Reco
   const set = async (status: Status) => {
     setBusy(true)
     try { await patch(`/articles/${a.id}`, { status }); onChanged() } catch (e: any) { toast(e.message) } finally { setBusy(false) }
+  }
+  const remove = async (on: boolean) => {
+    setBusy(true)
+    try { await post(`/articles/${a.id}/delete`, { on }); onChanged(); toast(on ? '已移出列表，正文、划线和笔记都还在，可以在页面底部放回来' : '已放回列表') }
+    catch (e: any) { toast(e.message) } finally { setBusy(false) }
   }
   const r = a.records
   const marks = r ? [r.highlights && `${r.highlights} 处划线`, r.notes && `${r.notes} 条笔记`, r.questions && `${r.questions} 个疑问`].filter(Boolean).join(' · ') : ''
@@ -55,10 +60,12 @@ function ArticleCard({ a, labels, onChanged, toast }: { a: Article; labels: Reco
       {open && a.actions && <div className="art-more"><b>行动建议</b><p>{a.actions}</p></div>}
       {open && a.falsify && <div className="art-more"><b>什么情况说明它错了</b><p>{a.falsify}{a.due_on && `（到期日 ${a.due_on}）`}{a.outcome && ` · 结果：${a.outcome}`}</p></div>}
       {open && a.lenses.length > 0 && <p className="faint">分析视角：{a.lenses.join('、')}</p>}
+      {open && !a.deleted_at && <p><button className="btn small ghost art-remove" disabled={busy} onClick={() => remove(true)}>移出列表</button></p>}
       <div className="art-foot">
         <span className="faint">{[progress, marks].filter(Boolean).join(' · ')}</span>
         <span className="spacer" />
-        {(a.actions || a.falsify || (a.conclusion?.length ?? 0) > 90) && <button className="btn small ghost" onClick={() => setOpen(o => !o)}>{open ? '收起' : '展开'}</button>}
+        {a.deleted_at && <button className="btn small" disabled={busy} onClick={() => remove(false)}>放回列表</button>}
+        {!a.deleted_at && <button className="btn small ghost" onClick={() => setOpen(o => !o)}>{open ? '收起' : '展开'}</button>}
         {a.url && <a className="btn small ghost" href={a.url} target="_blank" rel="noreferrer">原文</a>}
         <select className="art-select" value={a.status} disabled={busy} onChange={e => set(e.target.value as Status)} aria-label={`「${a.title}」的阅读状态`}>
           {ORDER.map(s => <option key={s} value={s}>{labels[s]}</option>)}
@@ -152,6 +159,7 @@ export default function Articles() {
   const [author, setAuthor] = useState('')
   const [status, setStatus] = useState<'' | Status>('')
   const [toast, setToast] = useState<string | null>(null)
+  const [removed, setRemoved] = useState(false)
   useEffect(() => { const t = window.setTimeout(() => setQ(typed.trim()), 300); return () => window.clearTimeout(t) }, [typed])
   const query = useMemo(() => {
     const p = new URLSearchParams()
@@ -159,8 +167,9 @@ export default function Articles() {
     if (kind) p.set('kind', kind)
     if (author) p.set('author', author)
     if (status) p.set('status', status)
+    if (removed) p.set('deleted', 'true')
     return p.toString()
-  }, [q, kind, author, status])
+  }, [q, kind, author, status, removed])
   const { data, error, reload } = useApi<Listing>(`/articles${query ? `?${query}` : ''}`)
   // the list from before stays on screen while a new search loads
   const last = useRef<Listing | null>(null)
@@ -171,8 +180,8 @@ export default function Articles() {
   return (
     <div className="fade-in articles">
       <div className="page-head">
-        <div><h1>文章</h1><p className="muted">一篇一条记录：像读书一样阅读、划线、写笔记、问 AI，读完标成已读。</p></div>
-        {d && <button className="btn" onClick={() => document.getElementById('add')?.scrollIntoView({ behavior: 'smooth' })}>＋ 添加文章</button>}
+        <div><h1>{removed ? '移出列表的文章' : '文章'}</h1><p className="muted">一篇一条记录：像读书一样阅读、划线、写笔记、问 AI，读完标成已读。</p></div>
+        {d && !removed && <button className="btn" onClick={() => document.getElementById('add')?.scrollIntoView({ behavior: 'smooth' })}>＋ 添加文章</button>}
       </div>
       {error && d && <p className="error" role="alert">没能刷新列表：{error} <button className="btn small" onClick={reload}>重试</button></p>}
       {!d ? <Skeleton h={160} /> : (
@@ -200,13 +209,16 @@ export default function Articles() {
             </div>
           </div>
           {d.items.length === 0 && (
-            <div className="empty">{filtered ? '没有符合条件的文章。' : '还没有文章。可以粘贴一篇，或者把 Notion 导出的文章库一次导进来。'}</div>
+            <div className="empty">{removed ? '没有移出列表的文章。' : filtered ? '没有符合条件的文章。' : '还没有文章。可以粘贴一篇，或者把 Notion 导出的文章库一次导进来。'}</div>
           )}
           {filtered && d.items.length > 0 && <p className="faint art-count">找到 {d.items.length} 篇</p>}
           <div className="art-list">
             {d.items.map(a => <ArticleCard key={a.id} a={a} labels={d.status_labels} onChanged={reload} toast={setToast} />)}
           </div>
-          <AddArticles onDone={reload} toast={setToast} />
+          {(d.facets.removed > 0 || removed) && (
+            <p className="art-removed"><button className="btn small ghost" onClick={() => setRemoved(r => !r)}>{removed ? '回到文章列表' : `看移出列表的 ${d.facets.removed} 篇`}</button></p>
+          )}
+          {!removed && <AddArticles onDone={reload} toast={setToast} />}
         </>
       )}
       <Toast text={toast} onClose={() => setToast(null)} />
