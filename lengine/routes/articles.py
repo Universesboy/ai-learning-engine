@@ -1,0 +1,76 @@
+"""文章: the article list, filing, and imports (one article, or a Notion export)."""
+from __future__ import annotations
+
+from fastapi import APIRouter, HTTPException, UploadFile
+from pydantic import BaseModel
+
+from .. import articles
+from .. import api as core
+
+router = APIRouter()
+MAX_UPLOAD = 60 * 1024 * 1024
+
+
+def _a(fn, *args, **kw):
+    try:
+        return fn(*args, **kw)
+    except articles.ArticleError as e:
+        raise HTTPException(422, str(e))
+    except KeyError:
+        raise HTTPException(404, "没有这篇文章")
+
+
+@router.get("/api/articles")
+def article_list(q: str = "", kind: str | None = None, author: str | None = None, status: str | None = None,
+                 deleted: bool = False):
+    return articles.listing(core.con, q, kind, author, status, deleted)
+
+
+class ArticleIn(BaseModel):
+    title: str
+    text: str = ""
+    url: str | None = None
+    author: str | None = None
+    kinds: list[str] = []
+    collected_on: str | None = None
+
+
+@router.post("/api/articles")
+def article_create(body: ArticleIn):
+    """One article from pasted text. The same link or title returns the article already there."""
+    if body.url and not body.url.strip().lower().startswith(("http://", "https://")):
+        raise HTTPException(422, "链接要以 http:// 或 https:// 开头")
+    r = _a(articles.save, core.con, core.DATA, body.model_dump())
+    return {**articles.get(core.con, r["book_id"]), "created": r["created"]}
+
+
+@router.post("/api/articles/import")
+async def article_import(file: UploadFile, dry_run: bool = True):
+    """A Notion export (.zip), one .md / .txt, or a .json list. dry_run (default) only reports what would be
+    imported; send the same file again with dry_run=false to import. No model is called."""
+    data = await file.read(MAX_UPLOAD + 1)
+    if len(data) > MAX_UPLOAD:
+        raise HTTPException(413, "文件太大（上限 60 MB）")
+    items = _a(articles.parse_upload, file.filename or "", data)
+    if not items:
+        raise HTTPException(422, "文件里没有找到文章")
+    return _a(articles.import_items, core.con, core.DATA, items, dry_run)
+
+
+@router.get("/api/articles/{book_id}")
+def article_get(book_id: int):
+    return _a(articles.get, core.con, book_id)
+
+
+@router.patch("/api/articles/{book_id}")
+def article_update(book_id: int, body: dict):
+    return _a(articles.update, core.con, book_id, body)
+
+
+class Flag(BaseModel):
+    on: bool = True
+
+
+@router.post("/api/articles/{book_id}/delete")
+def article_delete(book_id: int, body: Flag):
+    return _a(articles.set_deleted, core.con, book_id, body.on)

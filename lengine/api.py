@@ -1054,9 +1054,10 @@ def growth_history(entity: str, row_id: int):
 # after those exist, and included at the place their routes used to be (the first matching route answers).
 # UPLOADS stays here because it follows ENGINE_DATA, which tests change by reloading this module.
 UPLOADS = DATA / "media" / "upload"
-from .routes import media as media_routes, upload as upload_routes  # noqa: E402
+from .routes import articles as article_routes, media as media_routes, upload as upload_routes  # noqa: E402
 app.include_router(media_routes.router)
 app.include_router(upload_routes.router)
+app.include_router(article_routes.router)
 
 
 # ---- my notes ------------------------------------------------------------------------------------------
