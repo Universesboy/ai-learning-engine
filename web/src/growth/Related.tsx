@@ -21,7 +21,7 @@ function Side({ title, u }: { title: string; u: Unit }) {
     <div className="g-rel-side">
       <span className="faint">{title} · {u.label}{u.page ? ` · 第 ${u.page} 页` : ''}</span>
       <blockquote>{u.text}</blockquote>
-      {u.kind === 'annotation' && u.book_id != null && <Link className="g-rel-open" to={quoteHref(u.book_id, u.page, u.text)} state={{ back: true }}>在原文里打开</Link>}
+      {u.kind === 'annotation' && u.book_id != null && u.page ? <Link className="g-rel-open" to={quoteHref(u.book_id, u.page, u.text)} state={{ back: true }}>在原文里打开</Link> : null}
     </div>
   )
 }

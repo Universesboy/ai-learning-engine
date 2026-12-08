@@ -11,6 +11,7 @@ get their own kind. Both are keyed by a hash of the text, so an edit re-embeds.
 from __future__ import annotations
 
 import json
+import sqlite3
 
 import numpy as np
 
@@ -52,10 +53,15 @@ def _units(con) -> list[dict]:
         out.append({"kind": "note", "id": r["id"], "label": "我的思考" if r["kind"] == "reflection" else "我的笔记", "text": r["body"],
                     "page": None, "review_id": r["review_id"], "book_id": r["book_id"], "source_title": r["source_title"]})
     for r in rows(con.execute(
-            "SELECT a.id, a.quote, a.page, r.id AS review_id, r.book_id, r.source_title FROM annotations a "
-            "JOIN reading_reviews r ON r.book_id=a.book_id WHERE a.deleted_at IS NULL AND r.deleted_at IS NULL AND trim(a.quote) <> ''")):
-        out.append({"kind": "annotation", "id": r["id"], "label": "原文划线", "text": r["quote"], "page": r["page"],
-                    "review_id": r["review_id"], "book_id": r["book_id"], "source_title": r["source_title"]})
+            "SELECT a.id, a.quote, a.tags, a.page, n.body AS note, r.id AS review_id, r.book_id, r.source_title FROM annotations a "
+            "JOIN reading_reviews r ON r.book_id=a.book_id LEFT JOIN notes n ON n.id=a.note_id AND n.deleted_at IS NULL "
+            "WHERE a.deleted_at IS NULL AND r.deleted_at IS NULL")):
+        # the same parts records._text embeds, so what is shown is what was compared
+        tags = " ".join(f"#{t}" for t in json.loads(r["tags"] or "[]"))
+        text = "\n".join(x for x in (r["quote"] or "", f"我的批注：{r['note']}" if (r["note"] or "").strip() else "", tags) if x.strip())
+        if text.strip():
+            out.append({"kind": "annotation", "id": r["id"], "label": "原文划线", "text": text, "page": r["page"],
+                        "review_id": r["review_id"], "book_id": r["book_id"], "source_title": r["source_title"]})
     return out
 
 
@@ -68,7 +74,7 @@ def _decided(con, review_id: int) -> set[int]:
     out = {l["ref_id"] for l in gs.links_of(con, "review", review_id) if l["kind"] == "review"}
     for r in con.execute("SELECT payload FROM ai_suggestions WHERE kind='link' AND status='dismissed'"):
         p = json.loads(r[0] or "{}")
-        if review_id in (p.get("a"), p.get("b")):
+        if p.get("of") == "review" and review_id in (p.get("a"), p.get("b")):
             out.add(p["b"] if p.get("a") == review_id else p["a"])
     return out
 
@@ -92,6 +98,8 @@ def suggest(con, review_id: int, embedder=None) -> dict:
     try:
         records._index(con, embedder=embedder)
         _index_notes(con, embedder)
+    except sqlite3.Error:
+        raise
     except Exception:   # no model, no network: say so instead of showing "nothing related"
         records.log.warning("related readings: embedding unavailable", exc_info=True)
         return {**base, "available": False}
@@ -137,21 +145,39 @@ def decide(con, review_id: int, other_id: int, action: str, mine: dict | None = 
         raise gs.GrowthDataError("只能采纳或忽略")
     if review_id == other_id:
         raise gs.GrowthDataError("不能关联自己")
-    for i in (review_id, other_id):
-        if gs._one(con, "reading_reviews", i)["deleted_at"]:
-            raise gs.GrowthDataError("这条阅读复盘已删除")
+    both = [gs._one(con, "reading_reviews", i) for i in (review_id, other_id)]
+    if any(r["deleted_at"] for r in both):
+        raise gs.GrowthDataError("这条阅读复盘已删除")
+    if both[0]["book_id"] is not None and both[0]["book_id"] == both[1]["book_id"]:
+        raise gs.GrowthDataError("这两篇是同一个来源")
     a, b = _pair(review_id, other_id)
-    payload = {"a": a, "b": b}
+    payload = {"of": "review", "a": a, "b": b}
+    why = "本地向量模型找到的相近内容"
     if action == "dismiss":
-        con.execute("INSERT INTO ai_suggestions(kind, payload, reason, status, decided_at) VALUES ('link', ?, ?, 'dismissed', datetime('now'))",
-                    (json.dumps(payload), "本地向量模型找到的相近内容"))
-        con.commit()
+        if other_id not in _decided(con, review_id):
+            con.execute("INSERT INTO ai_suggestions(kind, payload, reason, status, decided_at) VALUES ('link', ?, ?, 'dismissed', datetime('now'))",
+                        (json.dumps(payload), why))
+            con.commit()
         return {"status": "dismissed"}
     u, v = _unit(con, review_id, mine or {}), _unit(con, other_id, theirs or {})
+    old = rows(con.execute(
+        "SELECT * FROM links WHERE a_kind='review' AND b_kind='review' AND type='related' AND ((a_id=? AND b_id=?) OR (a_id=? AND b_id=?)) "
+        "ORDER BY deleted_at IS NOT NULL, id", (review_id, other_id, other_id, review_id)))
+    if any(l["deleted_at"] is None for l in old):
+        raise gs.GrowthDataError("这两篇已经关联了")
     note = f"依据（内容相近）：{u['label']}「{_cut(u['text'])}」 ↔ 《{v['source_title']}》{v['label']}「{_cut(v['text'])}」"
-    link = gs.link(con, "review", review_id, "review", other_id, note=note, origin="suggested", commit=False)
-    con.execute("INSERT INTO ai_suggestions(kind, payload, reason, status, result_kind, result_id, decided_at) "
-                "VALUES ('link', ?, ?, 'accepted', 'link', ?, datetime('now'))",
-                (json.dumps({**payload, "mine": [u["kind"], u["id"]], "theirs": [v["kind"], v["id"]]}), "本地向量模型找到的相近内容", link["id"]))
-    con.commit()
+    try:
+        if old:   # a tie the learner made and removed: bring that row back, their own note untouched
+            con.execute("UPDATE links SET deleted_at=NULL, note=CASE WHEN trim(coalesce(note, ''))='' THEN ? ELSE note END WHERE id=?",
+                        (note, old[0]["id"]))
+            link = dict(con.execute("SELECT * FROM links WHERE id=?", (old[0]["id"],)).fetchone())
+        else:
+            link = gs.link(con, "review", review_id, "review", other_id, note=note, origin="suggested", commit=False)
+        con.execute("INSERT INTO ai_suggestions(kind, payload, reason, status, result_kind, result_id, decided_at) "
+                    "VALUES ('link', ?, ?, 'accepted', 'link', ?, datetime('now'))",
+                    (json.dumps({**payload, "mine": [u["kind"], u["id"]], "theirs": [v["kind"], v["id"]], "basis": note}), why, link["id"]))
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
     return {"status": "accepted", "link": link}

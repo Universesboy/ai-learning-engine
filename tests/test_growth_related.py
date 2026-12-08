@@ -102,3 +102,27 @@ def test_related_api(tmp_path, monkeypatch):
     assert c.get(f"/api/growth/reviews/{rb}").json()["links"][0]["ref_id"] == ra
     assert c.get(f"/api/growth/reviews/{ra}/related").json()["items"] == []
     assert c.get("/api/growth/reviews/999/related").status_code == 404
+
+
+def test_accept_never_overwrites_the_learners_own_link(con, tmp_path):
+    a, b, _ = _readings(con, tmp_path)
+    emb = FakeEmbedder()
+    na = gs.add_review_note(con, a["id"], "渠道要先选一个集中打")
+    hb = annotations.create(con, kind="highlight", anchor={}, quote="短", text="渠道要先选一个集中打", book_id=b["book_id"], page=2)
+    it = gr.suggest(con, a["id"], embedder=emb)["items"][0]
+    assert it["theirs"]["text"] == "短\n我的批注：渠道要先选一个集中打"               # what is shown is what was compared
+    mine, theirs = {"kind": "note", "id": na["id"]}, {"kind": "annotation", "id": hb["id"]}
+    own = gs.link(con, "review", b["id"], "review", a["id"], note="我自己写的理由")    # by hand, the other way round
+    with pytest.raises(gs.GrowthDataError):                                          # a stale suggestion cannot touch it
+        gr.decide(con, a["id"], b["id"], "accept", mine, theirs)
+    gs.unlink(con, own["id"])
+    back = gr.decide(con, a["id"], b["id"], "accept", mine, theirs)["link"]
+    assert (back["id"], back["note"], back["origin"]) == (own["id"], "我自己写的理由", "user")
+    assert con.execute("SELECT count(*) FROM links WHERE a_kind='review' AND b_kind='review'").fetchone()[0] == 1
+    gs.unlink(con, own["id"])
+    gr.decide(con, a["id"], b["id"], "dismiss")
+    gr.decide(con, b["id"], a["id"], "dismiss")                                      # twice is remembered once
+    assert con.execute("SELECT count(*) FROM ai_suggestions WHERE status='dismissed'").fetchone()[0] == 1
+    again = gs.create_review(con, a["book_id"])                                      # a second reading of the same source
+    with pytest.raises(gs.GrowthDataError):
+        gr.decide(con, a["id"], again["id"], "dismiss")

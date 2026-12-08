@@ -118,7 +118,7 @@ function Detail({ id, back, p }: { id: number; back: () => void; p: TabProps }) 
                 {r.highlights.map(h => (
                   <li key={h.id}><blockquote>{h.quote || '（没有摘录文字）'}</blockquote>
                     <span className="faint">{h.page ? `第 ${h.page} 页` : '没有记录位置'} · {day(h.created_at)}
-                      {h.page && r.source && <> · <Link to={quoteHref(r.source.id, h.page, h.quote)} state={{ back: true }}>在原文里打开</Link></>}</span></li>
+                      {h.page && r.source ? <> · <Link to={quoteHref(r.source.id, h.page, h.quote)} state={{ back: true }}>在原文里打开</Link></> : null}</span></li>
                 ))}
               </ul>
             ) : <p className="faint">还没有划线或摘录。在原文里选中文字就能划线、摘录、提问。</p>}
