@@ -44,7 +44,7 @@ export function SortSelect<T>({ options, value, onChange, className = '' }: { op
   return (
     <label className={`sort-select ${className}`.trim()}>
       <span className="faint">排序</span>
-      <select value={value} onChange={e => onChange(e.target.value)} aria-label="排序方式">
+      <select value={value} onChange={e => onChange(e.target.value)}>
         {options.map(o => <option key={o.key} value={o.key}>{o.label}</option>)}
       </select>
     </label>

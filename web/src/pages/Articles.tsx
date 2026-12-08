@@ -1,4 +1,3 @@
-import { SortOption, SortSelect, byText, byValue, useSort, useSorted } from '../sort'
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, patch, post, fmtDate, fmtDateTime } from '../api'
@@ -6,6 +5,7 @@ import { useApi } from '../hooks'
 import { ErrorBox, Skeleton, Toast } from '../components/ui'
 import { TASK_ZH } from '../growth/model'
 import '../articles.css'
+import { SortOption, SortSelect, byText, byValue, useSort, useSorted } from '../sort'
 
 type Status = 'pending' | 'unread' | 'reading' | 'read' | 'practiced'
 interface Article {
@@ -342,7 +342,7 @@ export default function Articles() {
                   <option value="">所有作者</option>{d.facets.authors.map(k => <option key={k}>{k}</option>)}
                 </select>
               )}
-              <SortSelect options={SORTS} value={sort.option.key} onChange={sort.pick} />
+              {d.items.length > 1 && <SortSelect options={SORTS} value={sort.option.key} onChange={sort.pick} />}
               {filtered && <button className="btn small ghost" onClick={() => { setTyped(''); setQ(''); setKind(''); setAuthor(''); setStatus('') }}>清除筛选</button>}
             </div>
           </div>
