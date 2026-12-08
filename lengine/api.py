@@ -967,6 +967,17 @@ def growth_journal(body: JournalEntry):
     return _g(run)
 
 
+@app.get("/api/growth/journal")
+def growth_journal_list(kind: str = "journal", q: str = "", tag: str | None = None):
+    return _g(growth_store.list_journal, con, kind, q, tag)
+
+
+@app.get("/api/growth/week")
+def growth_week(start: str, tz: int = 0):
+    """What the records show for the week starting on this Monday; tz is the browser's offset from UTC in minutes."""
+    return _g(growth_store.week_evidence, con, start, tz)
+
+
 class GrowthLink(BaseModel):
     a_kind: str
     a_id: int

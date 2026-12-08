@@ -658,11 +658,19 @@ def add_review_note(con, review_id: int, body: str, kind: str = "note", title: s
     return {**n, "kind": kind, "title": title, "review_id": review_id}
 
 
+def _monday(value) -> str:
+    d = _date(value, "周")
+    if not d or date.fromisoformat(d).weekday() != 0:
+        raise GrowthDataError("周复盘要写明是哪一周（那一周的星期一）")
+    return d
+
+
 def add_journal(con, body: str, title: str | None = None, tags=None, kind: str = "journal") -> dict:
+    """A journal entry, or the learner's own words for one week (kind weekly: the title is that week's Monday)."""
     from . import notes as notes_mod
     if kind not in ("journal", "weekly"):
         raise GrowthDataError("只能是日志或周复盘")
-    title = _clean(title, "标题", limit=200)
+    title = _monday(title) if kind == "weekly" else _clean(title, "标题", limit=200)
     n = notes_mod.create(con, body, tags=tags)
     con.execute("UPDATE notes SET kind=?, title=? WHERE id=?", (kind, title, n["id"]))
     con.commit()
@@ -737,6 +745,60 @@ def list_resources(con, archived: bool = False) -> list[dict]:
         "SELECT r.*, b.title AS book_title FROM growth_resources r LEFT JOIN books b ON b.id=r.book_id "
         f"WHERE r.deleted_at IS NULL AND (r.archived_at IS NULL OR ?) ORDER BY coalesce(r.skill_id, 0), {order}, r.sort, r.id",
         (archived,)))]
+
+
+def list_journal(con, kind: str = "journal", q: str = "", tag: str | None = None) -> list[dict]:
+    """Journal entries (newest first) or weekly reviews (newest week first), each with its links."""
+    if kind not in ("journal", "weekly"):
+        raise GrowthDataError("只能是日志或周复盘")
+    sql = "SELECT id, kind, title, body, tags, version, created_at, updated_at FROM notes WHERE kind=? AND deleted_at IS NULL"
+    args: list = [kind]
+    if q.strip():
+        like = "%" + q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        sql += " AND (body LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\')"
+        args += [like] * 3
+    out = rows(con.execute(sql + (" ORDER BY title DESC, id DESC" if kind == "weekly" else " ORDER BY id DESC"), args))
+    for n in out:
+        n["tags"] = json.loads(n["tags"] or "[]")
+        n["links"] = links_of(con, "note", n["id"])
+    return [n for n in out if not tag or tag in n["tags"]]
+
+
+def week_evidence(con, start, tz_minutes: int = 0) -> dict:
+    """What the records show for one week (Monday to Sunday), counted from rows only: nothing here is written by a
+    model. Timestamps are stored in UTC, so tz_minutes (the learner's offset, e.g. -420) decides which day they
+    fall on; plain dates (read on, assessed on, recorded on, a task's done_at) are compared as written. done_at is
+    the server's day (UTC in the container), so a task finished near midnight can land on the neighbouring day."""
+    start = _monday(start)
+    if not isinstance(tz_minutes, int) or abs(tz_minutes) > 14 * 60:
+        raise GrowthDataError("时区不对")
+    end = date.fromordinal(date.fromisoformat(start).toordinal() + 7).isoformat()
+    local = lambda col: f"date({col}, '{tz_minutes:+d} minutes')"  # noqa: E731  (an int checked above)
+    span = lambda expr: f"{expr} >= ? AND {expr} < ?"  # noqa: E731
+    a = (start, end)
+    reviews = rows(con.execute(
+        "SELECT id, source_title, status, read_on FROM reading_reviews WHERE deleted_at IS NULL AND "
+        f"{span('coalesce(read_on, ' + local('created_at') + ')')} ORDER BY id", a))
+    notes_n = dict(con.execute(
+        "SELECT coalesce(sum(kind='reflection'), 0) AS reflections, coalesce(sum(kind IS NOT 'reflection'), 0) AS notes FROM notes "
+        f"WHERE review_id IS NOT NULL AND deleted_at IS NULL AND {span(local('created_at'))}", a).fetchone())
+    journal = con.execute(f"SELECT count(*) FROM notes WHERE kind='journal' AND deleted_at IS NULL AND {span(local('created_at'))}",
+                          a).fetchone()[0]
+    tasks = rows(con.execute(
+        "SELECT t.id, t.title, t.deliverable, p.id AS project_id, p.name AS project FROM project_tasks t "
+        "JOIN growth_projects p ON p.id=t.project_id WHERE t.deleted_at IS NULL AND p.deleted_at IS NULL AND t.status='done' "
+        f"AND {span('t.done_at')} ORDER BY t.done_at, t.id", a))
+    results = rows(con.execute(
+        "SELECT r.id, r.metric, r.value, r.value_text, r.recorded_on, p.name AS project FROM project_results r "
+        f"JOIN growth_projects p ON p.id=r.project_id WHERE p.deleted_at IS NULL AND {span('r.recorded_on')} ORDER BY r.id", a))
+    assessments = rows(con.execute(
+        "SELECT a.id, a.level, a.evidence_type, a.assessed_on, s.id AS skill_id, s.name AS skill FROM skill_assessments a "
+        f"JOIN growth_skills s ON s.id=a.skill_id WHERE s.deleted_at IS NULL AND a.source <> 'import' AND {span('a.assessed_on')} "
+        "ORDER BY a.id", a))
+    for x in assessments:
+        x["level_name"], x["evidence_label"] = LEVELS[x["level"] - 1], EVIDENCE[x["evidence_type"]]
+    return {"start": start, "end": end, "reviews": reviews, "notes": notes_n["notes"], "reflections": notes_n["reflections"],
+            "journal": journal, "tasks": tasks, "results": results, "assessments": assessments}
 
 
 # ---- archive / delete ---------------------------------------------------------------------------------------

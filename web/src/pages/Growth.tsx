@@ -5,15 +5,17 @@ import { ErrorBox, Skeleton, Toast } from '../components/ui'
 import { useOnline } from '../growth/bits'
 import { Docs, GrowthTree } from '../growth/Docs'
 import { Snapshot } from '../growth/model'
+import { Journal } from '../growth/Journal'
 import { Overview } from '../growth/Overview'
 import { Projects } from '../growth/Projects'
 import { Reviews } from '../growth/Reviews'
 import { Roadmap } from '../growth/Roadmap'
 import { Skills } from '../growth/Skills'
+import { Weekly } from '../growth/Weekly'
 import '../growth/growth.css'
 
-/** The tab a document belongs on (the server files sections without regard to capitals). */
-const docTab = (path: string) => { const p = path.toLowerCase(); return p.startsWith('reviews/') ? 'weekly' : p === 'journal.md' ? 'journal' : 'docs' }
+/** Every old document, the weekly review and journal files included, is read under 原始文档. */
+const docTab = (_path: string) => 'docs'
 
 const TABS: [string, string][] = [
   ['overview', '总览'], ['roadmap', '目标'], ['skills', '能力'], ['reviews', '阅读复盘'], ['projects', '项目'],
@@ -22,7 +24,7 @@ const TABS: [string, string][] = [
 
 /** Where a link made for the old page (tabs were document groups) lands now. */
 function oldLink(tab: string | null, file: string | null): { tab: string; file?: string } | null {
-  if (file && !['weekly', 'journal', 'docs'].includes(tab ?? ''))
+  if (file && tab !== 'docs')
     return { tab: docTab(file), file }
   if (tab === 'capabilities') return { tab: 'skills' }
   if (tab === 'resources' || tab === 'integration' || tab === 'other') return { tab: 'docs' }
@@ -75,14 +77,6 @@ export default function Growth() {
         ))}
       </div>
       {tab === 'docs' ? docs(undefined, '还没有导入文档。把 Claude「自我成长」项目里的 growth 文件夹打包成 zip，或选中其中的 .md 文件导入。')
-        : tab === 'weekly' ? <>
-          <p className="faint g-tab-note">周复盘的记录和提醒在后面的阶段加入。这里是已有的周复盘文档。</p>
-          {docs(['reviews'], '还没有周复盘文档。')}
-        </>
-        : tab === 'journal' ? <>
-          <p className="faint g-tab-note">成长日志的逐条记录在后面的阶段加入。这里是已有的日志文档。</p>
-          {docs(['journal'], '还没有日志文档。')}
-        </>
         : error && !data ? <ErrorBox message={error} retry={reload} />
         : !tabProps ? <div className="g-skeletons"><Skeleton h={140} /><Skeleton h={220} /></div>
         : <>
@@ -91,6 +85,8 @@ export default function Growth() {
           {tab === 'roadmap' && <Roadmap {...tabProps} />}
           {tab === 'skills' && <Skills {...tabProps} />}
           {tab === 'projects' && <Projects {...tabProps} />}
+          {tab === 'weekly' && <Weekly p={tabProps} />}
+          {tab === 'journal' && <Journal p={tabProps} />}
           {tab === 'reviews' && <Reviews p={tabProps} open={review} setOpen={id => go('reviews', id ? { review: String(id) } : undefined)} />}
         </>}
       <Toast text={toast} onClose={closeToast} />

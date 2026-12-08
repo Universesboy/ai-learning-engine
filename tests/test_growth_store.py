@@ -418,3 +418,65 @@ def test_resources_import_survives_odd_markdown(con, tmp_path):
     assert plan["resources"][2]["body"].endswith("的说明") and not plan["resources"][0]["skill_found"]
     assert gi.apply(con, root)["created"]["resources"] == 3 and gi.apply(con, root)["created"]["resources"] == 0
     assert {r["skill_id"] for r in gs.list_resources(con)} == {None}
+
+
+def test_journal_and_weekly_entries(con):
+    g = gs.create_goal(con, {"horizon": "short", "title": "假目标"})
+    j = gs.add_journal(con, "今天的一个判断", title="判断", tags=["决策"])
+    gs.add_journal(con, "100%_不是通配符")
+    w = gs.add_journal(con, "这周学到的", title="2030-01-07", kind="weekly")           # a Monday
+    for bad in ("2030-01-08", None, "下周"):                                            # not a Monday, missing, not a date
+        with pytest.raises(gs.GrowthDataError):
+            gs.add_journal(con, "x", title=bad, kind="weekly")
+    gs.link(con, "note", j["id"], "goal", g["id"])
+    rows_ = gs.list_journal(con)
+    assert [n["body"] for n in rows_] == ["100%_不是通配符", "今天的一个判断"]             # newest first, weekly kept apart
+    assert rows_[1]["links"][0]["title"] == "假目标" and rows_[1]["tags"] == ["决策"]
+    assert [n["id"] for n in gs.list_journal(con, q="判断")] == [j["id"]]
+    assert len(gs.list_journal(con, q="%")) == 1 and gs.list_journal(con, q="_不") != []   # % and _ are searched as written
+    assert gs.list_journal(con, tag="决策")[0]["id"] == j["id"] and gs.list_journal(con, tag="没有") == []
+    assert [n["title"] for n in gs.list_journal(con, "weekly")] == ["2030-01-07"]
+    notes.update(con, w["id"], body="这周学到的，改过")                                   # an edit keeps the earlier words
+    assert [v["body"] for v in notes.get(con, w["id"])["versions"]] == ["这周学到的", "这周学到的，改过"]
+    notes.set_deleted(con, j["id"], True)
+    assert len(gs.list_journal(con)) == 1
+    assert gs.list_goals(con)[0]["title"] == "假目标"                                   # deleting an entry leaves the goal
+
+
+def test_week_evidence_counts_only_real_rows(con, tmp_path):
+    empty = gs.week_evidence(con, "2030-01-07")
+    assert (empty["end"], empty["reviews"], empty["tasks"], empty["notes"], empty["journal"]) == ("2030-01-14", [], [], 0, 0)
+    with pytest.raises(gs.GrowthDataError):
+        gs.week_evidence(con, "2030-01-09")
+    book = gs.add_article(con, tmp_path, title="假文章", text="正文")["book_id"]
+    r = gs.create_review(con, book, {"read_on": "2030-01-08"})
+    gs.create_review(con, book, {"read_on": "2030-01-20"})                             # another week
+    gs.add_review_note(con, r["id"], "笔记")
+    gs.add_review_note(con, r["id"], "思考", kind="reflection")
+    p = gs.create_project(con, {"name": "假项目"})
+    t = gs.add_task(con, p["id"], {"title": "做完的"})
+    gs.update_task(con, t["id"], {"status": "done", "deliverable": "一页纸"})
+    gs.add_result(con, p["id"], {"metric": "假客户", "value": 1, "recorded_on": "2030-01-09"})
+    sk = gs.create_skill(con, {"name": "Alpha"})
+    gs.assess(con, sk["id"], 2, "self", assessed_on="2030-01-10")
+    con.execute("INSERT INTO skill_assessments(skill_id, level, evidence_type, source, assessed_on) VALUES (?,1,'self','import','2030-01-10')", (sk["id"],))
+    con.execute("UPDATE project_tasks SET done_at='2030-01-11'")
+    con.execute("UPDATE notes SET created_at='2030-01-13 23:30:00'")                    # Sunday night UTC
+    ev = gs.week_evidence(con, "2030-01-07")
+    assert [x["source_title"] for x in ev["reviews"]] == ["假文章"] and (ev["notes"], ev["reflections"]) == (1, 1)
+    assert [(x["title"], x["project"]) for x in ev["tasks"]] == [("做完的", "假项目")]
+    assert [x["metric"] for x in ev["results"]] == ["假客户"]
+    assert [(x["skill"], x["level_name"]) for x in ev["assessments"]] == [("Alpha", "Learning")]   # the imported one is not this week's work
+    later = gs.week_evidence(con, "2030-01-07", tz_minutes=60)                          # an hour east it is already Monday
+    assert (later["notes"], later["reflections"]) == (0, 0)
+    assert gs.week_evidence(con, "2030-01-14", tz_minutes=60)["notes"] == 1
+
+
+def test_journal_api(client):
+    c, _ = client
+    assert c.post("/api/growth/journal", json={"body": "一条日志", "tags": ["a"]}).status_code == 200
+    assert c.post("/api/growth/journal", json={"body": "周", "kind": "weekly", "title": "2030-01-08"}).status_code == 422
+    assert [n["body"] for n in c.get("/api/growth/journal").json()] == ["一条日志"]
+    assert c.get("/api/growth/journal?kind=x").status_code == 422
+    assert c.get("/api/growth/week?start=2030-01-07&tz=-420").json()["journal"] == 0
+    assert c.get("/api/growth/week?start=2030-01-08").status_code == 422
