@@ -403,3 +403,18 @@ def test_resource_api(client):
     assert len(c.get(f"/api/growth/resource/{rid}/history").json()) == 2
     assert c.post(f"/api/growth/resource/{rid}/archive", json={"on": True}).status_code == 200
     assert c.get("/api/growth/data").json()["resources"] == []
+
+
+def test_resources_import_survives_odd_markdown(con, tmp_path):
+    root = tmp_path / "growth"
+    (root / "resources").mkdir(parents=True)
+    (root / "resources" / "odd.md").write_text(
+        "#\n\n## Essential\n- \n- **“”** ｜ 谁\n- 练习：每周写一篇\n- 练习：做一次复盘\n- 练习：每周写一篇\n"
+        "- 看 [条目](https://example.com/wiki/A_(b)) 的说明\n\n---\n| 不是 | 资源 |\n", encoding="utf-8")
+    plan = gi.preview(con, root)
+    assert [r["title"] for r in plan["resources"]] == ["练习", "练习", "看 条目 的说明"]      # empty ones skipped, an exact repeat once
+    assert len({r["source_ref"] for r in plan["resources"]}) == 3
+    assert plan["resources"][2]["links"] == [{"title": "条目", "url": "https://example.com/wiki/A_(b)"}]
+    assert plan["resources"][2]["body"].endswith("的说明") and not plan["resources"][0]["skill_found"]
+    assert gi.apply(con, root)["created"]["resources"] == 3 and gi.apply(con, root)["created"]["resources"] == 0
+    assert {r["skill_id"] for r in gs.list_resources(con)} == {None}

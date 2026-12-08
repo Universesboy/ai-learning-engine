@@ -28,7 +28,7 @@ FOCUS_WORDS = {"活跃": "active", "下一个": "next", "候选": "candidate", "
 STATUS_WORDS = {"进行中": "active", "计划": "planned", "暂停": "paused", "完成": "done", "已完成": "done"}
 HORIZON_WORDS = {"近期": "short", "中期": "mid", "长期": "long"}
 TIER_WORDS = {"essential": "essential", "deep": "deep", "practical": "practical", "case": "case", "reference": "reference"}
-MD_LINK = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
+MD_LINK = re.compile(r"\[([^\]]+)\]\((https?://(?:[^()\s]|\([^()\s]*\))+)\)")
 DATE = re.compile(r"(20\d\d-\d\d-\d\d)")
 
 
@@ -162,9 +162,9 @@ def _item_title(first: str) -> tuple[str, str | None, str | None, str]:
 
 
 def parse_resources(rel: str, text: str) -> list[dict]:
-    m = re.search(r"^#\s+(?:资源库[:：]\s*)?(.+)$", text, re.M)
+    m = re.search(r"^#[ \t]+(?:资源库[:：]\s*)?(.+)$", text, re.M)
     skill = _base_name(m.group(1)) if m else None
-    out, seen = [], set()
+    out, seen, texts = [], set(), set()
     for head, body in _sections(text).items():
         tier = next((v for k, v in TIER_WORDS.items() if head.lower().startswith(k)), None)
         if not tier:
@@ -174,11 +174,15 @@ def parse_resources(rel: str, text: str) -> list[dict]:
             if re.match(r"^(?:[-*]|\d+[.)、])\s+", line):
                 cur = [re.sub(r"^(?:[-*]|\d+[.)、])\s+", "", line).strip()]
                 items.append(cur)
-            elif cur is not None and line.strip():
-                cur.append(re.sub(r"^\s*[-*]\s+", "", line).strip() if line[:1].isspace() else line.strip())
+            elif cur is not None and line[:1].isspace() and line.strip():  # only indented lines continue an item
+                cur.append(re.sub(r"^\s*[-*]\s+", "", line).strip())
+            elif line.strip():  # a rule, a table or a closing paragraph ends the item and belongs to none
+                cur = None
         for n, lines in enumerate(items):
             title, author, fmt, rest = _item_title(lines[0])
-            body_text = "\n".join(x for x in [rest, *lines[1:]] if x).strip()
+            if not title:  # an empty bullet: one bad line must not block the rest of the import
+                continue
+            body_text = "\n".join(x for x in [rest, *lines[1:]] if x).strip()[:gs.MAX_TEXT]
             whole = "\n".join(lines)
             links, urls = [], set()
             for t, u in MD_LINK.findall(whole):
@@ -186,8 +190,13 @@ def parse_resources(rel: str, text: str) -> list[dict]:
                     urls.add(u)
                     links.append({"title": t.strip(), "url": u})
             ref = f"md:{rel}#res:{hashlib.sha256(title.encode()).hexdigest()[:10]}"
-            if ref in seen:
+            if whole in texts:  # the same item written twice
                 continue
+            texts.add(whole)
+            if ref in seen:  # a second item with the same title is its own resource, keyed by its whole text
+                ref = f"md:{rel}#res:{hashlib.sha256((title + chr(10) + whole).encode()).hexdigest()[:10]}"
+                if ref in seen:
+                    continue
             seen.add(ref)
             out.append({"title": title, "author": author, "format": fmt, "tier": tier, "body": body_text or None,
                         "links": links, "sort": n, "skill": skill, "source_ref": ref})
