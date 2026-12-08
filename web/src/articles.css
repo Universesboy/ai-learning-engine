@@ -60,3 +60,5 @@
 .art-due-item { display: flex; flex-direction: column; gap: 6px; padding-top: 10px; border-top: 1px solid var(--line); }
 .art-due-item input { height: 38px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--line-strong); background: var(--bg-raised); font-size: 14px; }
 @media (max-width: 640px) { .art-due .btn { height: 40px; } }
+.art-sync { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 0 10px; }
+.art-match .btn { margin-left: 6px; }

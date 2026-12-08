@@ -112,13 +112,16 @@ def test_v14_to_v15_adds_resources_and_keeps_growth_rows(tmp_path):
     before = {t: con.execute(f"SELECT * FROM {t}").fetchall() for t in ("books", "growth_goals", "growth_skills", "skill_assessments")}
     con.close()
     con = db.connect(p)
-    assert con.execute("PRAGMA user_version").fetchone()[0] == 16
+    assert con.execute("PRAGMA user_version").fetchone()[0] == 17
     for t, rows in before.items():
         assert [tuple(r) for r in con.execute(f"SELECT * FROM {t}")] == rows
     assert con.execute("SELECT count(*) FROM growth_resources").fetchone()[0] == 0
     # migration 16 (文章): the filing table is there, empty, and its rows cannot be hard-deleted
     assert con.execute("SELECT count(*) FROM article_meta").fetchone()[0] == 0
     con.execute("INSERT INTO article_meta(book_id) VALUES (1)")
+    # migration 17 (Notion 同步): three empty columns on the filing row and an empty sync log
+    assert tuple(con.execute("SELECT origin_edited_at, origin_text_hash, origin_changed_at FROM article_meta WHERE book_id=1").fetchone()) == (None, None, None)
+    assert con.execute("SELECT count(*) FROM article_sync_runs").fetchone()[0] == 0
     import pytest
     with pytest.raises(sqlite3.DatabaseError):
         con.execute("DELETE FROM article_meta WHERE book_id=1")

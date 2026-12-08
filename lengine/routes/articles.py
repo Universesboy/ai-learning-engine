@@ -4,7 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, UploadFile
 from pydantic import BaseModel
 
-from .. import articles
+from .. import articles, notion_sync
 from .. import api as core
 
 router = APIRouter()
@@ -23,7 +23,22 @@ def _a(fn, *args, **kw):
 @router.get("/api/articles")
 def article_list(q: str = "", kind: str | None = None, author: str | None = None, status: str | None = None,
                  deleted: bool = False, today: str | None = None):
-    return articles.listing(core.con, q, kind, author, status, deleted, today)
+    notion_sync.maybe_start(core.con, core.DATA)      # the automatic sync: opening the list is the trigger
+    return {**articles.listing(core.con, q, kind, author, status, deleted, today), "sync": notion_sync.status(core.con)}
+
+
+@router.get("/api/articles/sync")
+def article_sync_status():
+    return notion_sync.status(core.con)
+
+
+@router.post("/api/articles/sync")
+def article_sync_now():
+    """Reads the Notion database now, in the background: new pages are added, nothing here is replaced."""
+    if not notion_sync.configured():
+        raise HTTPException(409, "还没有设置 Notion 令牌，所以不能同步")
+    notion_sync.start(core.con, core.DATA)
+    return notion_sync.status(core.con)
 
 
 @router.get("/api/articles/due")
@@ -91,3 +106,8 @@ class TaskIn(BaseModel):
 def article_task(book_id: int, body: TaskIn):
     """One of the article's next steps becomes a task of that project (the learner's click, never automatic)."""
     return _a(articles.make_task, core.con, book_id, body.key, body.project_id)
+
+
+@router.post("/api/articles/{book_id}/seen-change")
+def article_seen_change(book_id: int):
+    return _a(articles.seen_change, core.con, book_id)

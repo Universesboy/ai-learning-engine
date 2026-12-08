@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { api, patch, post, fmtDate } from '../api'
+import { api, patch, post, fmtDate, fmtDateTime } from '../api'
 import { useApi } from '../hooks'
 import { ErrorBox, Skeleton, Toast } from '../components/ui'
 import { TASK_ZH } from '../growth/model'
@@ -14,6 +14,7 @@ interface Article {
   status: Status; status_label: string; read_at: string | null
   falsify: string | null; due_on: string | null; outcome: string | null; deleted_at?: string | null
   match?: string | null
+  notion_url: string | null; origin_changed_at: string | null
   action_items: ActionItem[]
   records: { highlights: number; notes: number; questions: number } | null
   reading: { progression: number; finished_at: string | null } | null
@@ -65,7 +66,9 @@ interface Listing {
   items: Article[]
   facets: { kinds: string[]; authors: string[]; status: Record<Status, number>; total: number; removed: number; due: number }
   status_labels: Record<Status, string>
+  sync?: SyncState
 }
+interface SyncState { configured: boolean; running: boolean; last: { finished_at: string; added: number; filled: number; changed: number; skipped: number; error: string | null } | null }
 interface ImportRow { title: string; author: string | null; url: string | null; chars: number; state: 'new' | 'exists' | 'invalid' | 'duplicate'; notes: string[] }
 interface ImportReport { dry_run: boolean; total: number; new: number; exists: number; invalid: number; duplicate: number; items: ImportRow[] }
 
@@ -100,6 +103,12 @@ function ArticleCard({ a, labels, onChanged, toast }: { a: Article; labels: Reco
         {a.source_check && a.source_check !== '已读原文' && <span className="art-warn" title="这篇分析没有读到完整原文，结论要打折扣"> · {a.source_check}</span>}
       </p>
       {a.kinds.length > 0 && <p className="art-kinds">{a.kinds.map(k => <span key={k} className="art-kind">{k}</span>)}</p>}
+      {a.origin_changed_at && (
+        <p className="art-match">Notion 里这篇的正文改过了，这里还是原来的版本。
+          {a.notion_url && <> <a href={a.notion_url} target="_blank" rel="noreferrer">在 Notion 打开</a></>}
+          <button className="btn small ghost" disabled={busy} onClick={async () => { setBusy(true); try { await post(`/articles/${a.id}/seen-change`); onChanged() } catch (e: any) { toast(e.message) } finally { setBusy(false) } }}>知道了</button>
+        </p>
+      )}
       {a.match && <p className="art-match">正文里找到：{a.match}</p>}
       {a.conclusion && <p className={open ? 'art-sum' : 'art-sum clamp'}>{a.conclusion}</p>}
       {open && a.action_items.length > 0 && <Actions a={a} onChanged={onChanged} toast={toast} />}
@@ -235,6 +244,33 @@ function DueList({ onChanged, toast }: { onChanged: () => void; toast: (t: strin
   )
 }
 
+/** Notion → here. Runs by itself when this page is opened and the last sync is some hours old; 立即同步 runs it now. */
+function SyncLine({ sync, onChanged, toast }: { sync: SyncState; onChanged: () => void; toast: (t: string) => void }) {
+  const [running, setRunning] = useState(sync.running)
+  useEffect(() => { setRunning(sync.running) }, [sync.running])
+  useEffect(() => {                       // while a sync runs, look again every few seconds, then reload the list
+    if (!running) return
+    const t = window.setInterval(async () => {
+      try { const s = await api<SyncState>('/articles/sync'); if (!s.running) { setRunning(false); onChanged() } } catch { /* next tick */ }
+    }, 4000)
+    return () => window.clearInterval(t)
+  }, [running, onChanged])
+  if (!sync.configured) return null
+  const now = async () => {
+    try { await post('/articles/sync'); setRunning(true) } catch (e: any) { toast(e.message) }
+  }
+  const l = sync.last
+  return (
+    <p className="faint art-sync" role="status">
+      {running ? '正在从 Notion 同步……'
+        : !l ? 'Notion 同步：还没有同步过'
+        : l.error ? <span className="art-warn">Notion 同步没成功：{l.error}</span>
+        : `Notion 同步：上次 ${fmtDateTime(l.finished_at)}，新增 ${l.added} 篇${l.filled ? `，补全 ${l.filled} 篇的属性` : ''}${l.changed ? `，${l.changed} 篇在 Notion 改过正文` : ''}${l.skipped ? `，${l.skipped} 页没读成` : ''}`}
+      {!running && <button className="btn small ghost" onClick={now}>立即同步</button>}
+    </p>
+  )
+}
+
 export default function Articles() {
   const [q, setQ] = useState('')
   const [typed, setTyped] = useState('')
@@ -271,6 +307,7 @@ export default function Articles() {
       {!d ? <Skeleton h={160} /> : (
         <>
           {!removed && d.facets.due > 0 && <DueList key={d.facets.due} onChanged={reload} toast={setToast} />}
+          {!removed && d.sync && <SyncLine sync={d.sync} onChanged={reload} toast={setToast} />}
           <div className="art-tools">
             <input className="art-search" type="search" value={typed} onChange={e => setTyped(e.target.value)} placeholder="搜标题、作者、结论和正文" aria-label="搜索文章" />
             <div className="chips" role="toolbar" aria-label="按阅读状态筛选">
