@@ -11,7 +11,7 @@ interface Article {
   kinds: string[]; lenses: string[]; published_on: string | null; collected_on: string | null
   conclusion: string | null; actions: string | null; source_check: string | null
   status: Status; status_label: string; read_at: string | null
-  falsify: string | null; due_on: string | null; outcome: string | null
+  falsify: string | null; due_on: string | null; outcome: string | null; deleted_at?: string | null
   match?: string | null
   records: { highlights: number; notes: number; questions: number } | null
   reading: { progression: number; finished_at: string | null } | null
@@ -96,7 +96,7 @@ function AddArticles({ onDone, toast }: { onDone: () => void; toast: (t: string)
     try {
       const r = await post<Article & { created: boolean }>('/articles', { title: f.title, url: f.url.trim() || null, author: f.author.trim() || null, text: f.text })
       setF({ title: '', url: '', author: '', text: '' }); setMode('none'); onDone()
-      toast(r.created ? '已添加，可以开始读了' : '这篇之前就有，没有重复添加')
+      toast(r.created ? '已添加，可以开始读了' : r.deleted_at ? '这篇之前添加过，后来从列表里移除了，所以这里看不到' : '这篇之前就有，没有重复添加')
     } catch (e: any) { setError(e.message) } finally { setBusy(false) }
   }
   return (
@@ -136,7 +136,7 @@ function AddArticles({ onDone, toast }: { onDone: () => void; toast: (t: string)
             </table>
           </div>
           <div className="row">
-            <button className="btn primary" disabled={busy || report.new === 0} onClick={() => send(file, false)}>{report.new ? `确认导入 ${report.new} 篇` : '没有新的可导入'}</button>
+            <button className="btn primary" disabled={busy || report.new + report.exists === 0} onClick={() => send(file, false)}>{report.new ? `确认导入 ${report.new} 篇` : report.exists ? '没有新文章，只补上空着的属性' : '没有可导入的'}</button>
             <button className="btn ghost" onClick={() => { setReport(null); setFile(null) }}>取消</button>
           </div>
         </div>
@@ -174,6 +174,7 @@ export default function Articles() {
         <div><h1>文章</h1><p className="muted">一篇一条记录：像读书一样阅读、划线、写笔记、问 AI，读完标成已读。</p></div>
         {d && <button className="btn" onClick={() => document.getElementById('add')?.scrollIntoView({ behavior: 'smooth' })}>＋ 添加文章</button>}
       </div>
+      {error && d && <p className="error" role="alert">没能刷新列表：{error} <button className="btn small" onClick={reload}>重试</button></p>}
       {!d ? <Skeleton h={160} /> : (
         <>
           <div className="art-tools">

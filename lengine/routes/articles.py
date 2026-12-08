@@ -41,7 +41,7 @@ def article_create(body: ArticleIn):
     if body.url and not body.url.strip().lower().startswith(("http://", "https://")):
         raise HTTPException(422, "链接要以 http:// 或 https:// 开头")
     r = _a(articles.save, core.con, core.DATA, body.model_dump())
-    return {**articles.get(core.con, r["book_id"]), "created": r["created"]}
+    return {**_a(articles.get, core.con, r["book_id"]), "created": r["created"]}
 
 
 @router.post("/api/articles/import")

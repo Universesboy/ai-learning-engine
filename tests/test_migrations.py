@@ -116,5 +116,11 @@ def test_v14_to_v15_adds_resources_and_keeps_growth_rows(tmp_path):
     for t, rows in before.items():
         assert [tuple(r) for r in con.execute(f"SELECT * FROM {t}")] == rows
     assert con.execute("SELECT count(*) FROM growth_resources").fetchone()[0] == 0
+    # migration 16 (文章): the filing table is there, empty, and its rows cannot be hard-deleted
+    assert con.execute("SELECT count(*) FROM article_meta").fetchone()[0] == 0
+    con.execute("INSERT INTO article_meta(book_id) VALUES (1)")
+    import pytest
+    with pytest.raises(sqlite3.DatabaseError):
+        con.execute("DELETE FROM article_meta WHERE book_id=1")
     assert list(tmp_path.glob("engine.db.bak-v14-*"))
     con.close()

@@ -538,12 +538,13 @@ def find_source(con, url: str | None = None, title: str | None = None) -> dict |
 
 
 def add_article(con, data_dir: Path, *, title: str, url: str | None = None, author: str | None = None,
-                text: str | None = None) -> dict:
+                text: str | None = None, match_title: bool = True) -> dict:
     """An article as a source (a books row with source_type 'article'), or the one already there for this link
     or title. The text given (often an excerpt pasted after reading) becomes a readable, annotatable Markdown
     file; nothing is sent to a model. It commits (the chapter writer does). Returns {"book_id", "created"}."""
     title = _clean(title, "标题", required=True, limit=300)
-    found = find_source(con, url, title)
+    # match_title=False: the caller knows this page by its own id (an import), so a shared title is not a match
+    found = find_source(con, url, title if match_title else None)
     if found:
         return {"book_id": found["id"], "created": False}
     body = (text or "").strip()

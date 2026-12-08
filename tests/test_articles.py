@@ -134,3 +134,56 @@ def test_files_that_are_not_an_export_are_refused(tmp_path, monkeypatch):
     assert (ok["new"], ok["dry_run"]) == (1, True)
     two = up("x.json", '[{"title": "重复"}, {"title": "重复"}, {"text": "没标题"}]'.encode()).json()
     assert (two["new"], two["duplicate"], two["invalid"]) == (1, 1, 1)
+
+
+def _zip(files: dict) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for name, text in files.items():
+            z.writestr(name, text)
+    return buf.getvalue()
+
+
+def test_two_pages_with_one_title_stay_two_articles(tmp_path, monkeypatch):
+    api, c = _app(tmp_path, monkeypatch, FakeLLM())
+    data = _zip({"库/假周报 " + "c" * 32 + ".md": "# 假周报\n\n第一篇的正文，讲定价。",
+                 "库/假周报 " + "d" * 32 + ".md": "# 假周报\n\n第二篇的正文，讲留存。"})
+    up = lambda dry: c.post(f"/api/articles/import?dry_run={'true' if dry else 'false'}", files={"file": ("e.zip", data, "application/zip")}).json()
+    assert up(True)["new"] == 2
+    done = up(False)
+    assert (done["new"], done["exists"]) == (2, 0) and len({r["book_id"] for r in done["items"]}) == 2
+    assert up(True)["new"] == 0                                             # and importing again adds nothing
+    assert len(c.get("/api/articles?q=留存").json()["items"]) == 1
+
+
+def test_search_finds_an_article_however_many_books_share_the_word(tmp_path, monkeypatch):
+    api, c = _app(tmp_path, monkeypatch, FakeLLM())
+    a = c.post("/api/articles", json={"title": "假文章", "text": "这里提到 keystone 一次。"}).json()
+    api.con.execute("INSERT INTO books(id, title) VALUES (900, '假书')")
+    for i in range(450):                                                    # a book whose chunks all rank above it
+        cur = api.con.execute("INSERT INTO chunks(book_id, page, ord, text) VALUES (900, 1, ?, ?)", (i, "keystone keystone keystone"))
+        api.con.execute("INSERT INTO chunks_fts(rowid, text) VALUES (?, ?)", (cur.lastrowid, "keystone keystone keystone"))
+    api.con.commit()
+    assert [x["id"] for x in c.get("/api/articles?q=keystone").json()["items"]] == [a["id"]]
+
+
+def test_an_article_is_never_hard_deleted(tmp_path, monkeypatch):
+    api, c = _app(tmp_path, monkeypatch, FakeLLM())
+    a = c.post("/api/articles", json={"title": "假文章", "text": "正文还在。" * 20}).json()
+    chunks = lambda: api.con.execute("SELECT count(*) FROM chunks WHERE book_id=?", (a["id"],)).fetchone()[0]
+    before = chunks()
+    assert before and c.delete(f"/api/books/{a['id']}?force=true").status_code == 409
+    assert chunks() == before and c.get(f"/api/articles/{a['id']}").status_code == 200
+    assert c.patch(f"/api/articles/{a['id']}", json={"status": ["read"]}).status_code == 422
+    # taken off the list: adding it again says so instead of pretending it is there
+    c.post(f"/api/articles/{a['id']}/delete", json={"on": True})
+    again = c.post("/api/articles", json={"title": "假文章", "text": "x"}).json()
+    assert not again["created"] and again["deleted_at"]
+
+
+def test_nested_archives_share_one_size_allowance(monkeypatch):
+    monkeypatch.setattr(articles, "MAX_ZIP_BYTES", 5000)
+    inner = _zip({"a.md": "# 假\n\n" + "字" * 1000})                         # about 3 KB each
+    import pytest
+    with pytest.raises(articles.ArticleError):
+        articles.parse_notion_export(_zip({f"p{i}.zip": inner for i in range(5)}))

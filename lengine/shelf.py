@@ -130,6 +130,8 @@ def merge_books(con: sqlite3.Connection, target_id: int, source_ids: list[int], 
             raise ValueError(f"书 {sid} 已经建了知识图谱，不能合并（知识点的页码和学习记录不会跟着移动）")
         if con.execute("SELECT 1 FROM jobs WHERE book_id=? AND status IN ('queued','running')", (sid,)).fetchone():
             raise ValueError(f"书 {sid} 正在处理中，等处理停下后再合并")
+        if con.execute("SELECT 1 FROM article_meta WHERE book_id=?", (sid,)).fetchone():
+            raise ValueError(f"{sid} 是文章库里的一篇文章，不能并进合集")
     moved = []
     # the target's own overview chapters count only when it becomes a collection now (its first batch)
     own_overview = own_overview and con.execute("SELECT kind FROM books WHERE id=?", (target_id,)).fetchone()["kind"] != "collection"

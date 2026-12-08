@@ -29,6 +29,7 @@ SOURCE_CHECKS = ("已读原文", "第三方转述", "未读到原文")
 OUTCOMES = ("待观察", "应验", "证伪", "到期未决")
 MAX_ZIP_BYTES = 80 * 1024 * 1024          # all members, uncompressed
 MAX_ZIP_FILES = 3000
+MAX_TEXT = 2_000_000                       # growth_store.add_article's own limit, checked in the preview
 MAX_ITEMS = 2000
 # Notion's property names → ours (a Markdown file's own block may use either)
 FIELDS = {"标题": "title", "作者": "author", "原文链接": "url", "类型": "kinds", "分析视角": "lenses", "发布日期": "published_on",
@@ -157,7 +158,7 @@ def _key(title: str) -> str:
     return re.sub(r"\s+", " ", title or "").strip().lower()
 
 
-def _members(data: bytes, depth: int = 0) -> list[tuple[str, bytes]]:
+def _members(data: bytes, depth: int = 0, budget: list[int] | None = None) -> list[tuple[str, bytes]]:
     """The .md and .csv files of an export, read in memory (a Notion export may wrap its parts in inner zips).
     Nothing is written to disk and sizes are capped: an archive is untrusted input."""
     try:
@@ -165,7 +166,10 @@ def _members(data: bytes, depth: int = 0) -> list[tuple[str, bytes]]:
     except zipfile.BadZipFile:
         raise ArticleError("这个压缩包打不开：请用 Notion 导出时下载的 zip 原件")
     infos = [i for i in z.infolist() if not i.is_dir()]
-    if len(infos) > MAX_ZIP_FILES or sum(i.file_size for i in infos) > MAX_ZIP_BYTES:
+    budget = budget if budget is not None else [MAX_ZIP_FILES, MAX_ZIP_BYTES]   # one allowance for the whole upload,
+    budget[0] -= len(infos)                                                     # inner archives included
+    budget[1] -= sum(i.file_size for i in infos)
+    if budget[0] < 0 or budget[1] < 0:
         raise ArticleError("压缩包太大：请只导出文章库这一个数据库")
     out: list[tuple[str, bytes]] = []
     for i in infos:
@@ -173,7 +177,7 @@ def _members(data: bytes, depth: int = 0) -> list[tuple[str, bytes]]:
         if low.endswith((".md", ".csv")):
             out.append((i.filename, z.read(i)))
         elif low.endswith(".zip") and depth < 2:
-            out += _members(z.read(i), depth + 1)
+            out += _members(z.read(i), depth + 1, budget)
     return out
 
 
@@ -182,7 +186,10 @@ def parse_notion_export(data: bytes) -> list[dict]:
     from the page's .md, matched by title. A page whose text is missing is still listed, with empty text."""
     files = _members(data)
     tables = sorted((name for name, _ in files if name.lower().endswith(".csv")), key=lambda n: (not n.lower().endswith("_all.csv"), len(n)))
-    table = list(csv.DictReader(io.StringIO(dict(files)[tables[0]].decode("utf-8-sig", "replace")))) if tables else []
+    try:
+        table = list(csv.DictReader(io.StringIO(dict(files)[tables[0]].decode("utf-8-sig", "replace")))) if tables else []
+    except csv.Error:
+        raise ArticleError("导出包里的 CSV 读不出来：请重新从 Notion 导出")
     keys = frozenset((k or "").strip() for k in (table[0] if table else {}))
     pages = [parse_markdown(raw.decode("utf-8", "replace"), name, keys) for name, raw in files if name.lower().endswith(".md")]
     by_title: dict[str, list[dict]] = {}
@@ -257,11 +264,23 @@ def listing(con, q: str = "", kind: str | None = None, author: str | None = None
     q = (q or "").strip()[:200]
     if q:
         hits: dict[int, str] = {}
-        fts = ingest.fts_query(q, op="AND")
+        # the full-text index works in 3-grams, so a two-character word (定价, 估值) is not in it: a query with
+        # such a word is looked up by reading the articles' own passages instead (hundreds of them, not the books')
+        words = re.findall(r"\w+", q.lower())[:8]
+        fts = ingest.fts_query(q, op="AND") if words and all(len(w) > 2 for w in words) else None
         if fts:
-            for r in con.execute("SELECT c.book_id, c.text FROM chunks_fts JOIN chunks c ON c.id=chunks_fts.rowid "
-                                 "WHERE chunks_fts MATCH ? ORDER BY bm25(chunks_fts) LIMIT 400", (fts,)):
-                hits.setdefault(r["book_id"], r["text"])
+            found_rows = con.execute(
+                "SELECT c.book_id, c.text FROM chunks_fts JOIN chunks c ON c.id=chunks_fts.rowid "
+                "JOIN books b ON b.id=c.book_id AND b.source_type='article' "
+                "WHERE chunks_fts MATCH ? ORDER BY bm25(chunks_fts) LIMIT 2000", (fts,))
+        elif words:
+            found_rows = con.execute(
+                "SELECT c.book_id, c.text FROM chunks c JOIN books b ON b.id=c.book_id AND b.source_type='article' "
+                "WHERE " + " AND ".join("instr(lower(c.text), ?) > 0" for _ in words) + " ORDER BY c.book_id, c.ord", words)
+        else:
+            found_rows = []
+        for r in found_rows:
+            hits.setdefault(r["book_id"], r["text"])
         low = q.lower()
         found = []
         for a in items:
@@ -320,7 +339,9 @@ def _existing(con, a: dict) -> int | None:
         r = con.execute("SELECT book_id FROM article_meta WHERE origin_ref=?", (a["origin_ref"],)).fetchone()
         if r:
             return r[0]
-    found = gs.find_source(con, a["url"], a["title"])
+    # a page that carries its own id is matched by that id or by its link, never by its title alone: two pages
+    # of one export may share a title, and merging them would drop the second one's text
+    found = gs.find_source(con, a["url"], None if a["origin_ref"] else a["title"])
     return found["id"] if found else None
 
 
@@ -333,7 +354,8 @@ def save(con, data_dir: Path, raw: dict) -> dict:
     created = book_id is None
     try:
         if created:
-            book_id = gs.add_article(con, data_dir, title=a["title"], url=a["url"], author=a["author"], text=a["text"])["book_id"]
+            book_id = gs.add_article(con, data_dir, title=a["title"], url=a["url"], author=a["author"], text=a["text"],
+                                     match_title=not a["origin_ref"])["book_id"]
         has = con.execute("SELECT 1 FROM article_meta WHERE book_id=?", (book_id,)).fetchone()
         if a["origin_ref"] and con.execute("SELECT 1 FROM article_meta WHERE origin_ref=? AND book_id<>?", (a["origin_ref"], book_id)).fetchone():
             a["origin_ref"] = None
@@ -368,6 +390,12 @@ def import_items(con, data_dir: Path, items: list[dict], dry_run: bool = True) -
                 row["notes"].append("没有正文，只会记下标题和属性")
             if not a["url"]:
                 row["notes"].append("没有原文链接")
+            if len(a["text"]) > MAX_TEXT and not book_id:
+                row.update(state="invalid", notes=["正文太长，导不进来"])
+                report.append(row)
+                continue
+            if book_id and con.execute("SELECT 1 FROM article_meta WHERE book_id=? AND deleted_at IS NOT NULL", (book_id,)).fetchone():
+                row["notes"].append("之前从列表里移除过，导入不会把它放回来")
             if not dry_run:
                 row["book_id"] = save(con, data_dir, raw)["book_id"]
         report.append(row)
@@ -384,6 +412,8 @@ def update(con, book_id: int, changes: dict) -> dict:
     bad = set(changes) - allowed
     if bad:
         raise ArticleError(f"不能改这些：{sorted(bad)}")
+    if any(isinstance(v, (dict, list)) != (k in ("kinds", "lenses")) and v is not None for k, v in changes.items()):
+        raise ArticleError("类型和分析视角是列表，其余是一段文字")
     if "status" in changes and changes["status"] not in STATUS:
         raise ArticleError(f"阅读状态只能是 {list(STATUS)}")
     for k in ("published_on", "collected_on", "due_on"):
