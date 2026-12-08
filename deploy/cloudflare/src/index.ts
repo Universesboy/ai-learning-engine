@@ -145,7 +145,7 @@ h1{font-size:1.25rem;margin:0 0 .5rem}p{margin:0;color:#6b675f}small{display:blo
 font-size:.75rem;word-break:break-word}
 @media (prefers-color-scheme:dark){body{background:#1c1b19;color:#ece8e1}p{color:#a8a296}}
 </style></head><body><main><h1 id="t">正在唤醒学习引擎</h1>
-<p id="m">闲置一阵后会休眠，唤醒通常需要半分钟左右。页面会自动刷新。</p><small>{{reason}}</small></main>
+<p id="m">闲置一阵后会休眠，唤醒通常需要一两分钟。页面会自动刷新。</p><small>{{reason}}</small></main>
 <script>
 var waited = 0;
 try {

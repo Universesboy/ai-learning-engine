@@ -59,8 +59,10 @@ def replica_txid(db: Path) -> int | None:
 
 
 def drop_marker() -> None:
-    try:
-        run("rclone", "deletefile", remote("marker.json"), "--log-level", "ERROR", check=False)
+    try:   # a missing marker is normal; any other failure is logged, since a stale marker must not survive
+        r = run("rclone", "deletefile", remote("marker.json"), "--log-level", "ERROR", check=False, capture=True)
+        if r.returncode != 0 and "not found" not in (r.stderr or "").lower():
+            log(f"could not delete the marker: {(r.stderr or '').strip()[-300:]}")
     except subprocess.SubprocessError as e:
         log(f"could not delete the marker: {e}")
 
@@ -88,6 +90,7 @@ def save(db: Path) -> int:
     if txid is None:
         log("replica TXID unknown; not saving")
         return 1
+    log(f"WAL folded, replica txid {txid:016x}")
     tmp = Path("/tmp/fast-engine.db.gz")
     digest, size = hashlib.sha256(), 0
     with db.open("rb") as src, gzip.open(tmp, "wb", compresslevel=1) as out:
@@ -95,6 +98,7 @@ def save(db: Path) -> int:
             digest.update(chunk)
             size += len(chunk)
             out.write(chunk)
+    log(f"compressed to {tmp.stat().st_size} bytes")
     try:
         run("rclone", "copyto", str(tmp), remote("engine.db.gz"), "--log-level", "ERROR", timeout=600)
         marker = {"sha256": digest.hexdigest(), "size": size, "txid": f"{txid:016x}",
@@ -126,11 +130,13 @@ def load(db: Path) -> int:
         log(f"replica moved on (marker {want_txid:016x}, replica {txid if txid is None else f'{txid:016x}'}); "
             "using litestream restore")
         return 1
+    log(f"marker and replica checked (txid {want_txid:016x})")
     gz, part = Path("/tmp/fast-engine.db.gz"), Path(f"{db}.fast-part")
     try:
         # At least 120 s, and 2 MB/s of the uncompressed size: past that, litestream restore is the better bet.
         run("rclone", "copyto", remote("engine.db.gz"), str(gz), "--multi-thread-streams", "8",
             "--log-level", "ERROR", timeout=max(120, want_size // (2 << 20)))
+        log(f"downloaded {gz.stat().st_size} bytes")
         digest, size = hashlib.sha256(), 0
         with gzip.open(gz, "rb") as src, part.open("wb") as out:
             while chunk := src.read(CHUNK):
