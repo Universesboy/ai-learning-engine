@@ -911,3 +911,17 @@ h2 { font-weight: 700; }
 }
 /* 今天: predictions of articles that have come due */
 .today-due { display: block; margin: 0 0 16px; padding: 12px 16px; border: 1px solid var(--line); border-left: 4px solid var(--m-shaky); border-radius: var(--r-m); background: var(--bg-raised); color: var(--ink); text-decoration: none; }
+/* 排序: one control shared by 文章, 知识库 and 听看 */
+.sort-select { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; min-width: 0; }
+.sort-select > span { flex: none; }
+.sort-select select { height: 34px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--bg-raised); color: var(--ink); font-size: 13px; min-width: 0; max-width: 100%; }
+.sort-select.in-filters select { height: 32px; }
+.shelf-sort { margin-bottom: 8px; }
+@media (max-width: 760px) {
+  .sort-select select { height: 40px; }
+  .sort-select.in-filters select { height: 32px; max-width: 44vw; }
+  .art-selects .sort-select { flex: 1 1 100%; }
+  .art-selects .sort-select select { flex: 1; }
+  .shelf-sort { display: flex; }
+  .shelf-sort select { flex: 1; }
+}
