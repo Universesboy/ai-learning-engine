@@ -42,7 +42,7 @@ const SINGLE = {
   note_check: { title: '对照原文看我的笔记', label: '对照原文看我的笔记', button: '让 AI 对照原文看我的笔记', none: '还没有对照过。',
     hint: '把你写的笔记和思考，和原文里最接近的段落放在一起比：哪些抓住了、原文说了而你没记的、和原文不一样的地方。每条都标出处；AI 只看到节选（笔记超过 12 条时只看最近 12 条），不打分、不评等级，也不会改你的笔记。' },
   assess: { title: 'AI 提议等级', label: 'AI 提议等级', button: '让 AI 根据我的记录提议等级', none: '还没有让 AI 提议过。',
-    hint: 'AI 只看关联到这项能力的记录：阅读复盘里你写的笔记、项目结果、完成并写了交付物的任务。它不看你的自评，也不会自己改等级：提议要你点「采纳」才记成一次评估，你可以改成自己认为的等级。没有记录时不会猜。' },
+    hint: 'AI 只看关联到这项能力的记录：阅读复盘里你写的笔记、项目结果、完成并写了交付物的任务。它不看你的自评，也不会自己改等级：提议要你点「采纳」才记成一次评估，你可以改成自己认为的等级。没有记录时不会猜。记录多的时候最多看 12 条，项目记录优先。' },
 } as const
 
 export function AiPanel({ bookId, docPath, selection, inline, wrapup, noteCheck, assess, onChanged, onClearSelection, onOpenSource, onClose }: {
@@ -123,7 +123,8 @@ export function AiPanel({ bookId, docPath, selection, inline, wrapup, noteCheck,
       setItems(cur => what === 'delete' ? cur?.filter(i => i.id !== o.id) ?? cur : cur?.map(i => i.id === o.id ? r : i) ?? cur)
     } catch (e: any) { setError(e.message) }
   }
-  const decide = async (o: AiOutput, action: 'accept' | 'dismiss', level?: number) => {
+  const decide = async (o: AiOutput, action: 'accept' | 'dismiss', level?: number): Promise<void> => {
+    setError(null)
     try {
       await api(`/growth/suggestions/${o.result?.proposal?.suggestion_id}/decide`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, level }) })
       const r = await api<AiOutput>(`/ai/${o.id}`)
@@ -183,7 +184,7 @@ function sourceHref(s: AiSource): string {
 const SOURCE_KIND: Record<string, string> = { S: '原文', B: '书库', M: '你的记录', G: '成长笔记' }
 
 function AiCard({ o, onOpenSource, onAct, onDecide, onRetry }: {
-  o: AiOutput; onDecide: (o: AiOutput, action: 'accept' | 'dismiss', level?: number) => void; onOpenSource?: (s: AiSource, quote: string | null) => boolean; onAct: (o: AiOutput, what: 'save' | 'unsave' | 'delete') => void; onRetry: () => void
+  o: AiOutput; onDecide: (o: AiOutput, action: 'accept' | 'dismiss', level?: number) => Promise<void>; onOpenSource?: (s: AiSource, quote: string | null) => boolean; onAct: (o: AiOutput, what: 'save' | 'unsave' | 'delete') => void; onRetry: () => void
 }) {
   const sources = new Map((o.citations.sources ?? []).map(s => [s.id, s]))
   const [open, setOpen] = useState<string | null>(null)
@@ -259,11 +260,14 @@ function AiCard({ o, onOpenSource, onAct, onDecide, onRetry }: {
 const LEVEL_ZH = ['没接触过', '在学', '能判断例子', '能讲清', '用过一次', '能教别人', '熟练掌握']
 
 /** The proposed level and the learner's answer. Nothing about the skill changes until 采纳 is pressed. */
-function Proposal({ o, onDecide }: { o: AiOutput; onDecide: (o: AiOutput, action: 'accept' | 'dismiss', level?: number) => void }) {
+function Proposal({ o, onDecide }: { o: AiOutput; onDecide: (o: AiOutput, action: 'accept' | 'dismiss', level?: number) => Promise<void> }) {
   const p = o.result?.proposal
   const [level, setLevel] = useState(p?.level ?? 1)
+  const [busy, setBusy] = useState(false)
+  const answer = async (action: 'accept' | 'dismiss') => { setBusy(true); try { await onDecide(o, action, action === 'accept' ? level : undefined) } finally { setBusy(false) } }
   if (!p) return <p className="rd-ai-proposal faint">AI 没有提议等级：现有记录还不足以支持一个等级。</p>
   const st = o.suggestion?.status ?? 'pending'
+  const top = ['project', 'exercise', 'feedback'].includes(p.evidence_type) ? 7 : 4   // the same limit the server holds a manual assessment to
   return (
     <div className="rd-ai-proposal">
       <p><b>AI 提议：第 {p.level} 级 {p.level_zh}</b><span className="faint">（{p.level_name}）· 依据类型：{p.evidence_label} · {p.current ? `现在记录的是第 ${p.current} 级` : '现在还没有评估'}</span></p>
@@ -272,9 +276,10 @@ function Proposal({ o, onDecide }: { o: AiOutput; onDecide: (o: AiOutput, action
       {st === 'pending' ? (
         <div className="rd-ai-decide">
           <label className="faint">我认为是 <select className="rd-input" value={level} onChange={e => setLevel(Number(e.target.value))} aria-label="我认为的等级">
-            {LEVEL_ZH.map((zh, i) => <option key={i} value={i + 1}>第 {i + 1} 级 {zh}</option>)}</select></label>
-          <button className="rd-btn primary" onClick={() => onDecide(o, 'accept', level)}>采纳，记成一次评估</button>
-          <button className="rd-btn" onClick={() => onDecide(o, 'dismiss')}>不采纳</button>
+            {LEVEL_ZH.slice(0, top).map((zh, i) => <option key={i} value={i + 1}>第 {i + 1} 级 {zh}</option>)}</select></label>
+          <button className="rd-btn primary" disabled={busy} onClick={() => answer('accept')}>采纳，记成一次评估</button>
+          <button className="rd-btn" disabled={busy} onClick={() => answer('dismiss')}>不采纳</button>
+          {top < 7 && <span className="faint">第 5 级以上要有项目记录作依据，这次引用的记录里没有。</span>}
         </div>
       ) : <p className="faint">{st === 'accepted' ? `你已采纳，记成了第 ${o.suggestion?.level ?? p.level} 级的一次评估。` : '你没有采纳，等级没有变。'}</p>}
     </div>

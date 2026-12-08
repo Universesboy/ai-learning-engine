@@ -257,9 +257,31 @@ def test_a_level_of_practice_needs_a_project_record(tmp_path, monkeypatch):
     g = ga.gather(con, f"skill:{sk['id']}")
     ms = [s for s in g["sources"] if s["id"].startswith("M")]
     assert [(s["evidence_kind"], s["evidence_id"]) for s in ms] == [("task", done["id"]), ("note", 1)] and g["current"] is None
+    assert ms[0]["id"] == "M1"                                         # project records first, whatever was linked first
     p = ga.proposal({"level": 5, "evidence_type": "project", "cites": ["M2", "M1"], "reason": "做过"}, g)
     assert (p["level"], p["evidence_type"], p["evidence_kind"], p["evidence_id"]) == (5, "project", "task", done["id"])
     assert ga.proposal({"level": 5, "evidence_type": "project", "cites": ["M2"]}, g)["level"] == 4     # the note alone
+    for word in ("exercise", "feedback"):        # a note is not practice, whatever the model calls it
+        low = ga.proposal({"level": 7, "evidence_type": word, "cites": ["M2"]}, g)
+        assert (low["level"], low["evidence_type"], low["evidence_kind"]) == (4, "recall", "note")
+    up = ga.proposal({"level": 5, "evidence_type": "recall", "cites": ["M1"]}, g)   # and a finished task is not mere recall
+    assert (up["level"], up["asked"], up["evidence_type"]) == (5, 5, "project")
+    assert ga.proposal({"level": 3, "cites": [{"id": "M1"}, ["M1"]]}, g) is None and ga.proposal({"level": 3, "cites": 5}, g) is None
     assert ga.proposal({"level": True, "cites": ["M1"]}, g) is None and ga.proposal({"level": 9, "cites": ["M1"]}, g) is None
     c.post(f"/api/growth/review/{r['id']}/delete", json={"on": True})
     assert len([s for s in ga.gather(con, f"skill:{sk['id']}")["sources"] if s["id"].startswith("M")]) == 1
+    # many readings linked before the project do not crowd its records out; a task of a deleted project is not counted
+    for i in range(4):
+        x = c.post("/api/growth/reviews", json={"title": f"假文章{i}", "text": "正文。"}).json()
+        for k in range(5):
+            c.post(f"/api/growth/reviews/{x['id']}/notes", json={"body": f"笔记 {i}-{k}"})
+        c.post("/api/growth/links", json={"a_kind": "skill", "a_id": sk["id"], "b_kind": "review", "b_id": x["id"]})
+    kinds = [s["evidence_kind"] for s in ga.gather(con, f"skill:{sk['id']}")["sources"] if s["id"].startswith("M")]
+    assert kinds == ["task"] + ["note"] * 11
+    pj2 = c.post("/api/growth/projects", json={"name": "假项目二"}).json()
+    t2 = c.post(f"/api/growth/projects/{pj2['id']}/tasks", json={"title": "直接关联的任务"}).json()
+    c.patch(f"/api/growth/tasks/{t2['id']}", json={"status": "done", "evidence": "截图"})
+    c.post("/api/growth/links", json={"a_kind": "skill", "a_id": sk["id"], "b_kind": "task", "b_id": t2["id"]})
+    assert [s.get("evidence_kind") for s in ga.gather(con, f"skill:{sk['id']}")["sources"]].count("task") == 2
+    c.post(f"/api/growth/project/{pj2['id']}/delete", json={"on": True})
+    assert [s.get("evidence_kind") for s in ga.gather(con, f"skill:{sk['id']}")["sources"]].count("task") == 1

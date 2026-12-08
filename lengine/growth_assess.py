@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 
 from . import growth_store as gs
 from .db import rows
@@ -35,7 +36,10 @@ reason. If the records are too thin to support any level, set "level" to null an
 "gaps". This is a suggestion: the learner decides.""")
 SHAPE = ', "proposal": {"level": 3, "evidence_type": "recall", "cites": ["M1"], "reason": "..."}'
 MAX_RECORDS = 12
+MAX_PRACTICE = 6               # room kept for project records, so linked readings cannot crowd them out
+PER_LINK = 4
 PRACTICE = ("project", "exercise", "feedback")
+_decide_lock = threading.Lock()
 
 
 def skill_id_of(doc_path: str | None) -> int | None:
@@ -44,50 +48,54 @@ def skill_id_of(doc_path: str | None) -> int | None:
 
 
 def _records(con, skill_id: int) -> list[dict]:
-    """The learner's records tied to the skill, newest first within each link: text, and which row it is."""
+    """The learner's records tied to the skill: text, and which row it is. Project records (finished tasks,
+    results) come first and keep their room; at most PER_LINK of each kind per link, newest first."""
     out: list[dict] = []
     seen: set[tuple[str, int]] = set()
 
-    def add(kind: str, row_id: int, text: str, title: str | None):
-        if (kind, row_id) not in seen and text.strip():
+    def add(kind: str, row_id: int, label: str, body: str | None, title: str | None):
+        if (kind, row_id) not in seen and (body or "").strip():
             seen.add((kind, row_id))
-            out.append({"text": text[:700], "title": title, "evidence_kind": kind, "evidence_id": row_id})
+            out.append({"text": (label + body)[:700], "title": title, "evidence_kind": kind, "evidence_id": row_id})
 
     def task(t: dict, project: str):
         if t["status"] == "done" and (t["deliverable"] or t["evidence"]):
-            add("task", t["id"], f"（完成的任务 · {project}）{t['title']}" + (f"\n交付物：{t['deliverable']}" if t["deliverable"] else "")
+            add("task", t["id"], f"（完成的任务 · {project}）", t["title"] + (f"\n交付物：{t['deliverable']}" if t["deliverable"] else "")
                 + (f"\n证据：{t['evidence']}" if t["evidence"] else ""), project)
 
     def result(r: dict, project: str):
         value = r["value_text"] or ("" if r["value"] is None else f"{r['value']:g}")
-        add("result", r["id"], f"（项目结果 · {project}）{r['metric']}：{value}" + (f"\n{r['note']}" if r["note"] else ""), project)
+        add("result", r["id"], f"（项目结果 · {project}）", f"{r['metric']}：{value}" + (f"\n{r['note']}" if r["note"] else ""), project)
 
     for l in gs.links_of(con, "skill", skill_id):
         kind, rid = l["kind"], l["ref_id"]
         if kind == "review":
             r = con.execute("SELECT source_title FROM reading_reviews WHERE id=? AND deleted_at IS NULL", (rid,)).fetchone()
             for n in rows(con.execute("SELECT id, kind, body FROM notes WHERE review_id=? AND deleted_at IS NULL AND trim(body) <> '' "
-                                      "ORDER BY id DESC LIMIT 4", (rid,))) if r else []:
-                add("note", n["id"], f"（{'读后的思考' if n['kind'] == 'reflection' else '阅读笔记'} · 《{r['source_title']}》）{n['body']}",
+                                      "ORDER BY id DESC LIMIT ?", (rid, PER_LINK))) if r else []:
+                add("note", n["id"], f"（{'读后的思考' if n['kind'] == 'reflection' else '阅读笔记'} · 《{r['source_title']}》）", n["body"],
                     r["source_title"])
         elif kind == "project":
             p = con.execute("SELECT name FROM growth_projects WHERE id=? AND deleted_at IS NULL", (rid,)).fetchone()
             if not p:
                 continue
-            for x in rows(con.execute("SELECT * FROM project_results WHERE project_id=? ORDER BY id DESC LIMIT 4", (rid,))):
+            for x in rows(con.execute("SELECT * FROM project_results WHERE project_id=? ORDER BY id DESC LIMIT ?", (rid, PER_LINK))):
                 result(x, p["name"])
-            for x in rows(con.execute("SELECT * FROM project_tasks WHERE project_id=? AND deleted_at IS NULL ORDER BY id DESC", (rid,))):
+            for x in rows(con.execute("SELECT * FROM project_tasks WHERE project_id=? AND deleted_at IS NULL AND status='done' AND "
+                                      "(trim(coalesce(deliverable,'')) <> '' OR trim(coalesce(evidence,'')) <> '') "
+                                      "ORDER BY id DESC LIMIT ?", (rid, PER_LINK))):
                 task(x, p["name"])
         elif kind == "note":
             n = con.execute("SELECT id, title, body FROM notes WHERE id=? AND deleted_at IS NULL", (rid,)).fetchone()
             if n:
-                add("note", n["id"], f"（我的记录{' · ' + n['title'] if n['title'] else ''}）{n['body']}", n["title"])
+                add("note", n["id"], f"（我的记录{' · ' + n['title'] if n['title'] else ''}）", n["body"], n["title"])
         elif kind in ("task", "result"):
             x = con.execute(f"SELECT x.*, p.name AS project FROM {'project_tasks' if kind == 'task' else 'project_results'} x "
-                            "JOIN growth_projects p ON p.id=x.project_id WHERE x.id=?", (rid,)).fetchone()
+                            "JOIN growth_projects p ON p.id=x.project_id AND p.deleted_at IS NULL WHERE x.id=?", (rid,)).fetchone()
             if x and not dict(x).get("deleted_at"):
                 (task if kind == "task" else result)(dict(x), x["project"])
-    return out[:MAX_RECORDS]
+    practice = [r for r in out if r["evidence_kind"] in ("task", "result")][:MAX_PRACTICE]
+    return (practice + [r for r in out if r["evidence_kind"] == "note"])[:MAX_RECORDS]
 
 
 def gather(con, doc_path: str | None) -> dict:
@@ -123,15 +131,18 @@ def proposal(raw, g: dict) -> dict | None:
     by_id = {s["id"]: s for s in g["sources"] if s["id"].startswith("M")}
     if not isinstance(raw, dict) or isinstance(raw.get("level"), bool) or not isinstance(raw.get("level"), int):
         return None
-    cites = [c for c in dict.fromkeys(raw.get("cites") or []) if isinstance(c, str) and c in by_id]
+    raw_cites = raw.get("cites") if isinstance(raw.get("cites"), list) else []
+    cites = list(dict.fromkeys(c for c in raw_cites if isinstance(c, str) and c in by_id))
     if not cites or not 1 <= raw["level"] <= 7:
         return None
     level, etype = raw["level"], raw.get("evidence_type")
     practice = next((c for c in cites if by_id[c]["evidence_kind"] in ("task", "result")), None)
-    if etype not in gs.EVIDENCE or etype == "self":
-        etype = "project" if practice else "recall"
-    if etype == "project" and not practice:   # "project" is only said of a project's own record
-        etype = "recall"
+    # the kind of evidence is what the cited records are, whatever the model called it: practice only with a
+    # project's own record (a finished task or a result) behind it, and such a record is never mere recall
+    if practice:
+        etype = etype if etype in PRACTICE else "project"
+    else:
+        etype = etype if etype in ("recall", "case", "review") else "recall"
     asked = level
     if level >= 5 and etype not in PRACTICE:
         level = 4
@@ -168,6 +179,14 @@ def decide(con, suggestion_id: int, action: str, level: int | None = None) -> di
     if s["status"] != "pending":
         raise gs.GrowthDataError("这条提议已经处理过了")
     p = json.loads(s["payload"])
+    with _decide_lock:   # one answer at a time: two presses cannot both find it pending
+        return _decide(con, s, p, action, level)
+
+
+def _decide(con, s, p: dict, action: str, level: int | None) -> dict:
+    suggestion_id = s["id"]
+    if con.execute("SELECT status FROM ai_suggestions WHERE id=?", (suggestion_id,)).fetchone()[0] != "pending":
+        raise gs.GrowthDataError("这条提议已经处理过了")
     try:
         if action == "dismiss":
             con.execute("UPDATE ai_suggestions SET status='dismissed', decided_at=datetime('now') WHERE id=?", (suggestion_id,))
