@@ -598,10 +598,37 @@ def _m14_growth_system(con) -> None:
                 "WHEN OLD.status <> 'pending' BEGIN SELECT RAISE(ABORT, 'AI 建议已经处理过'); END")
 
 
+def _m15_growth_resources(con) -> None:
+    """个人成长的学习资源 as data: one row per book, article, tool or exercise worth doing for a skill, moved out of
+    the old resources/*.md lists. tier says how it was filed there (essential / deep / practical / case / reference),
+    status is the learner's own progress, book_id points at the source once it is on the shelf. Rows are only
+    archived or soft deleted; source_ref is the stable key of an imported row, so importing again creates nothing."""
+    _script(con, """
+    CREATE TABLE IF NOT EXISTS growth_resources (
+      id INTEGER PRIMARY KEY,
+      skill_id INTEGER REFERENCES growth_skills(id),
+      title TEXT NOT NULL, author TEXT, format TEXT,
+      tier TEXT NOT NULL DEFAULT 'essential' CHECK (tier IN ('essential','deep','practical','case','reference')),
+      body TEXT,
+      links TEXT NOT NULL DEFAULT '[]',
+      status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo','doing','done')),
+      book_id INTEGER REFERENCES books(id) ON DELETE SET NULL,
+      sort INTEGER NOT NULL DEFAULT 0,
+      source_ref TEXT UNIQUE,
+      created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')),
+      archived_at TEXT, deleted_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_growth_resources_skill ON growth_resources(skill_id, sort)
+    """)
+    con.execute("CREATE TRIGGER IF NOT EXISTS growth_resources_no_delete BEFORE DELETE ON growth_resources "
+                "BEGIN SELECT RAISE(ABORT, '学习资源只能归档或软删除'); END")
+
+
 MIGRATIONS = [_m1_book_metadata_and_chapter_scoped_keys, _m2_processing_pipeline, _m3_knowledge_links,
               _m4_mastery_dimensions, _m5_tutor_and_profile, _m6_shelf, _m7_media_sources, _m8_notes_and_uploads,
               _m9_media_categories_playlists, _m10_reader, _m11_annotations,
-              _m12_record_review, _m13_media_topics, _m14_growth_system]
+              _m12_record_review, _m13_media_topics, _m14_growth_system,
+              _m15_growth_resources]
 SCHEMA_VERSION = len(MIGRATIONS)
 
 

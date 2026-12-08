@@ -31,6 +31,8 @@ STATUSES = ("planned", "active", "paused", "done")
 FOCUS = ("active", "next", "candidate", "paused")
 TASK_STATUSES = ("todo", "doing", "done")
 NOTE_KINDS = ("note", "reflection", "journal", "weekly")
+TIERS = {"essential": "必读", "deep": "深入", "practical": "练习", "case": "案例", "reference": "速查"}
+RESOURCE_STATUSES = ("todo", "doing", "done")
 # what links may tie together in 个人成长 (the links table also holds annotation/note/concept/book links)
 LINK_KINDS = ("goal", "skill", "project", "review", "book", "note", "annotation", "concept", "task", "result")
 LINK_TYPES = ("related", "requires", "supports", "practices", "evidence", "agrees", "differs", "extends")
@@ -675,6 +677,76 @@ def add_journal(con, body: str, title: str | None = None, tags=None, kind: str =
     return {**n, "kind": kind, "title": title}
 
 
+# ---- learning resources (migration 15) ------------------------------------------------------------------------
+def _links(value) -> str:
+    """[{title, url}] with http(s) links only; anything else is refused instead of being stored as a link."""
+    out = []
+    for x in value or []:
+        url = str((x or {}).get("url") or "").strip() if isinstance(x, dict) else str(x).strip()
+        if not url:
+            continue
+        if not re.match(r"^https?://\S+$", url, re.I):
+            raise GrowthDataError("链接要以 http:// 或 https:// 开头")
+        title = (str(x.get("title") or "").strip() if isinstance(x, dict) else "") or url
+        out.append({"title": title[:200], "url": url[:1000]})
+    return j(out[:20])
+
+
+def _resource_fields(con, data: dict, partial: bool) -> dict:
+    out = {}
+    if "title" in data or not partial:
+        out["title"] = _clean(data.get("title"), "标题", required=True, limit=300)
+    for k, label, n in (("author", "作者", 200), ("format", "形式", 100), ("body", "说明", MAX_TEXT)):
+        if k in data:
+            out[k] = _clean(data[k], label, limit=n)
+    if "tier" in data:
+        if data["tier"] not in TIERS:
+            raise GrowthDataError(f"分类只能是 {tuple(TIERS)}")
+        out["tier"] = data["tier"]
+    if "status" in data:
+        if data["status"] not in RESOURCE_STATUSES:
+            raise GrowthDataError(f"状态只能是 {RESOURCE_STATUSES}")
+        out["status"] = data["status"]
+    if "links" in data:
+        out["links"] = _links(data["links"])
+    if "sort" in data:
+        out["sort"] = _int(data["sort"], "排序")
+    for k, kind, label in (("skill_id", "skill", "能力"), ("book_id", "book", "来源")):
+        if k in data:
+            out[k] = _int(data[k], label, allow_none=True)
+            if out[k] is not None and not _exists(con, kind, out[k]):
+                raise GrowthDataError(f"没有这个{label}")
+    return out
+
+
+def _resource_view(r: dict) -> dict:
+    r["links"] = json.loads(r["links"] or "[]")
+    return r
+
+
+def create_resource(con, data: dict, source_ref: str | None = None, commit: bool = True) -> dict:
+    f = _resource_fields(con, data, partial=False)
+    cols = list(f) + ["source_ref"]
+    rid = con.execute(f"INSERT INTO growth_resources({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                      (*f.values(), source_ref)).lastrowid
+    _log(con, "resource", rid, "create", new=f["title"])
+    if commit:
+        con.commit()
+    return _resource_view(_one(con, "growth_resources", rid))
+
+
+def update_resource(con, resource_id: int, data: dict) -> dict:
+    return _resource_view(_update(con, "growth_resources", "resource", resource_id, _resource_fields(con, data, partial=True)))
+
+
+def list_resources(con, archived: bool = False) -> list[dict]:
+    order = "CASE r.tier " + " ".join(f"WHEN '{t}' THEN {i}" for i, t in enumerate(TIERS)) + " END"
+    return [_resource_view(r) for r in rows(con.execute(
+        "SELECT r.*, b.title AS book_title FROM growth_resources r LEFT JOIN books b ON b.id=r.book_id "
+        f"WHERE r.deleted_at IS NULL AND (r.archived_at IS NULL OR ?) ORDER BY coalesce(r.skill_id, 0), {order}, r.sort, r.id",
+        (archived,)))]
+
+
 def list_journal(con, kind: str = "journal", q: str = "", tag: str | None = None) -> list[dict]:
     """Journal entries (newest first) or weekly reviews (newest week first), each with its links."""
     if kind not in ("journal", "weekly"):
@@ -731,11 +803,11 @@ def week_evidence(con, start, tz_minutes: int = 0) -> dict:
 
 # ---- archive / delete ---------------------------------------------------------------------------------------
 TABLES = {"goal": "growth_goals", "skill": "growth_skills", "project": "growth_projects", "task": "project_tasks",
-          "review": "reading_reviews"}
+          "review": "reading_reviews", "resource": "growth_resources"}
 
 
 def set_archived(con, entity: str, row_id: int, on: bool) -> dict:
-    if entity not in ("goal", "skill", "project"):
+    if entity not in ("goal", "skill", "project", "resource"):
         raise GrowthDataError("这种记录不能归档")
     return _set_flag(con, TABLES[entity], entity, row_id, "archived_at", on)
 
@@ -752,5 +824,5 @@ def snapshot(con, archived: bool = False) -> dict:
     """Everything the 个人成长 pages read at once (also the export the Claude project reads); archived goals,
     skills and projects are included only when asked for."""
     return {"goals": list_goals(con, archived), "skills": list_skills(con, archived), "projects": list_projects(con, archived),
-            "reviews": list_reviews(con), "levels": LEVELS, "levels_zh": LEVEL_ZH, "evidence": EVIDENCE,
+            "reviews": list_reviews(con), "resources": list_resources(con, archived), "tiers": TIERS, "levels": LEVELS, "levels_zh": LEVEL_ZH, "evidence": EVIDENCE,
             "horizons": HORIZONS}

@@ -68,7 +68,7 @@ def test_migration_adds_tables_and_keeps_old_rows(tmp_path):
     notes.create(c, "旧想法")
     c.close()
     c = db.connect(p)  # re-open: nothing migrates again
-    assert c.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 14
+    assert c.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 15
     assert c.execute("SELECT count(*) FROM books").fetchone()[0] == 1
     n = c.execute("SELECT kind, review_id, body FROM notes").fetchone()
     assert (n["kind"], n["review_id"], n["body"]) == (None, None, "旧想法")
@@ -183,10 +183,10 @@ def test_markdown_import_preview_apply_idempotent(con, tmp_path):
     assert plan["projects"][0]["tasks"] == ["第一步", "第二步"] and plan["projects"][0]["due_on"] == "2030-03-01"
     assert con.execute("SELECT count(*) FROM growth_goals").fetchone()[0] == 0   # preview writes nothing
     out = gi.apply(con, root)
-    assert out["created"] == {"goals": 3, "skills": 3, "projects": 1, "assessments": 2, "tasks": 2}
+    assert out["created"] == {"goals": 3, "skills": 3, "projects": 1, "assessments": 2, "tasks": 2, "resources": 0}
     beta = next(s for s in gs.list_skills(con) if s["name"] == "Beta")
     assert (beta["level"], beta["level_source"]) == (5, "import")
-    assert gi.apply(con, root)["created"] == {"goals": 0, "skills": 0, "projects": 0, "assessments": 0, "tasks": 0}
+    assert gi.apply(con, root)["created"] == {"goals": 0, "skills": 0, "projects": 0, "assessments": 0, "tasks": 0, "resources": 0}
     assert (root / "growth-map.md").read_text(encoding="utf-8") == MAP     # the files are only read
 
 
@@ -308,6 +308,116 @@ def test_api_bad_date_leaves_no_article(client):
     assert c.post("/api/growth/reviews", json={"title": "新文章", "text": "x", "read_on": "昨天"}).status_code == 422
     assert c.post("/api/growth/reviews", json={"title": "新文章", "text": "x"}).json()["source_created"] is True
     assert len(c.get("/api/growth/reviews").json()) == len(before) + 1
+
+
+RESOURCES = """# 资源库：Alpha（聚焦假渠道）
+更新：2030-01-01
+
+## Essential（按顺序学）
+1. **“假文章”** ｜ 假作者（假机构）｜ 免费文章，约 15 分钟
+ - 核心：一句假话。
+ - 链接：[example.com/a](https://example.com/a)（搜索确认）
+2. **《假书》** ｜ 另一位假作者 ｜ 书
+ - 证据：[书评](https://example.com/b)、[再一次](https://example.com/b)
+
+## Deep-Dive（以后再看）
+- **假研究** ｜ 假教授 ｜ 一段很长的说明。里面有句号，所以不是形式。
+- 假访谈，看他们怎么做：[第一篇](https://example.com/c)、[第二篇](https://example.com/d)
+
+## Practical
+- 假表格：每周填一次（示例）。
+
+## Case Studies
+- **假公司** 客户案例：看他们怎么讲。[案例页](https://example.com/e)
+- 对比 [甲：乙 vs 丙](https://example.com/f)：看评论。
+
+## 随手记
+- 这一节不是资源分类，不导入
+"""
+
+
+def test_resources_import_keeps_words_and_is_idempotent(con, tmp_path):
+    root = tmp_path / "growth"
+    write_md(root)
+    (root / "resources").mkdir()
+    (root / "resources" / "alpha.md").write_text(RESOURCES, encoding="utf-8")
+    (root / "resources" / "README.md").write_text("# 资源库\n- **不是资源** ｜ 谁", encoding="utf-8")
+    plan = gi.preview(con, root)
+    got = [(r["tier"], r["title"], r["author"], r["format"], len(r["links"])) for r in plan["resources"]]
+    assert got == [
+        ("essential", "假文章", "假作者（假机构）", "免费文章，约 15 分钟", 1),
+        ("essential", "《假书》", "另一位假作者", "书", 1),                 # the same link twice counts once
+        ("deep", "假研究", "假教授", None, 0),                              # a sentence is not a format
+        ("deep", "假访谈，看他们怎么做", None, None, 2),
+        ("practical", "假表格", None, None, 0),
+        ("case", "假公司", None, None, 1),                                  # no ｜ after the bold name: no author
+        ("case", "对比 甲：乙 vs 丙", None, None, 1),                        # a colon inside a link's text is kept
+    ]
+    assert plan["resources"][0]["body"] == "核心：一句假话。\n链接：[example.com/a](https://example.com/a)（搜索确认）"
+    assert plan["resources"][2]["body"] == "一段很长的说明。里面有句号，所以不是形式。"
+    assert all(r["skill_found"] for r in plan["resources"])                 # Alpha（聚焦 A） is about to be created
+    assert plan["new"]["resources"] == 7 and "resources/ 资源清单" not in plan["not_converted"]
+    assert con.execute("SELECT count(*) FROM growth_resources").fetchone()[0] == 0   # preview writes nothing
+    assert gi.apply(con, root)["created"]["resources"] == 7
+    alpha = next(s for s in gs.list_skills(con) if s["name"].startswith("Alpha"))
+    rows_ = gs.list_resources(con)
+    assert {r["skill_id"] for r in rows_} == {alpha["id"]} and [r["tier"] for r in rows_][:2] == ["essential", "essential"]
+    assert rows_[0]["links"] == [{"title": "example.com/a", "url": "https://example.com/a"}] and rows_[0]["status"] == "todo"
+    # the learner's own change survives a second import, and nothing is made twice
+    gs.update_resource(con, rows_[0]["id"], {"status": "done"})
+    again = gi.apply(con, root)
+    assert again["created"]["resources"] == 0 and again["new"]["resources"] == 0
+    assert gs.list_resources(con)[0]["status"] == "done" and len(gs.list_resources(con)) == 7
+    assert (root / "resources" / "alpha.md").read_text(encoding="utf-8") == RESOURCES
+
+
+def test_resource_rules(con):
+    sk = gs.create_skill(con, {"name": "Alpha"})
+    r = gs.create_resource(con, {"title": "一本书", "skill_id": sk["id"], "links": [{"title": "", "url": "https://example.com/x"}]})
+    assert (r["tier"], r["status"], r["links"]) == ("essential", "todo", [{"title": "https://example.com/x", "url": "https://example.com/x"}])
+    for bad in ({"title": ""}, {"title": "x", "tier": "nope"}, {"title": "x", "status": "read"}, {"title": "x", "skill_id": 999},
+                {"title": "x", "links": [{"url": "javascript:alert(1)"}]}):
+        with pytest.raises(gs.GrowthDataError):
+            gs.create_resource(con, bad)
+    gs.update_resource(con, r["id"], {"status": "doing"})
+    assert [(h["action"], h["field"], h["new"]) for h in gs.history(con, "resource", r["id"])] == [("create", None, "一本书"), ("update", "status", "doing")]
+    with pytest.raises(sqlite3.IntegrityError):
+        con.execute("DELETE FROM growth_resources WHERE id=?", (r["id"],))
+    gs.set_archived(con, "resource", r["id"], True)
+    assert gs.list_resources(con) == [] and len(gs.list_resources(con, archived=True)) == 1
+    gs.set_deleted(con, "resource", r["id"], True)
+    assert gs.list_resources(con, archived=True) == []
+    assert gs.skill(con, sk["id"])["name"] == "Alpha"                       # the skill is untouched
+
+
+def test_resource_api(client):
+    c, _ = client
+    sid = c.post("/api/growth/skills", json={"name": "Alpha"}).json()["id"]
+    r = c.post("/api/growth/resources", json={"title": "一篇文章", "skill_id": sid, "tier": "deep"})
+    assert r.status_code == 200 and r.json()["tier"] == "deep"
+    rid = r.json()["id"]
+    assert c.patch(f"/api/growth/resources/{rid}", json={"status": "done"}).json()["status"] == "done"
+    assert c.patch(f"/api/growth/resources/{rid}", json={"status": "x"}).status_code == 422
+    snap = c.get("/api/growth/data").json()
+    assert [x["title"] for x in snap["resources"]] == ["一篇文章"] and snap["tiers"]["essential"] == "必读"
+    assert len(c.get(f"/api/growth/resource/{rid}/history").json()) == 2
+    assert c.post(f"/api/growth/resource/{rid}/archive", json={"on": True}).status_code == 200
+    assert c.get("/api/growth/data").json()["resources"] == []
+
+
+def test_resources_import_survives_odd_markdown(con, tmp_path):
+    root = tmp_path / "growth"
+    (root / "resources").mkdir(parents=True)
+    (root / "resources" / "odd.md").write_text(
+        "#\n\n## Essential\n- \n- **“”** ｜ 谁\n- 练习：每周写一篇\n- 练习：做一次复盘\n- 练习：每周写一篇\n"
+        "- 看 [条目](https://example.com/wiki/A_(b)) 的说明\n\n---\n| 不是 | 资源 |\n", encoding="utf-8")
+    plan = gi.preview(con, root)
+    assert [r["title"] for r in plan["resources"]] == ["练习", "练习", "看 条目 的说明"]      # empty ones skipped, an exact repeat once
+    assert len({r["source_ref"] for r in plan["resources"]}) == 3
+    assert plan["resources"][2]["links"] == [{"title": "条目", "url": "https://example.com/wiki/A_(b)"}]
+    assert plan["resources"][2]["body"].endswith("的说明") and not plan["resources"][0]["skill_found"]
+    assert gi.apply(con, root)["created"]["resources"] == 3 and gi.apply(con, root)["created"]["resources"] == 0
+    assert {r["skill_id"] for r in gs.list_resources(con)} == {None}
 
 
 def test_journal_and_weekly_entries(con):

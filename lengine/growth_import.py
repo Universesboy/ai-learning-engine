@@ -1,4 +1,4 @@
-"""One-time move of the old 个人成长 Markdown files (DATA/growth) into goals, skills and projects.
+"""One-time move of the old 个人成长 Markdown files (DATA/growth) into goals, skills, projects and resources.
 
 preview() reads the files and lists what would be created, marking what an earlier run already made (matched by
 source_ref, the file plus the item's name), so nothing is created twice. apply() writes that list in one
@@ -9,8 +9,12 @@ What is read, and from where:
   completion criteria;
 - capabilities.md: the table 领域 | 状态 | 当前等级 | 最近证据 | 日期 (one skill each; the level becomes an assessment
   marked as imported self-assessment, never upgraded), and the bullets under ### headings as the skill's knowledge;
-- projects/*.md: # 项目卡：name, 截止 date, ## 目标, ## 执行步骤 (numbered: tasks), ## 成功指标, ## 交付物.
-Resource lists and reviews are not converted: they stay readable as documents.
+- projects/*.md: # 项目卡：name, 截止 date, ## 目标, ## 执行步骤 (numbered: tasks), ## 成功指标, ## 交付物;
+- resources/*.md (not README): # 资源库：skill name, then one resource per top-level list item under each ## heading
+  (Essential / Deep-Dive / Practical / Case Studies / Reference). The item's text is kept word for word as the
+  resource's description; nothing is summarised or rewritten.
+Weekly reviews, the journal and integration.md are not converted: they stay readable as documents (integration.md is
+a table of untested ideas an assistant wrote, so it is not turned into links that would read as the learner's own).
 """
 from __future__ import annotations
 
@@ -23,6 +27,8 @@ from . import growth_store as gs
 FOCUS_WORDS = {"活跃": "active", "下一个": "next", "候选": "candidate", "暂缓": "paused", "项目内小步骤": "candidate"}
 STATUS_WORDS = {"进行中": "active", "计划": "planned", "暂停": "paused", "完成": "done", "已完成": "done"}
 HORIZON_WORDS = {"近期": "short", "中期": "mid", "长期": "long"}
+TIER_WORDS = {"essential": "essential", "deep": "deep", "practical": "practical", "case": "case", "reference": "reference"}
+MD_LINK = re.compile(r"\[([^\]]+)\]\((https?://(?:[^()\s]|\([^()\s]*\))+)\)")
 DATE = re.compile(r"(20\d\d-\d\d-\d\d)")
 
 
@@ -134,6 +140,78 @@ def parse_project(rel: str, text: str) -> dict | None:
             "success_metrics": items("成功指标"), "tasks": items("执行步骤", numbered=True), "source_ref": f"md:{rel}"}
 
 
+def _item_title(first: str) -> tuple[str, str | None, str | None, str]:
+    """(title, author, format, the rest of the first line) of one resource item.
+    '**Title** ｜ Author ｜ Format' when the item opens in bold; otherwise the words before the first colon, full
+    stop or bracket are the title and the whole line stays as the description."""
+    m = re.match(r"^\*\*(.+?)\*\*\s*(.*)$", first)
+    if m:
+        title = m.group(1).strip().strip("“”\"")
+        tail = m.group(2).strip()
+        if not re.match(r"^[｜|]", tail):  # '**Name** the rest of a sentence': no author or format was given
+            return title[:300], None, None, tail
+        parts = [p.strip() for p in re.split(r"\s*[｜|]\s*", tail.lstrip("｜| ")) if p.strip()]
+        short = lambda x, n: len(x) <= n and not re.search(r"[。：\[]", x)  # noqa: E731
+        author = parts[0] if parts and short(parts[0], 80) else None
+        fmt = parts[1] if author and len(parts) > 1 and short(parts[1], 40) else None
+        rest = parts[(1 if author else 0) + (1 if fmt else 0):]
+        return title[:300], author, fmt, " ｜ ".join(rest)
+    plain = MD_LINK.sub(lambda x: x.group(1).replace("：", "\0").replace("。", "\1"), first)
+    title = re.split(r"[：。（(]", plain, maxsplit=1)[0].replace("\0", "：").replace("\1", "。").strip(" *“”")
+    return (title or plain)[:300], None, None, first
+
+
+def parse_resources(rel: str, text: str) -> list[dict]:
+    m = re.search(r"^#[ \t]+(?:资源库[:：]\s*)?(.+)$", text, re.M)
+    skill = _base_name(m.group(1)) if m else None
+    out, seen, texts = [], set(), set()
+    for head, body in _sections(text).items():
+        tier = next((v for k, v in TIER_WORDS.items() if head.lower().startswith(k)), None)
+        if not tier:
+            continue
+        items, cur = [], None
+        for line in body.splitlines():
+            if re.match(r"^(?:[-*]|\d+[.)、])\s+", line):
+                cur = [re.sub(r"^(?:[-*]|\d+[.)、])\s+", "", line).strip()]
+                items.append(cur)
+            elif cur is not None and line[:1].isspace() and line.strip():  # only indented lines continue an item
+                cur.append(re.sub(r"^\s*[-*]\s+", "", line).strip())
+            elif line.strip():  # a rule, a table or a closing paragraph ends the item and belongs to none
+                cur = None
+        for n, lines in enumerate(items):
+            title, author, fmt, rest = _item_title(lines[0])
+            if not title:  # an empty bullet: one bad line must not block the rest of the import
+                continue
+            body_text = "\n".join(x for x in [rest, *lines[1:]] if x).strip()[:gs.MAX_TEXT]
+            whole = "\n".join(lines)
+            links, urls = [], set()
+            for t, u in MD_LINK.findall(whole):
+                if u not in urls:
+                    urls.add(u)
+                    links.append({"title": t.strip(), "url": u})
+            ref = f"md:{rel}#res:{hashlib.sha256(title.encode()).hexdigest()[:10]}"
+            if whole in texts:  # the same item written twice
+                continue
+            texts.add(whole)
+            if ref in seen:  # a second item with the same title is its own resource, keyed by its whole text
+                ref = f"md:{rel}#res:{hashlib.sha256((title + chr(10) + whole).encode()).hexdigest()[:10]}"
+                if ref in seen:
+                    continue
+            seen.add(ref)
+            out.append({"title": title, "author": author, "format": fmt, "tier": tier, "body": body_text or None,
+                        "links": links, "sort": n, "skill": skill, "source_ref": ref})
+    return out
+
+
+def _skill_for(con, name: str | None) -> dict | None:
+    """The one live skill this resource list is about, matched on the name without its bracket part."""
+    if not name:
+        return None
+    same = [dict(r) for r in con.execute("SELECT id, name FROM growth_skills WHERE deleted_at IS NULL")
+            if _base_name(r["name"]).lower() == name.lower()]
+    return same[0] if len(same) == 1 else None
+
+
 def _exists(con, table: str, ref: str) -> bool:
     return bool(con.execute(f"SELECT 1 FROM {table} WHERE source_ref=?", (ref,)).fetchone())
 
@@ -150,6 +228,17 @@ def preview(con, root: Path) -> dict:
             proj = parse_project(f"projects/{p.name}", p.read_text(encoding="utf-8", errors="replace"))
             if proj:
                 projects.append(proj)
+    resources = []
+    rdir = root / "resources"
+    if rdir.is_dir():
+        for p in sorted(rdir.glob("*.md")):
+            if p.name.lower() != "readme.md":
+                resources += parse_resources(f"resources/{p.name}", p.read_text(encoding="utf-8", errors="replace"))
+    for r in resources:
+        r["exists"] = _exists(con, "growth_resources", r["source_ref"])
+        sk = _skill_for(con, r["skill"])
+        # a skill that this same import is about to create counts as found
+        r["skill_found"] = bool(sk) or sum(_base_name(s["name"]).lower() == (r["skill"] or "").lower() for s in skills) == 1
     for g in goals:
         g["exists"] = _exists(con, "growth_goals", g["source_ref"])
     for s in skills:
@@ -158,17 +247,17 @@ def preview(con, root: Path) -> dict:
     for p in projects:
         p["exists"] = _exists(con, "growth_projects", p["source_ref"])
     new = lambda xs: sum(not x["exists"] for x in xs)  # noqa: E731
-    return {"goals": goals, "skills": skills, "projects": projects,
-            "new": {"goals": new(goals), "skills": new(skills), "projects": new(projects),
+    return {"goals": goals, "skills": skills, "projects": projects, "resources": resources,
+            "new": {"goals": new(goals), "skills": new(skills), "projects": new(projects), "resources": new(resources),
                     "assessments": sum(1 for s in skills if not s["exists"] and s["level"]),
                     "tasks": sum(len(p["tasks"]) for p in projects if not p["exists"])},
-            "not_converted": ["resources/ 资源清单", "reviews/ 周复盘", "journal.md", "integration.md"]}
+            "not_converted": ["reviews/ 周复盘", "journal.md", "integration.md"]}
 
 
 def apply(con, root: Path) -> dict:
     """Creates what preview() lists as new, all or nothing. Running it again creates nothing."""
     plan = preview(con, root)
-    made = {"goals": 0, "skills": 0, "projects": 0, "assessments": 0, "tasks": 0}
+    made = {"goals": 0, "skills": 0, "projects": 0, "assessments": 0, "tasks": 0, "resources": 0}
     try:
         for g in plan["goals"]:
             if not g["exists"]:
@@ -197,6 +286,13 @@ def apply(con, root: Path) -> dict:
             for n, t in enumerate(p["tasks"]):
                 gs.add_task(con, proj["id"], {"title": t, "sort": n}, source_ref=f"{p['source_ref']}#task:{n}", commit=False)
                 made["tasks"] += 1
+        for r in plan["resources"]:
+            if r["exists"]:
+                continue
+            sk = _skill_for(con, r["skill"])  # after the skills above exist; no match leaves it without a skill
+            gs.create_resource(con, {**{k: r[k] for k in ("title", "author", "format", "tier", "body", "links", "sort")},
+                                     "skill_id": sk and sk["id"]}, source_ref=r["source_ref"], commit=False)
+            made["resources"] += 1
         con.commit()
     except BaseException:
         con.rollback()

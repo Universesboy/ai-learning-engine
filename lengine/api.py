@@ -791,7 +791,7 @@ def _g(fn, *args, **kw):
         raise HTTPException(404, "没有这条记录")
 
 
-GROWTH_ENTITIES = ("goal", "skill", "project", "task", "review")
+GROWTH_ENTITIES = ("goal", "skill", "project", "task", "review", "resource")
 
 
 @app.get("/api/growth/data")
@@ -849,6 +849,16 @@ def growth_skill_assess(skill_id: int, body: Assessment):
     """A confirmed assessment by the learner (an AI proposal reaches here only through the learner's OK)."""
     return _g(growth_store.assess, con, skill_id, body.level, body.evidence_type, evidence_kind=body.evidence_kind,
               evidence_id=body.evidence_id, note=body.note, assessed_on=body.assessed_on)
+
+
+@app.post("/api/growth/resources")
+def growth_resource_create(body: dict):
+    return _g(growth_store.create_resource, con, body)
+
+
+@app.patch("/api/growth/resources/{resource_id}")
+def growth_resource_update(resource_id: int, body: dict):
+    return _g(growth_store.update_resource, con, resource_id, body)
 
 
 @app.post("/api/growth/projects")

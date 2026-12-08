@@ -52,8 +52,16 @@ export interface ReviewDetail extends Omit<ReviewRow, 'notes' | 'highlights'> {
   links: GrowthLink[]
 }
 
+export type Tier = 'essential' | 'deep' | 'practical' | 'case' | 'reference'
+/** A book, article, tool or exercise worth doing for a skill. `body` is kept as it was written in the old list. */
+export interface Resource {
+  id: number; skill_id: number | null; title: string; author: string | null; format: string | null; tier: Tier
+  body: string | null; links: { title: string; url: string }[]; status: TaskStatus; book_id: number | null
+  book_title: string | null; sort: number; archived_at: string | null
+}
+
 export interface Snapshot {
-  goals: Goal[]; skills: Skill[]; projects: Project[]; reviews: ReviewRow[]
+  goals: Goal[]; skills: Skill[]; projects: Project[]; reviews: ReviewRow[]; resources: Resource[]; tiers: Record<Tier, string>
   levels: string[]; levels_zh: string[]; evidence: Record<string, string>; horizons: Record<Horizon, string>
 }
 
@@ -64,11 +72,13 @@ export const STATUS_ZH: Record<GoalStatus, string> = { planned: '计划中', act
 export const FOCUS_ZH: Record<Focus, string> = { active: '活跃', next: '下一个', candidate: '候选', paused: '暂缓' }
 export const FOCUS_ORDER: (Focus | null)[] = ['active', 'next', 'candidate', 'paused', null]
 export const TASK_ZH: Record<TaskStatus, string> = { todo: '未开始', doing: '进行中', done: '已完成' }
+export const TIERS: Tier[] = ['essential', 'deep', 'practical', 'case', 'reference']
 export const FIELD_ZH: Record<string, string> = {
   title: '标题', description: '描述', why: '为什么重要', done_criteria: '完成标准', status: '状态', priority: '优先级',
   start_on: '开始日期', due_on: '目标日期', parent_id: '上级', horizon: '期限', archived_at: '归档', deleted_at: '删除',
   name: '名称', definition: '定义', focus: '关注度', knowledge: '知识点', objective: '目标', success_metrics: '成功指标',
   deliverable: '交付物', evidence: '完成证据', sort: '顺序', read_on: '阅读日期', domain: '领域', topic: '主题',
+  author: '作者', format: '形式', tier: '分类', body: '说明', links: '链接', skill_id: '所属能力', book_id: '来源',
 }
 
 /** yyyy-mm-dd as "3月1日" (this year) or "2027年3月1日". */
