@@ -187,3 +187,13 @@ def test_nested_archives_share_one_size_allowance(monkeypatch):
     import pytest
     with pytest.raises(articles.ArticleError):
         articles.parse_notion_export(_zip({f"p{i}.zip": inner for i in range(5)}))
+
+
+def test_a_link_that_is_a_book_or_an_episode_is_not_filed_as_an_article(tmp_path, monkeypatch):
+    api, c = _app(tmp_path, monkeypatch, FakeLLM())
+    api.con.execute("INSERT INTO books(id, title, source_type, external_url) VALUES (900, '假播客', 'podcast', 'https://pod.example/e1')")
+    api.con.commit()
+    assert c.post("/api/articles", json={"title": "假", "url": "https://pod.example/e1"}).status_code == 422
+    pre = c.post("/api/articles/import?dry_run=false", files={"file": ("a.json", '[{"title": "假", "url": "https://pod.example/e1"}]', "application/json")}).json()
+    assert pre["invalid"] == 1 and pre["new"] == 0
+    assert api.con.execute("SELECT count(*) FROM article_meta").fetchone()[0] == 0

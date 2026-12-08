@@ -269,7 +269,7 @@ def reprocess(book_id: int, reocr: bool = False, force: bool = False):
 @app.delete("/api/books/{book_id}")
 def delete_book(book_id: int, force: bool = False):
     _book_or_404(book_id)
-    if con.execute("SELECT 1 FROM article_meta WHERE book_id=?", (book_id,)).fetchone():
+    if con.execute("SELECT 1 FROM article_meta m JOIN books b ON b.id=m.book_id WHERE m.book_id=? AND b.source_type='article'", (book_id,)).fetchone():
         # an article's record is never hard-deleted (its filing row forbids it): it is taken off the list instead
         raise HTTPException(409, "这是文章库里的一篇文章，不能在这里删除：请在「文章」里把它移出列表")
     if con.execute("SELECT 1 FROM jobs WHERE book_id=? AND status IN ('queued','running')", (book_id,)).fetchone():

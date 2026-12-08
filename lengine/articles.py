@@ -345,12 +345,22 @@ def _existing(con, a: dict) -> int | None:
     return found["id"] if found else None
 
 
+def _not_article(con, book_id: int | None) -> bool:
+    """The link belongs to a book or an episode: that source is not filed as an article (and stays deletable)."""
+    return bool(book_id) and not con.execute("SELECT 1 FROM books WHERE id=? AND source_type='article'", (book_id,)).fetchone()
+
+
+OTHER_SOURCE = "这个链接已经是书或听看里的一个来源，不能再当文章添加"
+
+
 def save(con, data_dir: Path, raw: dict) -> dict:
     """One article in: created, or matched to the one already there (whose text is never replaced)."""
     a = clean(raw)
     if not a["title"]:
         raise ArticleError("文章要有标题")
     book_id = _existing(con, a)
+    if _not_article(con, book_id):
+        raise ArticleError(OTHER_SOURCE)
     created = book_id is None
     try:
         if created:
@@ -385,7 +395,13 @@ def import_items(con, data_dir: Path, items: list[dict], dry_run: bool = True) -
         else:
             seen.add(key)
             book_id = _existing(con, a)
+            if _not_article(con, book_id):
+                row.update(state="invalid", notes=[OTHER_SOURCE])
+                report.append(row)
+                continue
             row["state"] = "exists" if book_id else "new"
+            if not book_id and con.execute("SELECT 1 FROM books WHERE source_type='article' AND lower(trim(title))=lower(trim(?))", (a["title"],)).fetchone():
+                row["notes"].append("已有一篇同名文章，这篇会另存一篇")
             if not a["text"]:
                 row["notes"].append("没有正文，只会记下标题和属性")
             if not a["url"]:
@@ -412,7 +428,7 @@ def update(con, book_id: int, changes: dict) -> dict:
     bad = set(changes) - allowed
     if bad:
         raise ArticleError(f"不能改这些：{sorted(bad)}")
-    if any(isinstance(v, (dict, list)) != (k in ("kinds", "lenses")) and v is not None for k, v in changes.items()):
+    if any((isinstance(v, dict) or isinstance(v, list) != (k in ("kinds", "lenses"))) and v is not None for k, v in changes.items()):
         raise ArticleError("类型和分析视角是列表，其余是一段文字")
     if "status" in changes and changes["status"] not in STATUS:
         raise ArticleError(f"阅读状态只能是 {list(STATUS)}")
