@@ -28,7 +28,7 @@ export interface SkillDetail extends Omit<Skill, 'level'> { assessments: Assessm
 
 export interface Task {
   id: number; project_id: number; title: string; status: TaskStatus; deliverable: string | null; evidence: string | null
-  sort: number; done_at: string | null
+  sort: number; done_at: string | null; source_ref?: string | null
 }
 export interface Result { id: number; metric: string; value: number | null; value_text: string | null; note: string | null; recorded_on: string }
 export interface Progress { tasks: number; done: number; done_without_deliverable: number; ratio: number | null }

@@ -74,3 +74,14 @@ class Flag(BaseModel):
 @router.post("/api/articles/{book_id}/delete")
 def article_delete(book_id: int, body: Flag):
     return _a(articles.set_deleted, core.con, book_id, body.on)
+
+
+class TaskIn(BaseModel):
+    key: str
+    project_id: int
+
+
+@router.post("/api/articles/{book_id}/tasks")
+def article_task(book_id: int, body: TaskIn):
+    """One of the article's next steps becomes a task of that project (the learner's click, never automatic)."""
+    return _a(articles.make_task, core.con, book_id, body.key, body.project_id)

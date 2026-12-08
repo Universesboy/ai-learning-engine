@@ -1,5 +1,6 @@
 import { FormEvent, useState } from 'react'
 import { patch, post } from '../api'
+import { Link } from 'react-router-dom'
 import { EditForm, FieldSpec, History, ProgressBar, useSave } from './bits'
 import { GoalStatus, Project, STATUS_ZH, TASK_ZH, Task, TaskStatus, day, daysLeft, today } from './model'
 import type { TabProps } from './Roadmap'
@@ -27,6 +28,7 @@ function TaskRow({ t, p }: { t: Task; p: TabProps }) {
         </select>
         <div className="g-task-text">
           <p>{t.title}</p>
+          {t.source_ref?.startsWith('article:') && <p className="faint"><Link to={`/read/${t.source_ref.split(':')[1]}`} state={{ back: true }}>来自一篇文章的行动建议，打开文章</Link></p>}
           {t.deliverable ? <p className="faint">交付物：{t.deliverable}</p>
             : t.status === 'done' && <p className="g-warn">标了完成但没有交付物，不计入进度。</p>}
           {t.evidence && <p className="faint">完成证据：{t.evidence}</p>}

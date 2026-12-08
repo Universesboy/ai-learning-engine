@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { api, patch, post, fmtDate } from '../api'
 import { useApi } from '../hooks'
 import { ErrorBox, Skeleton, Toast } from '../components/ui'
+import { TASK_ZH } from '../growth/model'
 import '../articles.css'
 
 type Status = 'pending' | 'unread' | 'reading' | 'read' | 'practiced'
@@ -13,9 +14,53 @@ interface Article {
   status: Status; status_label: string; read_at: string | null
   falsify: string | null; due_on: string | null; outcome: string | null; deleted_at?: string | null
   match?: string | null
+  action_items: ActionItem[]
   records: { highlights: number; notes: number; questions: number } | null
   reading: { progression: number; finished_at: string | null } | null
 }
+interface ActionItem { key: string; text: string; task: { id: number; project_id: number; project: string; status: 'todo' | 'doing' | 'done' } | null }
+
+/** The article's next steps, one by one. 变成任务 files one under a 个人成长 project: only on this click. */
+function Actions({ a, onChanged, toast }: { a: Article; onChanged: () => void; toast: (t: string) => void }) {
+  const [pick, setPick] = useState<string | null>(null)
+  const [projects, setProjects] = useState<{ id: number; name: string }[] | null>(null)
+  const [project, setProject] = useState('')
+  const [busy, setBusy] = useState(false)
+  const open = async (key: string) => {
+    setPick(key)
+    if (projects) return
+    try {
+      const d = await api<{ projects: { id: number; name: string }[] }>('/growth/data')
+      setProjects(d.projects); if (d.projects[0]) setProject(String(d.projects[0].id))
+    } catch (e: any) { toast(e.message); setPick(null) }
+  }
+  const make = async (key: string) => {
+    setBusy(true)
+    try { await post(`/articles/${a.id}/tasks`, { key, project_id: Number(project) }); setPick(null); onChanged(); toast('已变成任务，在个人成长的项目里能看到') }
+    catch (e: any) { toast(e.message) } finally { setBusy(false) }
+  }
+  return (
+    <div className="art-more"><b>行动建议</b>
+      <ol className="art-actions">{a.action_items.map(it => (
+        <li key={it.key}>
+          <span>{it.text}</span>
+          {it.task ? <Link className="art-task" to="/growth?tab=projects">已是任务 · {it.task.project}（{TASK_ZH[it.task.status]}）</Link>
+            : pick !== it.key ? <button className="btn small ghost art-task" onClick={() => open(it.key)}>变成任务</button>
+            : !projects ? <span className="faint" role="status">正在读取项目……</span>
+            : projects.length === 0 ? <span className="faint">还没有项目。先到 <Link to="/growth?tab=projects">个人成长</Link> 建一个。</span>
+            : (
+              <span className="art-task-pick">
+                <select value={project} onChange={e => setProject(e.target.value)} aria-label="放进哪个项目">{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
+                <button className="btn small primary" disabled={busy} onClick={() => make(it.key)}>放进这个项目</button>
+                <button className="btn small ghost" onClick={() => setPick(null)}>取消</button>
+              </span>
+            )}
+        </li>
+      ))}</ol>
+    </div>
+  )
+}
+
 interface Listing {
   items: Article[]
   facets: { kinds: string[]; authors: string[]; status: Record<Status, number>; total: number; removed: number }
@@ -57,7 +102,7 @@ function ArticleCard({ a, labels, onChanged, toast }: { a: Article; labels: Reco
       {a.kinds.length > 0 && <p className="art-kinds">{a.kinds.map(k => <span key={k} className="art-kind">{k}</span>)}</p>}
       {a.match && <p className="art-match">正文里找到：{a.match}</p>}
       {a.conclusion && <p className={open ? 'art-sum' : 'art-sum clamp'}>{a.conclusion}</p>}
-      {open && a.actions && <div className="art-more"><b>行动建议</b><p>{a.actions}</p></div>}
+      {open && a.action_items.length > 0 && <Actions a={a} onChanged={onChanged} toast={toast} />}
       {open && a.falsify && <div className="art-more"><b>什么情况说明它错了</b><p>{a.falsify}{a.due_on && `（到期日 ${a.due_on}）`}{a.outcome && ` · 结果：${a.outcome}`}</p></div>}
       {open && a.lenses.length > 0 && <p className="faint">分析视角：{a.lenses.join('、')}</p>}
       {open && !a.deleted_at && <p><button className="btn small ghost art-remove" disabled={busy} onClick={() => remove(true)}>移出列表</button></p>}

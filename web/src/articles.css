@@ -48,3 +48,10 @@
 }
 .art-remove { padding-left: 0; color: var(--ink-3); }
 .art-removed { margin: 0 0 16px; }
+.art-actions { margin: 4px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; }
+.art-actions li > span:first-child { overflow-wrap: anywhere; }
+.art-task { display: inline-block; margin-left: 6px; font-size: 13px; color: var(--accent); }
+.btn.art-task { height: 26px; padding: 0 8px; }
+.art-task-pick { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 6px; }
+.art-task-pick select { height: 34px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--bg-raised); font-size: 13px; max-width: 100%; }
+@media (max-width: 640px) { .art-task-pick .btn, .art-task-pick select { height: 40px; } }
