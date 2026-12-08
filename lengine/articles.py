@@ -328,8 +328,24 @@ def get(con, book_id: int) -> dict:
     return _view(dict(r), _tasks(con, book_id))
 
 
+def is_due(a: dict, today: str) -> bool:
+    """A prediction whose day has come and that has no verdict yet (待观察 is not a verdict)."""
+    return bool(a.get("due_on")) and a["due_on"] <= today and (a.get("outcome") or "待观察") == "待观察" and not a.get("deleted_at")
+
+
+def _today(today: str | None) -> str:
+    return _date(today) or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def due(con, today: str | None = None) -> list[dict]:
+    """Articles to check today, oldest due first: a short list for 今天 and the top of 文章."""
+    day = _today(today)
+    items = [_view(r) for r in rows(con.execute(_SELECT + " AND m.due_on IS NOT NULL AND m.deleted_at IS NULL ORDER BY m.due_on, b.id"))]
+    return [{k: a[k] for k in ("id", "title", "author", "url", "falsify", "due_on", "outcome", "conclusion")} for a in items if is_due(a, day)]
+
+
 def listing(con, q: str = "", kind: str | None = None, author: str | None = None, status: str | None = None,
-            deleted: bool = False) -> dict:
+            deleted: bool = False, today: str | None = None) -> dict:
     """Articles, unread first then newest. q looks in the title, author, conclusion and next steps, and in the
     text (full-text index): a text match carries the passage it was found in."""
     tasks = _tasks(con)
@@ -337,7 +353,7 @@ def listing(con, q: str = "", kind: str | None = None, author: str | None = None
     removed = sum(bool(a["deleted_at"]) for a in items)
     items = [a for a in items if bool(a["deleted_at"]) == deleted]
     facets = {"kinds": sorted({k for a in items for k in a["kinds"]}), "authors": sorted({a["author"] for a in items if a["author"]}),
-              "status": {s: sum(a["status"] == s for a in items) for s in STATUS}, "total": len(items), "removed": removed}
+              "status": {s: sum(a["status"] == s for a in items) for s in STATUS}, "total": len(items), "removed": removed, "due": sum(is_due(a, _today(today)) for a in items)}
     q = (q or "").strip()[:200]
     if q:
         hits: dict[int, str] = {}
@@ -378,7 +394,7 @@ def listing(con, q: str = "", kind: str | None = None, author: str | None = None
     for a in items:
         a["records"], a["reading"] = recs.get(a["id"]), reading.get(a["id"])
     items.sort(key=lambda a: (order[a["status"]], -(datetime.strptime(a["collected_on"], "%Y-%m-%d").toordinal() if a["collected_on"] else 0), -a["id"]))
-    return {"items": items, "facets": facets, "status_labels": STATUS}
+    return {"items": items, "facets": facets, "status_labels": STATUS, "outcomes": list(OUTCOMES)}
 
 
 def _snippet(text: str, q: str, size: int = 90) -> str:

@@ -180,7 +180,7 @@ def test_an_article_is_never_hard_deleted(tmp_path, monkeypatch):
     again = c.post("/api/articles", json={"title": "假文章", "text": "x"}).json()
     assert not again["created"] and again["deleted_at"]
     # it is counted, shown on the removed list, and can be put back
-    assert c.get("/api/articles").json()["facets"] | {"kinds": 0, "authors": 0, "status": 0} == {"kinds": 0, "authors": 0, "status": 0, "total": 0, "removed": 1}
+    assert c.get("/api/articles").json()["facets"] | {"kinds": 0, "authors": 0, "status": 0} == {"kinds": 0, "authors": 0, "status": 0, "total": 0, "removed": 1, "due": 0}
     assert [x["id"] for x in c.get("/api/articles?deleted=true").json()["items"]] == [a["id"]]
     c.post(f"/api/articles/{a['id']}/delete", json={"on": False})
     f = c.get("/api/articles").json()["facets"]
@@ -239,3 +239,18 @@ def test_a_next_step_becomes_a_task_only_once(tmp_path, monkeypatch):
     back = c.post(f"/api/articles/{a['id']}/tasks", json={"key": keys[0], "project_id": p2["id"]}).json()["action_items"][0]["task"]
     assert (back["id"], back["project"]) == (task["id"], "假项目二")
     assert [t["id"] for t in c.get(f"/api/growth/projects/{p2['id']}").json()["tasks"]] == [task["id"]]
+
+
+def test_a_prediction_is_due_until_it_has_a_verdict(tmp_path, monkeypatch):
+    api, c = _app(tmp_path, monkeypatch, FakeLLM())
+    a = c.post("/api/articles", json={"title": "假预测", "text": "正文"}).json()
+    later = c.post("/api/articles", json={"title": "假预测二", "text": "正文"}).json()
+    c.patch(f"/api/articles/{a['id']}", json={"due_on": "2026-12-08", "falsify": "假条件", "outcome": "待观察"})
+    c.patch(f"/api/articles/{later['id']}", json={"due_on": "2027-01-02"})
+    due = lambda day: [x["id"] for x in c.get(f"/api/articles/due?today={day}").json()["items"]]
+    assert due("2026-12-07") == [] and due("2026-12-08") == [a["id"]] and due("2027-01-02") == [a["id"], later["id"]]
+    assert c.get("/api/articles?today=2026-12-08").json()["facets"]["due"] == 1
+    c.patch(f"/api/articles/{a['id']}", json={"outcome": "证伪"})
+    assert due("2026-12-08") == [] and c.get("/api/articles?today=2026-12-08").json()["facets"]["due"] == 0
+    c.post(f"/api/articles/{later['id']}/delete", json={"on": True})           # off the list: no reminder
+    assert due("2027-01-02") == []

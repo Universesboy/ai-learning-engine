@@ -22,8 +22,14 @@ def _a(fn, *args, **kw):
 
 @router.get("/api/articles")
 def article_list(q: str = "", kind: str | None = None, author: str | None = None, status: str | None = None,
-                 deleted: bool = False):
-    return articles.listing(core.con, q, kind, author, status, deleted)
+                 deleted: bool = False, today: str | None = None):
+    return articles.listing(core.con, q, kind, author, status, deleted, today)
+
+
+@router.get("/api/articles/due")
+def article_due(today: str | None = None):
+    """Predictions whose day has come and that have no verdict yet. today is the reader's own date (YYYY-MM-DD)."""
+    return {"items": articles.due(core.con, today)}
 
 
 class ArticleIn(BaseModel):

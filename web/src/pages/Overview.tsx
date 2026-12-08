@@ -33,6 +33,7 @@ function headline(k: OverviewData['kpis']) {
 export default function Overview() {
   const { data, error, reload } = useApi<OverviewData>('/overview')
   const field = useApi<FieldData>('/field')
+  const dueArticles = useApi<{ items: { id: number }[] }>(`/articles/due?today=${new Date().toLocaleDateString('sv')}`)
   const pods = useApi<{ episodes: EpisodeSummary[] }>('/media?type=podcast')
   const vids = useApi<{ episodes: EpisodeSummary[] }>('/media?type=video')
   const listening = inProgress(mergeEpisodes(pods.data?.episodes, vids.data?.episodes) ?? [])[0]
@@ -44,6 +45,7 @@ export default function Overview() {
   return (
     <div className="fade-in">
       <RepairBanner onDone={() => { reload(); field.reload() }} />
+      {!!dueArticles.data?.items.length && <Link className="today-due" to="/articles">有 {dueArticles.data.items.length} 篇文章的预测到期了，该验证了 →</Link>}
 
       <section className="today-hero">
         <p className="today-date">{new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })}</p>

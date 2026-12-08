@@ -63,7 +63,7 @@ function Actions({ a, onChanged, toast }: { a: Article; onChanged: () => void; t
 
 interface Listing {
   items: Article[]
-  facets: { kinds: string[]; authors: string[]; status: Record<Status, number>; total: number; removed: number }
+  facets: { kinds: string[]; authors: string[]; status: Record<Status, number>; total: number; removed: number; due: number }
   status_labels: Record<Status, string>
 }
 interface ImportRow { title: string; author: string | null; url: string | null; chars: number; state: 'new' | 'exists' | 'invalid' | 'duplicate'; notes: string[] }
@@ -197,6 +197,42 @@ function AddArticles({ onDone, toast }: { onDone: () => void; toast: (t: string)
   )
 }
 
+interface DueItem { id: number; title: string; falsify: string | null; due_on: string; conclusion: string | null }
+const localDay = () => new Date().toLocaleDateString('sv')   // YYYY-MM-DD where the reader is
+
+/** Predictions whose day has come: say how it turned out (and why, as a note of your own on the article). */
+function DueList({ onChanged, toast }: { onChanged: () => void; toast: (t: string) => void }) {
+  const { data, reload } = useApi<{ items: DueItem[] }>(`/articles/due?today=${localDay()}`)
+  const [why, setWhy] = useState<Record<number, string>>({})
+  const [busy, setBusy] = useState(false)
+  if (!data?.items.length) return null
+  const settle = async (a: DueItem, outcome: string) => {
+    setBusy(true)
+    try {
+      await patch(`/articles/${a.id}`, { outcome })
+      const note = (why[a.id] ?? '').trim()
+      if (note) await post('/notes', { body: `预测结果：${outcome}。${note}`, book_id: a.id })
+      reload(); onChanged(); toast(`记下了：${outcome}`)
+    } catch (e: any) { toast(e.message) } finally { setBusy(false) }
+  }
+  return (
+    <section className="panel art-due" aria-label="该验证的预测">
+      <b>该验证了：{data.items.length} 篇文章的预测到期了</b>
+      {data.items.map(a => (
+        <div key={a.id} className="art-due-item">
+          <Link className="art-title" to={`/read/${a.id}`} state={{ back: true }}>{a.title}</Link>
+          <p className="faint">到期日 {a.due_on}</p>
+          {a.falsify && <p className="art-sum">当时写的判断标准：{a.falsify}</p>}
+          <input value={why[a.id] ?? ''} onChange={e => setWhy({ ...why, [a.id]: e.target.value })} placeholder="一句话说明（可以不填，会记成这篇文章的笔记）" aria-label={`「${a.title}」的结果说明`} />
+          <div className="row">
+            {['应验', '证伪', '到期未决'].map(o => <button key={o} className="btn small" disabled={busy} onClick={() => settle(a, o)}>{o}</button>)}
+          </div>
+        </div>
+      ))}
+    </section>
+  )
+}
+
 export default function Articles() {
   const [q, setQ] = useState('')
   const [typed, setTyped] = useState('')
@@ -213,9 +249,10 @@ export default function Articles() {
     if (author) p.set('author', author)
     if (status) p.set('status', status)
     if (removed) p.set('deleted', 'true')
+    p.set('today', localDay())
     return p.toString()
   }, [q, kind, author, status, removed])
-  const { data, error, reload } = useApi<Listing>(`/articles${query ? `?${query}` : ''}`)
+  const { data, error, reload } = useApi<Listing>(`/articles?${query}`)
   // the list from before stays on screen while a new search loads
   const last = useRef<Listing | null>(null)
   if (data) last.current = data
@@ -231,6 +268,7 @@ export default function Articles() {
       {error && d && <p className="error" role="alert">没能刷新列表：{error} <button className="btn small" onClick={reload}>重试</button></p>}
       {!d ? <Skeleton h={160} /> : (
         <>
+          {!removed && d.facets.due > 0 && <DueList onChanged={reload} toast={setToast} />}
           <div className="art-tools">
             <input className="art-search" type="search" value={typed} onChange={e => setTyped(e.target.value)} placeholder="搜标题、作者、结论和正文" aria-label="搜索文章" />
             <div className="chips" role="toolbar" aria-label="按阅读状态筛选">
