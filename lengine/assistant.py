@@ -24,7 +24,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import crossbook, growth, ingest, records, relations
+from . import crossbook, growth, growth_assess, ingest, records, relations
 from .db import rows
 from .llm import LLM, complete_json, cost_usd
 
@@ -82,6 +82,7 @@ exactly what differs). You see excerpts, not the whole text: say so in "gaps", w
 checked. Do not grade the learner, do not suggest a mastery level, and never rewrite their notes."""),
     "ask": ("提问", """Answer the learner's question about the passage or the text, using only the sources.
 If the sources do not answer it, say so in "gaps"."""),
+    "assess": growth_assess.TASK,
 }
 POINT_TYPES = {"fact": "原文事实", "author": "作者观点", "inference": "推论", "hypothesis": "假设", "question": "反问"}
 NEEDS_QUOTE = {"fact", "author"}
@@ -180,6 +181,10 @@ def gather(con, *, task: str, book_id: int | None, doc_path: str | None, quote: 
         raise AssistantError("不支持这个任务")
     if (book_id is None) == (doc_path is None):
         raise AssistantError("要指明是哪本书或哪篇文档")
+    if task == "assess" or growth_assess.skill_id_of(doc_path) is not None:   # a skill's page: only its own task
+        if task != "assess" or book_id is not None:
+            raise AssistantError("这个任务不能用在这里")
+        return growth_assess.gather(con, doc_path)
     quote, question = (quote or "").strip()[:2000], (question or "").strip()[:1000]
     if task == "wrapup":
         return _gather_wrapup(con, book_id, doc_path)
@@ -330,7 +335,7 @@ def _gather_note_check(con, book_id: int | None) -> dict:
 def prompt(g: dict) -> tuple[str, str]:
     label, how = TASKS[g["task"]]
     system = SYSTEM.format(task=f"{label}. {how}", actions=', "actions": [{"text": "...", "when": "...", "cites": ["M1"]}]'
-                           if g["task"] == "wrapup" else "")
+                           if g["task"] == "wrapup" else growth_assess.SHAPE if g["task"] == "assess" else "")
     blocks = []
     for s in g["sources"]:
         where = " | ".join(x for x in (f"《{s['title']}》" if s.get("title") else "", s.get("chapter") or "",
@@ -480,6 +485,8 @@ def get(con, out_id: int) -> dict:
     d["citations"] = json.loads(d["citations"] or "[]")
     d["anchor"] = json.loads(d["anchor"]) if d.get("anchor") else None
     d["label"] = TASKS.get(d["task"], (d["task"],))[0]
+    if d["task"] == "assess":
+        d["suggestion"] = growth_assess.state(con, out_id)
     return d
 
 
@@ -577,6 +584,11 @@ def _run_locked(con, llm: LLM, out_id: int, g: dict) -> None:
                   "gaps": _plain(data.get("gaps"), by_id),
                   **({"actions": _actions(data.get("actions"), by_id)} if g["task"] == "wrapup" else {}),
                   "stats": {"points": len(points), "verified": sum(1 for p in points if p["verified"] and p["cites"])}}
+        if g["task"] == "assess":   # the level is only proposed: it waits in ai_suggestions for the learner's answer
+            result["proposal"] = growth_assess.proposal(data.get("proposal"), g)
+            if result["proposal"]:
+                result["proposal"]["reason"] = _plain(result["proposal"]["reason"], by_id)
+                result["proposal"]["suggestion_id"] = growth_assess.record(con, out_id, result["proposal"])
         status, body = "draft", json.dumps(result, ensure_ascii=False)
     except Exception as e:
         log.warning("assistant run %s failed", out_id, exc_info=True)

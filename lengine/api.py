@@ -15,7 +15,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import (annotations, assistant, crossbook, daily, dashboard, db, growth, growth_related, growth_store, ingest, insights, knowledge, maintenance, mastery, media, notes, pipeline, recall, records,
+from . import (annotations, assistant, crossbook, daily, dashboard, db, growth, growth_assess, growth_related, growth_store, ingest, insights, knowledge, maintenance, mastery, media, notes, pipeline, recall, records,
                practice, profile, reader, relations, shelf, teacher, transcribe, visuals)
 from . import growth_import as growth_md
 from .llm import cost_usd, make_llm
@@ -849,6 +849,17 @@ def growth_skill_assess(skill_id: int, body: Assessment):
     """A confirmed assessment by the learner (an AI proposal reaches here only through the learner's OK)."""
     return _g(growth_store.assess, con, skill_id, body.level, body.evidence_type, evidence_kind=body.evidence_kind,
               evidence_id=body.evidence_id, note=body.note, assessed_on=body.assessed_on)
+
+
+class SuggestionAnswer(BaseModel):
+    action: str
+    level: int | None = None
+
+
+@app.post("/api/growth/suggestions/{suggestion_id}/decide")
+def growth_suggestion_decide(suggestion_id: int, body: SuggestionAnswer):
+    """The learner's answer to an AI level proposal: accept (as proposed, or with their own level) or dismiss."""
+    return _g(growth_assess.decide, con, suggestion_id, body.action, body.level)
 
 
 @app.post("/api/growth/resources")

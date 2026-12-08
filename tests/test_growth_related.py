@@ -185,3 +185,81 @@ def test_note_check_uses_the_newest_notes_and_gives_each_one_a_passage(tmp_path,
     c.post(f"/api/growth/reviews/{r['id']}/notes", json={"body": "续费要先小范围验证14"})
     g2 = assistant.gather(api.con, task="note_check", book_id=r["book_id"], doc_path=None, quote="", question="")
     assert g2["version"] != g["version"] and "续费" in g2["sources"][-1]["text"]
+
+
+def test_ai_proposes_a_level_from_my_records_and_i_decide(tmp_path, monkeypatch):
+    """提议能力等级: refused without a record tied to the skill; the proposal is held to the rules of a manual
+    assessment and waits in ai_suggestions; only the learner's answer writes an assessment."""
+    from tests.fake_llm import FakeLLM
+    from tests.test_assistant import _wait
+    from tests.test_pipeline import _app
+    llm = FakeLLM()
+    api, c = _app(tmp_path, monkeypatch, llm)
+    sk = c.post("/api/growth/skills", json={"name": "定价"}).json()
+    c.post(f"/api/growth/skills/{sk['id']}/assess", json={"level": 2, "evidence_type": "self"})
+    run = lambda: c.post("/api/ai/run", json={"task": "assess", "doc_path": f"skill:{sk['id']}"})
+    none = run()
+    assert none.status_code == 422 and "还没有可以依据的记录" in none.json()["detail"]
+    assert c.post("/api/ai/run", json={"task": "wrapup", "doc_path": f"skill:{sk['id']}"}).status_code == 422
+    assert c.post("/api/ai/run", json={"task": "assess", "doc_path": "skill:999"}).status_code == 422
+    r = c.post("/api/growth/reviews", json={"title": "假文章乙", "text": "先定价再做产品。"}).json()
+    note = c.post(f"/api/growth/reviews/{r['id']}/notes", json={"body": "我的理解：先问愿意付多少，再决定做什么"}).json()
+    c.post("/api/growth/links", json={"a_kind": "skill", "a_id": sk["id"], "b_kind": "review", "b_id": r["id"], "type": "evidence"})
+    out = _wait(c, run().json()["id"])
+    p = out["result"]["proposal"]
+    # asked for level 6 on a "project" with only a reading note behind it: lowered to what a note can carry
+    assert (p["level"], p["asked"], p["evidence_type"], p["cites"]) == (4, 6, "recall", ["M1"])
+    assert (p["evidence_kind"], p["evidence_id"], p["current"]) == ("note", note["id"], 2) and "M1" not in p["reason"]
+    assert out["suggestion"]["status"] == "pending" and out["doc_path"] == f"skill:{sk['id']}"
+    assert c.get(f"/api/growth/skills/{sk['id']}").json()["level"]["level"] == 2           # nothing written yet
+    assert run().json()["reused"]
+    sid = p["suggestion_id"]
+    assert c.post(f"/api/growth/suggestions/{sid}/decide", json={"action": "accept", "level": 5}).status_code == 422   # the manual rule holds
+    assert api.con.execute("SELECT status FROM ai_suggestions WHERE id=?", (sid,)).fetchone()[0] == "pending"
+    ok = c.post(f"/api/growth/suggestions/{sid}/decide", json={"action": "accept", "level": 3}).json()
+    a = c.get(f"/api/growth/skills/{sk['id']}").json()["assessments"][0]
+    assert ok["status"] == "accepted" and (a["level"], a["source"], a["evidence_type"]) == (3, "ai_confirmed", "recall")
+    assert a["note"].startswith("（AI 提议第 4 级，我改成第 3 级）")
+    assert c.get(f"/api/ai/{out['id']}").json()["suggestion"] == {**c.get(f"/api/ai/{out['id']}").json()["suggestion"], "status": "accepted", "level": 3}
+    assert c.post(f"/api/growth/suggestions/{sid}/decide", json={"action": "dismiss"}).status_code == 422   # answered once
+    # a new assessment makes it a new question; a proposal that cites no record is not offered; a dismissed one is kept
+    llm.proposal = {"level": 7, "evidence_type": "feedback", "cites": [], "reason": "猜的"}
+    out2 = _wait(c, run().json()["id"])
+    assert out2["id"] != out["id"] and out2["result"]["proposal"] is None and out2["suggestion"] is None
+    c.post(f"/api/growth/reviews/{r['id']}/notes", json={"body": "又想到：保证条款也是价格的一部分"})
+    llm.proposal = {"level": 3, "evidence_type": "self", "cites": ["M1"], "reason": ""}
+    out3 = _wait(c, run().json()["id"])
+    assert out3["result"]["proposal"]["evidence_type"] == "recall"
+    assert c.post(f"/api/growth/suggestions/{out3['result']['proposal']['suggestion_id']}/decide", json={"action": "dismiss"}).json() == {"status": "dismissed"}
+    assert len(c.get(f"/api/growth/skills/{sk['id']}").json()["assessments"]) == 2
+    assert [x[0] for x in api.con.execute("SELECT status FROM ai_suggestions WHERE kind='assessment' ORDER BY id")] == ["accepted", "dismissed"]
+
+
+def test_a_level_of_practice_needs_a_project_record(tmp_path, monkeypatch):
+    """A proposal reaches 用过一次 or higher only when it cites a finished task or a result of a linked project;
+    an unfinished task, a task with nothing delivered and a deleted review are not records to judge from."""
+    from lengine import growth_assess as ga
+    from tests.fake_llm import FakeLLM
+    from tests.test_pipeline import _app
+    api, c = _app(tmp_path, monkeypatch, FakeLLM())
+    con = api.con
+    sk = c.post("/api/growth/skills", json={"name": "销售"}).json()
+    pj = c.post("/api/growth/projects", json={"name": "假项目"}).json()
+    done = c.post(f"/api/growth/projects/{pj['id']}/tasks", json={"title": "做 5 次对话"}).json()
+    c.patch(f"/api/growth/tasks/{done['id']}", json={"status": "done", "deliverable": "5 份对话记录"})
+    bare = c.post(f"/api/growth/projects/{pj['id']}/tasks", json={"title": "没写交付物"}).json()
+    c.patch(f"/api/growth/tasks/{bare['id']}", json={"status": "done"})
+    c.post(f"/api/growth/projects/{pj['id']}/tasks", json={"title": "还没做", "deliverable": "计划"})
+    r = c.post("/api/growth/reviews", json={"title": "假文章丙", "text": "正文。"}).json()
+    c.post(f"/api/growth/reviews/{r['id']}/notes", json={"body": "一条笔记"})
+    for kind, rid in (("project", pj["id"]), ("review", r["id"])):
+        c.post("/api/growth/links", json={"a_kind": "skill", "a_id": sk["id"], "b_kind": kind, "b_id": rid})
+    g = ga.gather(con, f"skill:{sk['id']}")
+    ms = [s for s in g["sources"] if s["id"].startswith("M")]
+    assert [(s["evidence_kind"], s["evidence_id"]) for s in ms] == [("task", done["id"]), ("note", 1)] and g["current"] is None
+    p = ga.proposal({"level": 5, "evidence_type": "project", "cites": ["M2", "M1"], "reason": "做过"}, g)
+    assert (p["level"], p["evidence_type"], p["evidence_kind"], p["evidence_id"]) == (5, "project", "task", done["id"])
+    assert ga.proposal({"level": 5, "evidence_type": "project", "cites": ["M2"]}, g)["level"] == 4     # the note alone
+    assert ga.proposal({"level": True, "cites": ["M1"]}, g) is None and ga.proposal({"level": 9, "cites": ["M1"]}, g) is None
+    c.post(f"/api/growth/review/{r['id']}/delete", json={"on": True})
+    assert len([s for s in ga.gather(con, f"skill:{sk['id']}")["sources"] if s["id"].startswith("M")]) == 1
