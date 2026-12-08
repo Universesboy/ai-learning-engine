@@ -5,6 +5,7 @@ import { useApi } from '../hooks'
 import { ErrorBox, Skeleton } from '../components/ui'
 import { EditForm, History, useSave } from './bits'
 import { LinkEditor } from './Links'
+import { Related, quoteHref } from './Related'
 import { MyNote, ReviewDetail, ReviewRow, day, today } from './model'
 import type { TabProps } from './Roadmap'
 
@@ -116,7 +117,8 @@ function Detail({ id, back, p }: { id: number; back: () => void; p: TabProps }) 
               <ul className="g-quotes">
                 {r.highlights.map(h => (
                   <li key={h.id}><blockquote>{h.quote || '（没有摘录文字）'}</blockquote>
-                    <span className="faint">{h.page ? `第 ${h.page} 页` : '没有记录位置'} · {day(h.created_at)}</span></li>
+                    <span className="faint">{h.page ? `第 ${h.page} 页` : '没有记录位置'} · {day(h.created_at)}
+                      {h.page && r.source && <> · <Link to={quoteHref(r.source.id, h.page, h.quote)} state={{ back: true }}>在原文里打开</Link></>}</span></li>
                 ))}
               </ul>
             ) : <p className="faint">还没有划线或摘录。在原文里选中文字就能划线、摘录、提问。</p>}
@@ -151,6 +153,7 @@ function Detail({ id, back, p }: { id: number; back: () => void; p: TabProps }) 
       <section className="panel g-part">
         <LinkEditor kind="review" id={r.id} links={r.links} data={p.data} onChanged={changed} />
       </section>
+      <Related key={r.id} reviewId={r.id} onChanged={changed} toast={p.toast} />
     </div>
   )
 }
