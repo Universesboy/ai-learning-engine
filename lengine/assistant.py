@@ -73,6 +73,13 @@ summarize what they took from it: the main ideas they engaged with (cite), how t
 where their notes disagree with the author. Then return "actions": 2-5 concrete next steps tied to their records
 (cite them), each something they can do in the next week or month ("when"). Put their open questions and what
 the records don't cover in "gaps". Do not add ideas from the text they did not mark."""),
+    "note_check": ("对照原文看我的笔记", """Compare the learner's own notes on this text — each [M…] is something
+they wrote — with the passages of the source [S…] that are closest to those notes. Report, each as a point:
+what the source says that their notes captured well (type "author", cite the [S…] and the [M…], quote the
+source); what the cited passages say that none of their notes mention (type "author", quote the source);
+where a note says something different from, or more than, the source (type "inference", cite both and say
+exactly what differs). You see excerpts, not the whole text: say so in "gaps", with what could not be
+checked. Do not grade the learner, do not suggest a mastery level, and never rewrite their notes."""),
     "ask": ("提问", """Answer the learner's question about the passage or the text, using only the sources.
 If the sources do not answer it, say so in "gaps"."""),
 }
@@ -176,6 +183,8 @@ def gather(con, *, task: str, book_id: int | None, doc_path: str | None, quote: 
     quote, question = (quote or "").strip()[:2000], (question or "").strip()[:1000]
     if task == "wrapup":
         return _gather_wrapup(con, book_id, doc_path)
+    if task == "note_check":
+        return _gather_note_check(con, book_id)
     if task == "ask" and not question:
         raise AssistantError("先写下你的问题")
     if not quote and not question:
@@ -272,6 +281,52 @@ def _gather_wrapup(con, book_id: int | None, doc_path: str | None) -> dict:
             "question": "", "version": f"{len(items)}/{stamp}", "sources": src}
 
 
+NOTE_CHECK_NOTES = 12
+NOTE_CHECK_PASSAGES = 8
+
+
+def _gather_note_check(con, book_id: int | None) -> dict:
+    """对照原文看我的笔记: what the learner wrote on their reading reviews of this source [M n], and the passages of
+    the source closest to those notes [S n] (full-text search; the first passages when nothing matches)."""
+    b = con.execute("SELECT title FROM books WHERE id=?", (book_id,)).fetchone() if book_id is not None else None
+    if not b:
+        raise AssistantError("要先有这篇的原文，才能对照")
+    title = b["title"]
+    live = ("FROM notes n JOIN reading_reviews r ON r.id=n.review_id WHERE r.book_id=? AND r.deleted_at IS NULL "
+            "AND n.deleted_at IS NULL AND trim(n.body) <> ''")
+    total = con.execute(f"SELECT count(*) {live}", (book_id,)).fetchone()[0]
+    if not total:
+        raise AssistantError("这篇还没有你的笔记或思考：先用自己的话写几句，再来对照原文")
+    # the newest notes, shown oldest first: a note added later is always part of the next comparison
+    mine = rows(con.execute(f"SELECT n.id, n.kind, n.body {live} ORDER BY n.id DESC LIMIT ?", (book_id, NOTE_CHECK_NOTES)))[::-1]
+    per_note = [ingest.search(con, book_id, n["body"][:300], k=2) for n in mine]
+    # every note's closest passage first, then the second closest: early notes don't use up all the room
+    hits = [h[rank] for rank in range(2) for h in per_note if len(h) > rank]
+    if not hits:
+        hits = rows(con.execute("SELECT id, page, chapter_id, text FROM chunks WHERE book_id=? ORDER BY page, ord LIMIT ?",
+                                (book_id, NOTE_CHECK_PASSAGES)))
+    src: list[dict] = []
+    seen: set[int] = set()
+    for h in hits:
+        if h["id"] in seen or len(seen) >= NOTE_CHECK_PASSAGES or "（只记了标题，没有保存原文）" in h["text"]:
+            continue
+        seen.add(h["id"])
+        # the whole passage: the part that matched a note may be at its end
+        src.append({"id": f"S{len(seen)}", "text": h["text"], "book_id": book_id, "title": title, "page": h["page"]})
+    if not src:
+        raise AssistantError("这篇只记了标题，没有保存原文，没法对照")
+    for i, n in enumerate(mine, 1):
+        # no book_id here: these are the learner's own words, not a place in the source to open
+        src.append({"id": f"M{i}", "text": ("（我的思考）" if n["kind"] == "reflection" else "（我的笔记）") + n["body"][:600],
+                    "note_id": n["id"], "title": title})
+    # what the comparison is made of: a note written, edited or deleted makes it a new version
+    stamp = hashlib.sha1(json.dumps([[x["id"], x["text"]] for x in src], ensure_ascii=False).encode()).hexdigest()[:16]
+    return {"task": "note_check", "book_id": book_id, "doc_path": None, "title": title, "quote": "", "question": "",
+            "version": f"{total}/{stamp}", "sources": src,
+            "partial": f"Only the latest {len(mine)} of the learner's {total} notes are included: say so in \"gaps\"."
+            if total > len(mine) else ""}
+
+
 def prompt(g: dict) -> tuple[str, str]:
     label, how = TASKS[g["task"]]
     system = SYSTEM.format(task=f"{label}. {how}", actions=', "actions": [{"text": "...", "when": "...", "cites": ["M1"]}]'
@@ -283,6 +338,7 @@ def prompt(g: dict) -> tuple[str, str]:
         blocks.append(f"[{s['id']}] {where}\n{s['text']}")
     user = (f"Selected passage: {g['quote']}\n\n" if g["quote"] else "") + \
            (f"Learner's question: {g['question']}\n\n" if g["question"] else "") + \
+           (g["partial"] + "\n\n" if g.get("partial") else "") + \
            "Sources:\n\n" + "\n\n".join(blocks)
     return system, user
 

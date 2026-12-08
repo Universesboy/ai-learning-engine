@@ -8,7 +8,7 @@ import { api, ApiError } from '../api'
  * until 保存; the learner's own records are never changed. A day's spend is capped; going over asks first.
  */
 
-export type AiTask = 'explain' | 'critique' | 'extend' | 'apply' | 'own_view' | 'ask' | 'wrapup'
+export type AiTask = 'explain' | 'critique' | 'extend' | 'apply' | 'own_view' | 'ask' | 'wrapup' | 'note_check'
 export const AI_TASKS: [AiTask, string, string][] = [
   ['explain', '深度解读', '这段在说什么、关键概念、作者的推理'],
   ['critique', '批判性思考', '论证强不强、隐含前提、反例'],
@@ -29,9 +29,18 @@ export interface AiOutput {
 }
 export interface AiSelection { quote: string; page: number | null; anchor?: Record<string, any> }
 
-export function AiPanel({ bookId, docPath, selection, inline, wrapup, onClearSelection, onOpenSource, onClose }: {
+/** The two runs that are about a whole text and have a page of their own: one button, no passage, their own results. */
+const SINGLE = {
+  wrapup: { title: '读完总结 · 行动计划', label: '读完总结', button: '生成读完总结', none: '还没有生成过读完总结。',
+    hint: '把你在这里的划线、批注、想法和疑问整理成一份总结：你抓住了哪些要点、自己的想法怎么变化、和作者哪里不同，再给 2–5 条带出处的行动建议。每条建议可以「记成想法」。' },
+  note_check: { title: '对照原文看我的笔记', label: '对照原文看我的笔记', button: '让 AI 对照原文看我的笔记', none: '还没有对照过。',
+    hint: '把你写的笔记和思考，和原文里最接近的段落放在一起比：哪些抓住了、原文说了而你没记的、和原文不一样的地方。每条都标出处；AI 只看到节选（笔记超过 12 条时只看最近 12 条），不打分、不评等级，也不会改你的笔记。' },
+} as const
+
+export function AiPanel({ bookId, docPath, selection, inline, wrapup, noteCheck, onClearSelection, onOpenSource, onClose }: {
   bookId?: number; docPath?: string; selection: AiSelection | null; inline?: boolean
   wrapup?: boolean   // 读完总结 only (the archive page): one button, no passage, its own results
+  noteCheck?: boolean   // 对照原文看我的笔记 only (a reading review)
   onClearSelection: () => void
   onOpenSource?: (s: AiSource, quote: string | null) => boolean   // true: handled in place (a page of this book); else a link is followed
   onClose: () => void
@@ -43,6 +52,8 @@ export function AiPanel({ bookId, docPath, selection, inline, wrapup, onClearSel
   const [error, setError] = useState<string | null>(null)
   const [over, setOver] = useState<{ body: Record<string, any>; message: string } | null>(null)
   const tz = new Date().getTimezoneOffset()
+  const only = wrapup ? 'wrapup' : noteCheck ? 'note_check' : null
+  const single = only && SINGLE[only]
   const where = bookId != null ? `book_id=${bookId}` : `doc_path=${encodeURIComponent(docPath ?? '')}`
 
   // another book or document: start from its own list; answers to requests made for the old one are dropped
@@ -88,13 +99,13 @@ export function AiPanel({ bookId, docPath, selection, inline, wrapup, onClearSel
   }
   const ask = (task: AiTask) => {
     const q = question.trim()
-    if (task === 'wrapup') { run({ task, book_id: bookId ?? null, doc_path: docPath ?? null }); return }
+    if (task === 'wrapup' || task === 'note_check') { run({ task, book_id: bookId ?? null, doc_path: docPath ?? null }); return }
     if (task === 'ask' && !q) return
     if (!selection?.quote && !q) { setError('先在原文里选中一段，再点「问 AI」；或者直接写下问题。'); return }
     run({ task, book_id: bookId ?? null, doc_path: docPath ?? null, quote: selection?.quote ?? '', question: task === 'ask' ? q : (q || ''),
       page: selection?.page ?? null, anchor: selection?.anchor ?? null })
   }
-  const shownItems = wrapup ? items?.filter(i => i.task === 'wrapup') : items
+  const shownItems = only ? items?.filter(i => i.task === only) : items
   const act = async (o: AiOutput, what: 'save' | 'unsave' | 'delete') => {
     try {
       const path = what === 'delete' ? `/ai/${o.id}/delete` : `/ai/${o.id}/save${what === 'unsave' ? '?saved=false' : ''}`
@@ -104,14 +115,14 @@ export function AiPanel({ bookId, docPath, selection, inline, wrapup, onClearSel
   }
 
   return (
-    <aside className={`rd-panel rd-ai${inline ? ' inline' : ''}${wrapup ? ' wrapup' : ''}`} aria-label={wrapup ? '读完总结' : 'AI 助手'}>
-      <div className="rd-panel-head"><b>{wrapup ? '读完总结 · 行动计划' : 'AI 助手'}</b>
+    <aside className={`rd-panel rd-ai${inline ? ' inline' : ''}${single ? ' wrapup' : ''}`} aria-label={single ? single.label : 'AI 助手'}>
+      <div className="rd-panel-head"><b>{single ? single.title : 'AI 助手'}</b>
         {budget && <span className="faint" title="每天的上限，超过要你确认">今天 ${budget.spent.toFixed(3)} / ${budget.cap.toFixed(2)}</span>}
-        {!wrapup && <button className="rd-icon" onClick={onClose} aria-label="关闭 AI 助手">×</button>}</div>
+        {!single && <button className="rd-icon" onClick={onClose} aria-label="关闭 AI 助手">×</button>}</div>
       <div className="rd-ai-ask">
-        {wrapup ? <>
-          <p className="faint">把你在这里的划线、批注、想法和疑问整理成一份总结：你抓住了哪些要点、自己的想法怎么变化、和作者哪里不同，再给 2–5 条带出处的行动建议。每条建议可以「记成想法」。</p>
-          <div className="rd-ai-tasks"><button className="rd-btn primary" disabled={busy} onClick={() => ask('wrapup')}>生成读完总结</button></div>
+        {single && only ? <>
+          <p className="faint">{single.hint}</p>
+          <div className="rd-ai-tasks"><button className="rd-btn primary" disabled={busy} onClick={() => ask(only)}>{single.button}</button></div>
         </> : <>
         {selection?.quote
           ? <blockquote className="rd-ai-sel">{selection.quote.length > 160 ? selection.quote.slice(0, 160) + '…' : selection.quote}
@@ -134,7 +145,7 @@ export function AiPanel({ bookId, docPath, selection, inline, wrapup, onClearSel
         {error && <p className="rd-err" role="alert">{error} <button onClick={() => setError(null)}>知道了</button></p>}
       </div>
       <div className="rd-panel-body">
-        {shownItems && !shownItems.length && <p className="rd-empty">{wrapup ? '还没有生成过读完总结。' : '还没有用过 AI 助手。'}</p>}
+        {shownItems && !shownItems.length && <p className="rd-empty">{single ? single.none : '还没有用过 AI 助手。'}</p>}
         {shownItems?.map(o => <AiCard key={o.id} o={o} onOpenSource={onOpenSource} onAct={act}
           onRetry={() => run({ task: o.task, book_id: bookId ?? null, doc_path: docPath ?? null, quote: o.quote ?? '', question: o.question ?? '',
             page: o.citations.sources?.find(s => s.selected)?.page ?? null, anchor: o.anchor ?? null })} />)}

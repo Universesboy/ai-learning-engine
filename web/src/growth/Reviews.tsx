@@ -4,13 +4,17 @@ import { api, patch, post } from '../api'
 import { useApi } from '../hooks'
 import { ErrorBox, Skeleton } from '../components/ui'
 import { EditForm, History, useSave } from './bits'
+import '../reader.css'
+import { AiPanel } from '../reader/AiPanel'
 import { LinkEditor } from './Links'
 import { Related, quoteHref } from './Related'
 import { MyNote, ReviewDetail, ReviewRow, day, today } from './model'
 import type { TabProps } from './Roadmap'
 
 interface BookOption { id: number; title: string; author: string | null; source_type?: string | null }
-const AI_TASK: Record<string, string> = { explain: '解释', summarize: '摘要', ask: '问答', analyze: '深度分析' }
+const AI_TASK: Record<string, string> = { explain: '深度解读', summarize: '摘要', ask: '问答', analyze: '深度分析', critique: '批判性思考',
+  extend: '延伸研究', apply: '联系我的实际', own_view: '帮我成观点', wrapup: '读完总结' }
+const AI_STATUS: Record<string, string> = { running: '生成中', failed: '没生成成功', saved: '已保存', draft: '草稿' }
 
 /** One of my notes or reflections. Editing saves a new version (the earlier words stay in the note's history);
  *  nothing but these buttons ever changes it. */
@@ -81,6 +85,7 @@ function Detail({ id, back, p }: { id: number; back: () => void; p: TabProps }) 
   if (error) return <div className="g-review"><button className="btn small ghost" onClick={back}>← 全部阅读复盘</button><ErrorBox message={error} retry={reload} /></div>
   if (!r) return <Skeleton h={320} />
   const changed = async () => { await reload(); await p.reload() }
+  const other = r.ai.filter(a => a.task !== 'note_check')   // the reader's own AI runs on this source
   return (
     <div className="g-review">
       <button className="btn small ghost" onClick={back}>← 全部阅读复盘</button>
@@ -142,12 +147,17 @@ function Detail({ id, back, p }: { id: number; back: () => void; p: TabProps }) 
 
       <section className="panel g-part g-part-ai">
         <div className="panel-head"><h3>AI 的输出</h3><span className="faint">单独保存，不会写进你的笔记</span></div>
-        {r.ai.length ? (
+        {r.source ? (
+          <div className="ann-host arch-wrapup g-ai-host">
+            <AiPanel bookId={r.source.id} selection={null} inline noteCheck onClearSelection={() => {}} onClose={() => {}} />
+          </div>
+        ) : <p className="faint">原文已经不在书架上了，没法对照。</p>}
+        {other.length > 0 && (
           <ul className="g-list">
-            {r.ai.map(a => <li key={a.id}><span className="g-list-main">{AI_TASK[a.task] ?? a.task}</span>
-              <span className="faint">{day(a.created_at)} · {a.status === 'saved' || a.saved_at ? '已保存' : '草稿'}</span></li>)}
+            {other.map(a => <li key={a.id}><span className="g-list-main">{AI_TASK[a.task] ?? a.task}</span>
+              <span className="faint">{day(a.created_at)} · {a.saved_at ? '已保存' : AI_STATUS[a.status] ?? a.status} · 在原文的 AI 助手里看</span></li>)}
           </ul>
-        ) : <p className="faint">这篇还没有 AI 输出。在原文里选中文字可以让 AI 解释；针对整篇的深度分析在后面的阶段加入。</p>}
+        )}
       </section>
 
       <section className="panel g-part">
