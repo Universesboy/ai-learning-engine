@@ -86,6 +86,22 @@
 .g-results { list-style: none; padding: 0 !important; display: grid; gap: 6px; font-size: 14px; }
 .g-results li { display: flex; gap: 10px; flex-wrap: wrap; align-items: baseline; }
 
+/* ---- learning resources (inside a skill card) ---- */
+.g-res-head { align-items: baseline; gap: 10px; }
+.g-res-head .btn { margin-left: auto; }
+.g-res-tier { margin: 10px 0 2px; }
+.g-resources { list-style: none; padding: 0 !important; margin: 0 !important; display: grid; }
+.g-res { padding: 8px 0; border-top: 1px solid var(--line); }
+.g-res:first-child { border-top: 0; }
+.g-res.archived { opacity: .65; }
+.g-res-main { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 12px; align-items: start; }
+.g-res-title { all: unset; cursor: pointer; display: grid; gap: 1px; line-height: 1.5; min-height: 34px; overflow-wrap: anywhere; }
+.g-res-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+.g-res-title > span:first-child { font-weight: 550; }
+.g-res.s-done .g-res-title > span:first-child { color: var(--ink-2); }
+.g-res-body { margin: 6px 0 4px 116px; display: grid; gap: 6px; overflow-wrap: anywhere; }
+.g-res-links { display: flex; gap: 4px 14px; flex-wrap: wrap; }
+
 /* ---- reading reviews: the four parts stay visibly apart ---- */
 .g-review { display: grid; gap: 16px; justify-items: stretch; }
 .g-review > .btn { justify-self: start; }
@@ -124,5 +140,9 @@
   .g-task-main { grid-template-columns: minmax(0, 1fr) auto; }
   .g-task-status { grid-column: 1 / -1; width: 100%; height: 40px; font-size: 16px; }
   .g-history li { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .g-res-main { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .g-res-main .g-task-status { grid-column: auto; grid-row: 2; }
+  .g-res-title { min-height: 40px; }
+  .g-res-body { margin-left: 0; }
   .g-add .btn { height: 40px; }
 }

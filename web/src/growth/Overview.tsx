@@ -4,7 +4,7 @@ import { useApi } from '../hooks'
 import { LevelBar, ProgressBar, useSave } from './bits'
 import { FOCUS_ZH, Snapshot, day, daysLeft } from './model'
 
-interface ImportPlan { new: { goals: number; skills: number; projects: number; assessments: number; tasks: number }; not_converted: string[] }
+interface ImportPlan { new: { goals: number; skills: number; projects: number; assessments: number; tasks: number; resources: number }; not_converted: string[] }
 interface Next { title: string; reason: string; tab: string; cta: string }
 
 /** The one thing to do next, picked by fixed rules from the records (in this order), with the reason shown. */
@@ -44,15 +44,15 @@ function ImportOffer({ onDone }: { onDone: (msg: string) => void }) {
   if (error) return <div className="empty"><p className="error">读取旧文档失败：{error}</p><button className="btn small mt-3" onClick={reload}>重试</button></div>
   if (!data) return null
   const n = data.new
-  if (!(n.goals + n.skills + n.projects)) return null
+  if (!(n.goals + n.skills + n.projects + n.resources)) return null
   const apply = () => run(async () => {
     const r = await post<{ created: ImportPlan['new'] }>('/growth/import-md')
     await reload()
-    onDone(`已导入 ${r.created.goals} 个目标、${r.created.skills} 项能力、${r.created.projects} 个项目`)
+    onDone(`已导入 ${r.created.goals} 个目标、${r.created.skills} 项能力、${r.created.projects} 个项目、${r.created.resources} 条学习资源`)
   })
   return (
     <div className="banner g-import">
-      <p><b>旧文档里有还没导入的内容：</b>{n.goals} 个目标、{n.skills} 项能力（{n.assessments} 条自评）、{n.projects} 个项目（{n.tasks} 个任务）。
+      <p><b>旧文档里有还没导入的内容：</b>{n.goals} 个目标、{n.skills} 项能力（{n.assessments} 条自评）、{n.projects} 个项目（{n.tasks} 个任务）、{n.resources} 条学习资源。
         导入只新建记录，原文档不改，重复导入不会重复。{open && <span className="faint"> 不转换的部分：{data.not_converted.join('、')}，继续在「原始文档」里看。</span>}</p>
       {saveErr && <p className="error" role="alert">{saveErr}</p>}
       <button className="btn ghost small" onClick={() => setOpen(o => !o)}>{open ? '收起' : '细节'}</button>

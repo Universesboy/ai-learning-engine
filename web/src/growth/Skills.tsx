@@ -2,7 +2,8 @@ import { FormEvent, useState } from 'react'
 import { patch, post } from '../api'
 import { useApi } from '../hooks'
 import { EditForm, FieldSpec, History, LevelBar, useSave } from './bits'
-import { FOCUS_ORDER, FOCUS_ZH, Focus, Skill, SkillDetail, Snapshot, day, today } from './model'
+import { Markdown } from '../components/Markdown'
+import { FOCUS_ORDER, FOCUS_ZH, Focus, Resource, Skill, SkillDetail, Snapshot, TASK_ZH, TIERS, TaskStatus, day, today } from './model'
 import type { TabProps } from './Roadmap'
 
 const FOCUS_OPTIONS: [string, string][] = [['', '不设'], ...(Object.keys(FOCUS_ZH) as Focus[]).map(f => [f, FOCUS_ZH[f]] as [string, string])]
@@ -79,6 +80,87 @@ function AssessForm({ skill, data, onDone, onCancel }: { skill: Skill; data: Sna
   )
 }
 
+const resourceFields = (data: Snapshot): FieldSpec[] => [
+  { key: 'title', label: '标题', required: true, placeholder: '书名、文章名，或一个要做的练习' },
+  { key: 'tier', label: '分类', type: 'select', options: TIERS.map(t => [t, data.tiers[t]] as [string, string]) },
+  { key: 'author', label: '作者' },
+  { key: 'format', label: '形式', placeholder: '书、文章、工具……' },
+  { key: 'url', label: '链接', placeholder: 'https://' },
+  { key: 'body', label: '说明', type: 'area', placeholder: '为什么值得学，学完要做什么' },
+]
+
+/** One learning resource: its progress is the learner's own (a select), its description is shown as written. */
+function ResourceRow({ r, p }: { r: Resource; p: TabProps }) {
+  const [open, setOpen] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const { busy, error, run } = useSave()
+  const set = (status: string) => run(async () => { await patch(`/growth/resources/${r.id}`, { status }); await p.reload() })
+  const extra = r.links.filter(l => !r.body?.includes(l.url))  // links already written into the description are not repeated
+  const flag = (what: 'archive' | 'delete', on: boolean, done: string) => run(async () => {
+    await post(`/growth/resource/${r.id}/${what}`, { on }); await p.reload(); p.toast(done)
+  })
+  return (
+    <li className={`g-res s-${r.status}${r.archived_at ? ' archived' : ''}`}>
+      <div className="g-res-main">
+        <select className="select g-task-status" aria-label={`「${r.title}」的进度`} value={r.status} disabled={busy || !!r.archived_at} onChange={e => set(e.target.value)}>
+          {(Object.keys(TASK_ZH) as TaskStatus[]).map(k => <option key={k} value={k}>{TASK_ZH[k]}</option>)}
+        </select>
+        <button className="g-res-title" aria-expanded={open} onClick={() => setOpen(o => !o)}>
+          <span>{r.title}</span>
+          {(r.author || r.format) && <span className="faint">{[r.author, r.format].filter(Boolean).join(' · ')}</span>}
+        </button>
+      </div>
+      {error && <p className="error" role="alert">{error}</p>}
+      {open && !editing && (
+        <div className="g-res-body">
+          {r.body && <Markdown text={r.body} />}
+          {extra.length > 0 && <p className="g-res-links">{extra.map(l => <a key={l.url} href={l.url} target="_blank" rel="noreferrer noopener">{l.title}</a>)}</p>}
+          <div className="row g-actions">
+            {!r.archived_at && <button className="btn small" onClick={() => setEditing(true)}>编辑</button>}
+            <button className="btn small ghost" disabled={busy} onClick={() => flag('archive', !r.archived_at, r.archived_at ? '已取消归档' : '已归档')}>{r.archived_at ? '取消归档' : '归档'}</button>
+            <button className="btn small ghost g-danger" disabled={busy}
+              onClick={() => { if (window.confirm(`把「${r.title}」移到回收站？可以恢复。`)) flag('delete', true, '已移到回收站') }}>删除</button>
+          </div>
+        </div>
+      )}
+      {editing && (
+        <EditForm edit fields={resourceFields(p.data).filter(f => f.key !== 'url')} initial={{ ...r }} submit="保存修改" onCancel={() => setEditing(false)}
+          onSave={async c => { await patch(`/growth/resources/${r.id}`, c); await p.reload(); setEditing(false); p.toast('已保存') }} />
+      )}
+    </li>
+  )
+}
+
+/** The resources filed under one skill (or under none), grouped the way the old lists were: 必读 first. */
+function Resources({ skillId, p }: { skillId: number | null; p: TabProps }) {
+  const [adding, setAdding] = useState(false)
+  const mine = p.data.resources.filter(r => r.skill_id === skillId)
+  const done = mine.filter(r => r.status === 'done').length
+  return (
+    <div>
+      <div className="row g-res-head">
+        <b>学习资源</b>
+        {mine.length > 0 && <span className="faint">{done} / {mine.length} 已完成</span>}
+        <button className="btn small ghost" onClick={() => setAdding(a => !a)}>{adding ? '收起' : '添加'}</button>
+      </div>
+      {adding && (
+        <EditForm fields={resourceFields(p.data)} initial={{ tier: 'essential' }} submit="添加资源" onCancel={() => setAdding(false)}
+          onSave={async c => {
+            const { url, ...rest } = c as Record<string, unknown>
+            await post('/growth/resources', { ...rest, skill_id: skillId, links: url ? [{ title: '', url }] : [] })
+            await p.reload(); setAdding(false); p.toast('资源已添加')
+          }} />
+      )}
+      {!mine.length && !adding && <p className="faint">还没有资源。</p>}
+      {TIERS.map(t => {
+        const group = mine.filter(r => r.tier === t)
+        if (!group.length) return null
+        return <div key={t}><p className="g-tag g-res-tier">{p.data.tiers[t]}</p><ul className="g-resources">{group.map(r => <ResourceRow key={r.id} r={r} p={p} />)}</ul></div>
+      })}
+    </div>
+  )
+}
+
 function Detail({ id, data }: { id: number; data: Snapshot }) {
   const { data: s, error, reload } = useApi<SkillDetail>(`/growth/skills/${id}`)
   if (error) return <p className="error">{error} <button className="btn small ghost" onClick={reload}>重试</button></p>
@@ -127,6 +209,7 @@ function SkillCard({ s, p }: { s: Skill; p: TabProps }) {
       {open && mode === 'view' && (
         <div className="g-card-body">
           <Detail key={seen} id={s.id} data={p.data} />
+          <Resources skillId={s.id} p={p} />
           {error && <p className="error" role="alert">{error}</p>}
           <div className="row g-actions">
             {!s.archived_at && <button className="btn small primary" onClick={() => setMode('assess')}>记录评估</button>}
@@ -192,6 +275,12 @@ export function Skills(p: TabProps) {
           </section>
         )
       })}
+      {p.data.resources.some(r => r.skill_id === null) && (
+        <section className="g-section">
+          <h2>没有归到能力下的资源</h2>
+          <div className="panel g-card"><Resources skillId={null} p={p} /></div>
+        </section>
+      )}
     </div>
   )
 }
