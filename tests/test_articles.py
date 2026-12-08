@@ -229,3 +229,13 @@ def test_a_next_step_becomes_a_task_only_once(tmp_path, monkeypatch):
     assert c.post(f"/api/articles/{a['id']}/tasks", json={"key": "nope", "project_id": p["id"]}).status_code == 422
     assert c.post(f"/api/articles/{a['id']}/tasks", json={"key": keys[1], "project_id": 999}).status_code == 422
     assert len(c.get(f"/api/growth/projects/{p['id']}").json()["tasks"]) == 1
+    # the project goes to the recycle bin: the step is free again, and the same task comes back in the project picked now
+    assert [i["text"] for i in articles.action_items("预算 10) 元，另外 20) 元")] == ["预算 10) 元，另外 20) 元"]
+    assert [i["text"] for i in articles.action_items("步骤：1) 甲；2) 乙")] == ["甲", "乙"]
+    api.con.execute("UPDATE growth_projects SET deleted_at=datetime('now') WHERE id=?", (p["id"],))
+    api.con.commit()
+    assert c.get(f"/api/articles/{a['id']}").json()["action_items"][0]["task"] is None
+    p2 = c.post("/api/growth/projects", json={"name": "假项目二"}).json()
+    back = c.post(f"/api/articles/{a['id']}/tasks", json={"key": keys[0], "project_id": p2["id"]}).json()["action_items"][0]["task"]
+    assert (back["id"], back["project"]) == (task["id"], "假项目二")
+    assert [t["id"] for t in c.get(f"/api/growth/projects/{p2['id']}").json()["tasks"]] == [task["id"]]

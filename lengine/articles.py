@@ -241,8 +241,18 @@ def action_items(text: str | None) -> list[dict]:
     text = (text or "").strip()
     if not text:
         return []
-    parts = re.split(r"(?:^|(?<=[\s；;。，,]))\s*(?:\d{1,2}[)）]|[（(]\d{1,2}[)）]|\d{1,2}[.、](?!\d))\s*", text)
-    parts = [x for x in parts if x.strip()] if len(parts) > 2 else [x for x in text.splitlines()]
+    # numbered steps count only when the numbers run 1, 2, 3 …: "预算 10) 元" or "RFC 12." is not a list
+    found = re.finditer(r"(?:^|(?<=[\s；;。，,：:？?！!]))\s*(?:(\d{1,2})[)）]|[（(](\d{1,2})[)）]|(\d{1,2})[.、](?!\d))\s*", text)
+    marks = []
+    for m in found:                       # a number out of turn ("（1）" inside step 3) is part of the text
+        if int(next(g for g in m.groups() if g)) == len(marks) + 1:
+            marks.append(m)
+    if len(marks) >= 2:
+        lead = text[:marks[0].start()].strip()
+        parts = ([] if lead.endswith(("：", ":")) else [lead]) + [
+            text[m.end():(marks[i + 1].start() if i + 1 < len(marks) else len(text))] for i, m in enumerate(marks)]
+    else:
+        parts = [re.sub(r"^\s*[-*•]\s+", "", x) for x in text.splitlines()]
     out, seen = [], set()
     for x in parts:
         x = x.strip().strip("；;").strip()
@@ -257,7 +267,8 @@ def _tasks(con, book_id: int | None = None) -> dict[str, dict]:
     """Tasks made from articles' next steps, by their source_ref ("article:<book>:<key>")."""
     like = f"article:{book_id}:%" if book_id else "article:%"
     return {r["source_ref"]: dict(r) for r in con.execute(
-        "SELECT t.id, t.project_id, t.status, t.source_ref, t.deleted_at, p.name AS project FROM project_tasks t "
+        "SELECT t.id, t.project_id, t.status, t.source_ref, coalesce(t.deleted_at, p.deleted_at) AS deleted_at, p.name AS project "
+        "FROM project_tasks t "
         "JOIN growth_projects p ON p.id=t.project_id WHERE t.source_ref LIKE ?", (like,))}
 
 
@@ -280,11 +291,17 @@ def make_task(con, book_id: int, key: str, project_id: int) -> dict:
     if not item:
         raise ArticleError("这条行动建议已经改过了，刷新后再试")
     ref = f"article:{book_id}:{key}"
-    old = con.execute("SELECT id FROM project_tasks WHERE source_ref=?", (ref,)).fetchone()
+    old = _tasks(con, book_id).get(ref)
     try:
-        if old:
-            con.execute("UPDATE project_tasks SET deleted_at=NULL, updated_at=datetime('now') WHERE id=?", (old["id"],))
+        if old and not old["deleted_at"]:
             tid = old["id"]
+        elif old:
+            # the task was deleted, or its project was: it comes back in the project chosen now
+            if not con.execute("SELECT 1 FROM growth_projects WHERE id=? AND deleted_at IS NULL", (project_id,)).fetchone():
+                raise gs.GrowthDataError("没有这个项目")
+            tid = old["id"]
+            con.execute("UPDATE project_tasks SET project_id=?, deleted_at=NULL, updated_at=datetime('now') WHERE id=?", (project_id, tid))
+            gs._log(con, "task", tid, "restore")
         else:
             title = item["text"] if len(item["text"]) <= 300 else item["text"][:299] + "…"
             tid = gs.add_task(con, project_id, {"title": title}, source_ref=ref, commit=False)["id"]
