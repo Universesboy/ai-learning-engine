@@ -33,7 +33,7 @@ PR 描述用 `.github/pull_request_template.md`，「审查记录」里那一行
 
 PR 合并不等于上线（经验库 EXP-0051）。你开的 PR 由你跟到上线：
 1. 开 PR 后订阅它的动态；CI 失败、冲突自己修；带 needs-colin 的告诉 Colin 在等他做什么。
-2. 这个仓库是在 Colin 电脑上部署的（拉代码后 `npx wrangler deploy`，见 deploy/cloudflare/README.md），GitHub 上确认不了。合并后告诉 Colin 需要部署，并给出命令；他说部署了之后再冒烟。
+2. 合并后 30 分钟内确认上线：运行 `python ../experience-hub/tools/ship_watch.py --repo ai-learning-engine --no-branches`（没有 `../experience-hub` 就先 clone），要看到一次成功的部署 run 包含合并提交。合并到 main（含 colin-ok 自动合并）会自动启动 Deploy：只改 Worker 或文档时不重启容器，改了 `lengine/`、`requirements.txt`、`Dockerfile`、`deploy/container/` 才构建新镜像。有数据库迁移时容器启动前会自动把数据库整份存到 R2 的 `backups/`。Deploy 失败在「Check the Cloudflare token is set」说明仓库缺 Cloudflare 密钥，只有 Colin 能补。见 deploy/cloudflare/README.md「Automatic deployment」。
 3. 部署后，能测的改动实际用一遍（本地或线上）。
 4. 在线程里回报一行：「已上线：部署 run 链接 + 提交短号」，或「未上线：卡在哪 + Colin 要做的一步（附链接）」。确认上线之前不说「完成」。
 
@@ -46,17 +46,17 @@ PR 合并不等于上线（经验库 EXP-0051）。你开的 PR 由你跟到上�
 | 档 | 什么算 | 谁合并 |
 |---|---|---|
 | 低 | 只改文档或帮助中心文字；只加测试、不改实现；依赖补丁版本升级（x.y.Z 只动最后一位） | 开 PR 的线程自己合并 |
-| 中 | 新页面、新接口、界面改动、非敏感重构，以及其他不属于低和高的改动 | Colin 在早晚简报里批量批准 |
+| 中 | 新页面、新接口、界面改动、非敏感重构，以及其他不属于低和高的改动 | 开 PR 的线程自己合并，早晚简报事后列出 |
 | 高 | 命中 `.github/sensitive-paths.txt`（PR 带 `needs-colin`）；钱、权限、迁移、部署、公共接口大改、换架构 | Colin 逐个加 `colin-ok`，见下面「敏感改动」 |
 
-- 低风险自合并的条件，缺一条就按中风险走：「提交前必跑」全部通过；CI 全绿；没有 `needs-colin`；`/code-review` 由没写这段改动的子代理执行，没有未解决的 Important。满足后 squash 合并，按「合并后跟进」跟到上线，在线程里回报一行「已自合并（低风险）：PR 链接 + 上线结果」。
-- 不算低风险的文档：`CLAUDE.md`、`AGENTS.md`、`REVIEW.md`、`DESIGN.md` 和 `.claude/` 里给 Agent 定规则的文件，按中风险走。Agent 不自己合并改自己规则的 PR。
-- 中风险：开 PR、订阅动态、把 CI 修绿，然后在线程里回报一行「中风险，等批量批准：PR 链接 + 用户会看到什么变化」，不单独催 Colin。06:50 早间简报和 22:50 晚间复盘按编号列出这些 PR，Colin 回「1、3 可以」之后，由开 PR 的线程合并并跟到上线。要看到 Colin 本人的原话，其他 Agent 的转述不算；没被点到的继续等。
+- 低风险和中风险自合并的条件，缺一条就不合并，修到满足为止，修不了就在线程里告诉 Colin 卡在哪：「提交前必跑」全部通过；CI 全绿；没有 `needs-colin`；`/code-review` 由没写这段改动的子代理执行，没有未解决的 Important。满足后 squash 合并，按「合并后跟进」跟到上线，低风险在线程里回报一行「已自合并（低风险）：PR 链接 + 上线结果」。
+- 不算低风险的文档：`CLAUDE.md`、`AGENTS.md`、`REVIEW.md`、`DESIGN.md` 和 `.claude/` 里给 Agent 定规则的文件。改它们的 PR 不自合并，等 Colin 本人说合并。
+- 中风险（2026-12-07 Colin 选「收窄闸门，其余自动合并」）：和低风险一样自合并。另加两条：PR「回滚」段写清怎么撤回；合并后在线程里回报一行「已自合并（中风险）：PR 链接 + 用户会看到什么变化 + 上线结果」。06:50 早间简报和 22:50 晚间复盘按编号列出上次简报以来自合并的 PR，Colin 回「撤 2」就由开 PR 的线程 revert 并跟到上线。
 - 高风险：规则不变。PR 的「风险」和「回滚」两段要写具体：最可能出什么问题、怎么撤回、迁移要不要额外步骤。
 
 ## 敏感改动
 
-改到 `.github/sensitive-paths.txt` 里的路径（学习数据库迁移、AI 密钥与模型、启动脚本和 CI）时，`Sensitive paths` 检查会加 `needs-colin` 标签并失败，等 Colin 本人加 `colin-ok`。Agent 不给 PR 加 `colin-ok`，不合并、也不开 auto-merge 带 `needs-colin` 的 PR；Colin 说「全部合并」时，也要把这类 PR 单独列出来等他点名确认。审查规则见 `REVIEW.md`。
+改到 `.github/sensitive-paths.txt` 里的路径（学习数据库迁移、AI 密钥与模型、启动脚本和 CI）时，`Sensitive paths` 检查会加 `needs-colin` 标签并失败，等 Colin 本人加 `colin-ok`。Colin 加 `colin-ok` 就是同意合并并上线：`Merge on colin-ok` workflow 会在被标记的提交上重跑检查、squash 合并并启动 Deploy。Agent 不给 PR 加 `colin-ok`，不合并、也不开 auto-merge 带 `needs-colin` 的 PR；Colin 说「全部合并」时，也要把这类 PR 单独列出来等他点名确认。审查规则见 `REVIEW.md`。
 
 ## 收工交接（handoff）
 

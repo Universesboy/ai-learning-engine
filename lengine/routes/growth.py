@@ -55,12 +55,12 @@ def _g(fn, *args, **kw):
         raise HTTPException(404, "没有这条记录")
 
 
-GROWTH_ENTITIES = ("goal", "skill", "project", "task", "review")
+GROWTH_ENTITIES = ("goal", "skill", "project", "task", "review", "resource")
 
 
 @router.get("/api/growth/data")
-def growth_data():
-    return growth_store.snapshot(core.con)
+def growth_data(archived: bool = False):
+    return growth_store.snapshot(core.con, archived)
 
 
 @router.get("/api/growth/import-md")
@@ -113,6 +113,16 @@ def growth_skill_assess(skill_id: int, body: Assessment):
     """A confirmed assessment by the learner (an AI proposal reaches here only through the learner's OK)."""
     return _g(growth_store.assess, core.con, skill_id, body.level, body.evidence_type, evidence_kind=body.evidence_kind,
               evidence_id=body.evidence_id, note=body.note, assessed_on=body.assessed_on)
+
+
+@router.post("/api/growth/resources")
+def growth_resource_create(body: dict):
+    return _g(growth_store.create_resource, core.con, body)
+
+
+@router.patch("/api/growth/resources/{resource_id}")
+def growth_resource_update(resource_id: int, body: dict):
+    return _g(growth_store.update_resource, core.con, resource_id, body)
 
 
 @router.post("/api/growth/projects")
@@ -219,6 +229,17 @@ def growth_journal(body: JournalEntry):
         except notes.NoteError as e:
             raise growth_store.GrowthDataError(str(e))
     return _g(run)
+
+
+@router.get("/api/growth/journal")
+def growth_journal_list(kind: str = "journal", q: str = "", tag: str | None = None):
+    return _g(growth_store.list_journal, core.con, kind, q, tag)
+
+
+@router.get("/api/growth/week")
+def growth_week(start: str, tz: int = 0):
+    """What the records show for the week starting on this Monday; tz is the browser's offset from UTC in minutes."""
+    return _g(growth_store.week_evidence, core.con, start, tz)
 
 
 class GrowthLink(BaseModel):

@@ -84,11 +84,37 @@ def test_v13_to_v14_adds_growth_tables_and_keeps_notes(tmp_path):
     con.execute("INSERT INTO notes(id,book_id,body) VALUES (1,1,'我的想法')")
     con.close()
     con = db.connect(p)
-    assert con.execute("PRAGMA user_version").fetchone()[0] == 14
+    assert con.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
     note = con.execute("SELECT body, kind, review_id FROM notes WHERE id=1").fetchone()
     assert tuple(note) == ("我的想法", None, None)  # an old note stays a plain note
     for t in ("growth_goals", "growth_skills", "skill_assessments", "growth_projects", "project_tasks",
               "project_results", "reading_reviews", "growth_changes", "ai_suggestions"):
         assert con.execute(f"SELECT count(*) FROM {t}").fetchone()[0] == 0
     assert list(tmp_path.glob("engine.db.bak-v13-*"))
+    con.close()
+
+
+def test_v14_to_v15_adds_resources_and_keeps_growth_rows(tmp_path):
+    """Migration 15 (学习资源): a v14 database keeps its goals, skills and assessments exactly, and is backed up first."""
+    p = tmp_path / "engine.db"
+    con = sqlite3.connect(p)
+    con.isolation_level = None
+    con.executescript(db.BASE_SCHEMA)
+    for i in range(14):
+        con.execute("BEGIN")
+        db.MIGRATIONS[i](con)
+        con.execute(f"PRAGMA user_version = {i + 1}")
+        con.execute("COMMIT")
+    con.execute("INSERT INTO books(id,title) VALUES (1,'b')")
+    con.execute("INSERT INTO growth_goals(id,horizon,title) VALUES (1,'short','假目标')")
+    con.execute("INSERT INTO growth_skills(id,name) VALUES (1,'Alpha')")
+    con.execute("INSERT INTO skill_assessments(skill_id,level,evidence_type) VALUES (1,2,'self')")
+    before = {t: con.execute(f"SELECT * FROM {t}").fetchall() for t in ("books", "growth_goals", "growth_skills", "skill_assessments")}
+    con.close()
+    con = db.connect(p)
+    assert con.execute("PRAGMA user_version").fetchone()[0] == 15
+    for t, rows in before.items():
+        assert [tuple(r) for r in con.execute(f"SELECT * FROM {t}")] == rows
+    assert con.execute("SELECT count(*) FROM growth_resources").fetchone()[0] == 0
+    assert list(tmp_path.glob("engine.db.bak-v14-*"))
     con.close()
