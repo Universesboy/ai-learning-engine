@@ -68,7 +68,7 @@ def test_migration_adds_tables_and_keeps_old_rows(tmp_path):
     notes.create(c, "旧想法")
     c.close()
     c = db.connect(p)  # re-open: nothing migrates again
-    assert c.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 16
+    assert c.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 17
     assert c.execute("SELECT count(*) FROM books").fetchone()[0] == 1
     n = c.execute("SELECT kind, review_id, body FROM notes").fetchone()
     assert (n["kind"], n["review_id"], n["body"]) == (None, None, "旧想法")

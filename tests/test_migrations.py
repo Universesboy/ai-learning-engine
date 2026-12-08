@@ -112,7 +112,7 @@ def test_v14_to_v15_adds_resources_and_keeps_growth_rows(tmp_path):
     before = {t: con.execute(f"SELECT * FROM {t}").fetchall() for t in ("books", "growth_goals", "growth_skills", "skill_assessments")}
     con.close()
     con = db.connect(p)
-    assert con.execute("PRAGMA user_version").fetchone()[0] == 16
+    assert con.execute("PRAGMA user_version").fetchone()[0] == 17
     for t, rows in before.items():
         assert [tuple(r) for r in con.execute(f"SELECT * FROM {t}")] == rows
     assert con.execute("SELECT count(*) FROM growth_resources").fetchone()[0] == 0

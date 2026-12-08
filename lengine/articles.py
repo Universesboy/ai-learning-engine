@@ -276,6 +276,8 @@ def _view(r: dict, tasks: dict[str, dict] | None = None) -> dict:
     r["kinds"], r["lenses"] = json.loads(r.get("kinds") or "[]"), json.loads(r.get("lenses") or "[]")
     r["status"] = r.get("status") or "unread"
     r["status_label"] = STATUS[r["status"]]
+    ref = r.pop("origin_ref", None) or ""
+    r["notion_url"] = f"https://www.notion.so/{ref[7:]}" if re.fullmatch(r"notion:[0-9a-f]{32}", ref) else None
     r["action_items"] = action_items(r.get("actions"))
     for it in r["action_items"]:
         t = (tasks or {}).get(f"article:{r['id']}:{it['key']}")
@@ -318,7 +320,7 @@ def make_task(con, book_id: int, key: str, project_id: int) -> dict:
 
 _SELECT = ("SELECT b.id, b.title, b.author, b.external_url AS url, b.created_at, b.page_count, m.kinds, m.lenses, m.published_on, "
            "m.collected_on, m.conclusion, m.actions, m.source_check, m.status, m.read_at, m.falsify, m.due_on, m.outcome, m.score, "
-           "m.origin, m.deleted_at FROM books b LEFT JOIN article_meta m ON m.book_id=b.id WHERE b.source_type='article'")
+           "m.origin, m.origin_ref, m.origin_changed_at, m.deleted_at FROM books b LEFT JOIN article_meta m ON m.book_id=b.id WHERE b.source_type='article'")
 
 
 def get(con, book_id: int) -> dict:
@@ -411,7 +413,7 @@ _META = ("kinds", "lenses", "published_on", "collected_on", "conclusion", "actio
          "outcome", "score", "origin", "origin_ref")
 
 
-def _write_meta(con, book_id: int, a: dict, fresh: bool) -> None:
+def _write_meta(con, book_id: int, a: dict, fresh: bool) -> bool:
     """Files an article. On a row that exists only fields that are still empty are filled (an import never
     replaces what is there), and the reading status is left alone."""
     vals = {k: (json.dumps(a[k], ensure_ascii=False) if k in ("kinds", "lenses") else a.get(k)) for k in _META}
@@ -419,12 +421,13 @@ def _write_meta(con, book_id: int, a: dict, fresh: bool) -> None:
         con.execute(f"INSERT INTO article_meta(book_id, status, read_at, {', '.join(_META)}) VALUES (?,?,?,{','.join('?' * len(_META))})",
                     (book_id, a["status"], datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S") if a["status"] in ("read", "practiced") else None,
                      *vals.values()))
-        return
+        return False
     now = dict(con.execute("SELECT * FROM article_meta WHERE book_id=?", (book_id,)).fetchone())
     fill = {k: v for k, v in vals.items() if v not in (None, "[]") and now[k] in (None, "", "[]")}
     if fill:
         con.execute(f"UPDATE article_meta SET {', '.join(k + '=?' for k in fill)}, updated_at=datetime('now') WHERE book_id=?",
                     (*fill.values(), book_id))
+    return bool(fill)
 
 
 def _existing(con, a: dict) -> int | None:
@@ -462,7 +465,7 @@ def save(con, data_dir: Path, raw: dict) -> dict:
         has = con.execute("SELECT 1 FROM article_meta WHERE book_id=?", (book_id,)).fetchone()
         if a["origin_ref"] and con.execute("SELECT 1 FROM article_meta WHERE origin_ref=? AND book_id<>?", (a["origin_ref"], book_id)).fetchone():
             a["origin_ref"] = None
-        _write_meta(con, book_id, a, fresh=not has)
+        filled = _write_meta(con, book_id, a, fresh=not has)
         con.commit()
     except gs.GrowthDataError as e:
         con.rollback()
@@ -470,7 +473,7 @@ def save(con, data_dir: Path, raw: dict) -> dict:
     except Exception:
         con.rollback()
         raise
-    return {"book_id": book_id, "created": created}
+    return {"book_id": book_id, "created": created, "filled": filled and not created}
 
 
 def import_items(con, data_dir: Path, items: list[dict], dry_run: bool = True) -> dict:
@@ -548,6 +551,14 @@ def update(con, book_id: int, changes: dict) -> dict:
     if sets:
         con.execute(f"UPDATE article_meta SET {', '.join(k + '=?' for k in sets)}, updated_at=datetime('now') WHERE book_id=?",
                     (*sets.values(), book_id))
+    con.commit()
+    return get(con, book_id)
+
+
+def seen_change(con, book_id: int) -> dict:
+    """The reader has seen that the Notion page's text changed: the mark goes until it changes again."""
+    get(con, book_id)
+    con.execute("UPDATE article_meta SET origin_changed_at=NULL WHERE book_id=?", (book_id,))
     con.commit()
     return get(con, book_id)
 

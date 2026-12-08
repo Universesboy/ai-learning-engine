@@ -39,12 +39,17 @@ export class Engine extends Container<Env> {
 
   constructor(ctx: DurableObjectState<{}>, env: Env) {
     super(ctx, env);
+    // optional secrets (not in wrangler.jsonc's required list, so absent from the generated Env type)
+    const optional = env as unknown as { NOTION_TOKEN?: string; NOTION_ARTICLES_SOURCE?: string };
     this.envVars = {
       CLAUDE_API_KEY: env.CLAUDE_API_KEY,
       R2_BUCKET: env.R2_BUCKET,
       R2_ACCOUNT_ID: env.R2_ACCOUNT_ID,
       R2_ACCESS_KEY_ID: env.R2_ACCESS_KEY_ID,
       R2_SECRET_ACCESS_KEY: env.R2_SECRET_ACCESS_KEY,
+      // optional: the Notion → 文章 sync reads the article database with this token (lengine/notion_sync.py)
+      ...(optional.NOTION_TOKEN ? { NOTION_TOKEN: optional.NOTION_TOKEN } : {}),
+      ...(optional.NOTION_ARTICLES_SOURCE ? { NOTION_ARTICLES_SOURCE: optional.NOTION_ARTICLES_SOURCE } : {}),
     };
   }
 
