@@ -27,7 +27,7 @@ const shift = (start: string, days: number) => { const d = parse(start); d.setDa
 
 /** What the records show for the week. Only counts and titles of real rows; an empty week says so. */
 function EvidenceBlock({ start }: { start: string }) {
-  const { data: ev, error, reload } = useApi<Evidence>(`/growth/week?start=${start}&tz=${-new Date().getTimezoneOffset()}`)
+  const { data: ev, error, reload } = useApi<Evidence>(`/growth/week?start=${start}&tz=${-parse(start).getTimezoneOffset()}`)
   if (error) return <ErrorBox message={error} retry={reload} />
   if (!ev) return <Skeleton h={120} />
   const nothing = !ev.reviews.length && !ev.tasks.length && !ev.results.length && !ev.assessments.length && !ev.notes && !ev.reflections && !ev.journal
@@ -52,20 +52,34 @@ function EvidenceBlock({ start }: { start: string }) {
 
 const PROMPT = '这周真正理解了什么；用上了什么；项目有什么结果；卡在哪；下周最该做的 1 到 3 件事'
 
+/** The box for one week's review. Rendered with key={start}, so each week reads and keeps its own draft. */
+function WeekForm({ start, again, onSaved }: { start: string; again: boolean; onSaved: () => Promise<void> }) {
+  const [body, setBody] = useDraft(`growth-draft:weekly:${start}`)
+  const { busy, error: saveErr, run } = useSave()
+  const send = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!body.trim()) return
+    if (await run(async () => { await post('/growth/journal', { body, kind: 'weekly', title: start }); await onSaved() })) setBody('')
+  }
+  return (
+    <form className="g-form" onSubmit={send}>
+      <textarea className="textarea" aria-label="写这一周的回顾" placeholder={PROMPT} value={body} onChange={e => setBody(e.target.value)} />
+      {saveErr && <p className="error g-form-err" role="alert">{saveErr}</p>}
+      <div className="row g-form-actions">
+        <button className="btn small primary" type="submit" disabled={busy || !body.trim()}>{busy ? '正在保存……' : again ? '再记一条' : '保存回顾'}</button>
+        {body && !busy && <span className="faint">草稿已存在这台设备上</span>}
+      </div>
+    </form>
+  )
+}
+
 /** 周复盘: the week's evidence from the records, then the learner's own review of it. */
 export function Weekly({ p }: { p: TabProps }) {
   const thisWeek = monday()
   const [start, setStart] = useState(thisWeek)
   const { rows, error, reload } = useEntries('weekly')
-  const [body, setBody] = useDraft(`growth-draft:weekly:${start}`)
-  const { busy, error: saveErr, run } = useSave()
   const mine = (rows ?? []).filter(e => e.title === start)
   const weeks = [...new Set((rows ?? []).map(e => e.title).filter(Boolean))] as string[]
-  const send = async (e: FormEvent) => {
-    e.preventDefault()
-    if (!body.trim()) return
-    if (await run(async () => { await post('/growth/journal', { body, kind: 'weekly', title: start }); await reload() })) { setBody(''); p.toast('周复盘已保存') }
-  }
   return (
     <div className="g-review">
       <div className="row g-week-nav">
@@ -79,14 +93,7 @@ export function Weekly({ p }: { p: TabProps }) {
         {error ? <ErrorBox message={error} retry={reload} /> : !rows ? <Skeleton h={80} />
           : mine.length ? mine.map(e => <EntryCard key={`${e.id}:${e.version}`} e={e} p={p} onChanged={reload} hideTitle />)
           : <p className="faint">这一周还没有写回顾。</p>}
-        <form className="g-form" key={start} onSubmit={send}>
-          <textarea className="textarea" aria-label="写这一周的回顾" placeholder={PROMPT} value={body} onChange={e => setBody(e.target.value)} />
-          {saveErr && <p className="error g-form-err" role="alert">{saveErr}</p>}
-          <div className="row g-form-actions">
-            <button className="btn small primary" type="submit" disabled={busy || !body.trim()}>{busy ? '正在保存……' : mine.length ? '再记一条' : '保存回顾'}</button>
-            {body && !busy && <span className="faint">草稿已存在这台设备上</span>}
-          </div>
-        </form>
+        <WeekForm key={start} start={start} again={mine.length > 0} onSaved={async () => { await reload(); p.toast('周复盘已保存') }} />
       </section>
       {weeks.filter(w => w !== start).length > 0 && (
         <div className="chips" role="group" aria-label="写过回顾的周">

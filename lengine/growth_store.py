@@ -695,7 +695,8 @@ def list_journal(con, kind: str = "journal", q: str = "", tag: str | None = None
 def week_evidence(con, start, tz_minutes: int = 0) -> dict:
     """What the records show for one week (Monday to Sunday), counted from rows only: nothing here is written by a
     model. Timestamps are stored in UTC, so tz_minutes (the learner's offset, e.g. -420) decides which day they
-    fall on; plain dates (read on, assessed on, recorded on) are compared as written."""
+    fall on; plain dates (read on, assessed on, recorded on, a task's done_at) are compared as written. done_at is
+    the server's day (UTC in the container), so a task finished near midnight can land on the neighbouring day."""
     start = _monday(start)
     if not isinstance(tz_minutes, int) or abs(tz_minutes) > 14 * 60:
         raise GrowthDataError("时区不对")
