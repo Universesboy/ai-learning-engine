@@ -1,0 +1,128 @@
+"""跨文章关联: suggestions pair texts the learner already has, nothing is linked until they accept, and a dismissed
+pair is not offered again. All data is made up; vectors come from the deterministic fake embedder."""
+import importlib
+
+import pytest
+from fastapi.testclient import TestClient
+
+from lengine import annotations, db, embed, growth_related as gr, growth_store as gs
+from tests.fake_llm import FakeEmbedder
+
+
+@pytest.fixture
+def con():
+    c = db.connect(":memory:")
+    db.migrate(c)
+    return c
+
+
+def _readings(con, tmp_path):
+    a = gs.create_review(con, gs.add_article(con, tmp_path, title="假文章甲", text="正文甲")["book_id"])
+    b = gs.create_review(con, gs.add_article(con, tmp_path, title="假文章乙", text="正文乙")["book_id"])
+    c = gs.create_review(con, gs.add_article(con, tmp_path, title="假文章丙", text="正文丙")["book_id"])
+    return a, b, c
+
+
+def test_suggestions_pair_real_texts_and_wait_for_the_learner(con, tmp_path):
+    a, b, c = _readings(con, tmp_path)
+    emb = FakeEmbedder()
+    assert gr.suggest(con, a["id"], embedder=emb)["items"] == []                     # nothing written yet: nothing suggested
+    na = gs.add_review_note(con, a["id"], "前十个客户要一个一个亲手找来")
+    gs.add_review_note(con, a["id"], "完全无关的一句话abcdefg")
+    hb = annotations.create(con, kind="highlight", anchor={}, quote="前十个客户要一个一个亲手找来", book_id=b["book_id"], page=3)
+    gs.add_review_note(con, c["id"], "定价先于产品xyz", kind="reflection")
+    got = gr.suggest(con, a["id"], embedder=emb)
+    assert got["available"] and [i["review_id"] for i in got["items"]] == [b["id"]]   # 丙 is not close: not offered
+    it = got["items"][0]
+    assert (it["mine"]["kind"], it["mine"]["id"], it["mine"]["label"]) == ("note", na["id"], "我的笔记")
+    assert (it["theirs"]["kind"], it["theirs"]["id"], it["theirs"]["page"]) == ("annotation", hb["id"], 3)
+    assert it["mine"]["text"] == it["theirs"]["text"] == "前十个客户要一个一个亲手找来" and it["score"] >= gr.MIN_SCORE
+    assert gs.review(con, a["id"])["links"] == []                                    # looking links nothing
+    with pytest.raises(gs.GrowthDataError):                                          # a text that is not that reading's
+        gr.decide(con, a["id"], b["id"], "accept", {"kind": "note", "id": 999}, {"kind": "annotation", "id": hb["id"]})
+    done = gr.decide(con, a["id"], b["id"], "accept", {"kind": "note", "id": na["id"]}, {"kind": "annotation", "id": hb["id"]})
+    link = gs.review(con, a["id"])["links"][0]
+    assert done["status"] == "accepted" and (link["kind"], link["ref_id"], link["origin"]) == ("review", b["id"], "suggested")
+    assert "前十个客户要一个一个亲手找来" in link["note"] and "假文章乙" in link["note"]   # the tie says what it rests on
+    assert gr.suggest(con, a["id"], embedder=emb)["items"] == []                     # already tied: not offered again
+    assert gr.suggest(con, b["id"], embedder=emb)["items"] == []                     # ... from the other side either
+    gs.unlink(con, link["id"])
+    assert [i["review_id"] for i in gr.suggest(con, a["id"], embedder=emb)["items"]] == [b["id"]]
+    assert gr.decide(con, b["id"], a["id"], "dismiss")["status"] == "dismissed"
+    assert gr.suggest(con, a["id"], embedder=emb)["items"] == [] and gs.review(con, a["id"])["links"] == []
+    assert con.execute("SELECT count(*) FROM ai_suggestions WHERE kind='link'").fetchone()[0] == 2   # one accepted, one dismissed
+
+
+def test_suggestions_follow_edits_and_deletes(con, tmp_path):
+    from lengine import notes
+    a, b, _ = _readings(con, tmp_path)
+    emb = FakeEmbedder()
+    na = gs.add_review_note(con, a["id"], "渠道要先选一个集中打")
+    nb = gs.add_review_note(con, b["id"], "渠道要先选一个集中打")
+    assert len(gr.suggest(con, a["id"], embedder=emb)["items"]) == 1
+    notes.update(con, nb["id"], body="改成了别的内容qwerty")                           # an edit re-embeds
+    assert gr.suggest(con, a["id"], embedder=emb)["items"] == []
+    notes.update(con, nb["id"], body="渠道要先选一个集中打")
+    notes.set_deleted(con, na["id"], True)                                           # a deleted note is no basis
+    assert gr.suggest(con, a["id"], embedder=emb)["items"] == []
+    notes.set_deleted(con, na["id"], False)
+    gs.set_deleted(con, "review", b["id"], True)                                     # nor is a deleted reading
+    assert gr.suggest(con, a["id"], embedder=emb)["items"] == []
+    with pytest.raises(gs.GrowthDataError):
+        gr.decide(con, a["id"], b["id"], "dismiss")
+    with pytest.raises(gs.GrowthDataError):
+        gr.decide(con, a["id"], a["id"], "dismiss")
+
+    class Broken:
+        def passages(self, texts):
+            raise RuntimeError("no model")
+    gs.set_deleted(con, "review", b["id"], False)
+    gs.add_review_note(con, b["id"], "一条还没有向量的新笔记")
+    assert gr.suggest(con, a["id"], embedder=Broken())["available"] is False          # says so, instead of "nothing related"
+
+
+def test_related_api(tmp_path, monkeypatch):
+    monkeypatch.setenv("ENGINE_DATA", str(tmp_path))
+    import lengine.api as api
+    importlib.reload(api)
+    embed.set_embedder(FakeEmbedder())
+    c = TestClient(api.app)
+    ids = []
+    for t in ("假文章甲", "假文章乙"):
+        r = c.post("/api/growth/reviews", json={"title": t, "text": "正文" + t}).json()
+        ids.append(r["id"])
+        n = c.post(f"/api/growth/reviews/{r['id']}/notes", json={"body": "同一句判断同一句判断"}).json()
+        ids.append(n["id"])
+    ra, na, rb, nb = ids
+    got = c.get(f"/api/growth/reviews/{ra}/related").json()
+    assert [i["review_id"] for i in got["items"]] == [rb]
+    body = {"other_id": rb, "action": "accept", "mine": {"kind": "note", "id": na}, "theirs": {"kind": "note", "id": nb}}
+    assert c.post(f"/api/growth/reviews/{ra}/related", json={**body, "action": "x"}).status_code == 422
+    assert c.post(f"/api/growth/reviews/{ra}/related", json=body).json()["status"] == "accepted"
+    assert c.get(f"/api/growth/reviews/{rb}").json()["links"][0]["ref_id"] == ra
+    assert c.get(f"/api/growth/reviews/{ra}/related").json()["items"] == []
+    assert c.get("/api/growth/reviews/999/related").status_code == 404
+
+
+def test_accept_never_overwrites_the_learners_own_link(con, tmp_path):
+    a, b, _ = _readings(con, tmp_path)
+    emb = FakeEmbedder()
+    na = gs.add_review_note(con, a["id"], "渠道要先选一个集中打")
+    hb = annotations.create(con, kind="highlight", anchor={}, quote="短", text="渠道要先选一个集中打", book_id=b["book_id"], page=2)
+    it = gr.suggest(con, a["id"], embedder=emb)["items"][0]
+    assert it["theirs"]["text"] == "短\n我的批注：渠道要先选一个集中打"               # what is shown is what was compared
+    mine, theirs = {"kind": "note", "id": na["id"]}, {"kind": "annotation", "id": hb["id"]}
+    own = gs.link(con, "review", b["id"], "review", a["id"], note="我自己写的理由")    # by hand, the other way round
+    with pytest.raises(gs.GrowthDataError):                                          # a stale suggestion cannot touch it
+        gr.decide(con, a["id"], b["id"], "accept", mine, theirs)
+    gs.unlink(con, own["id"])
+    back = gr.decide(con, a["id"], b["id"], "accept", mine, theirs)["link"]
+    assert (back["id"], back["note"], back["origin"]) == (own["id"], "我自己写的理由", "user")
+    assert con.execute("SELECT count(*) FROM links WHERE a_kind='review' AND b_kind='review'").fetchone()[0] == 1
+    gs.unlink(con, own["id"])
+    gr.decide(con, a["id"], b["id"], "dismiss")
+    gr.decide(con, b["id"], a["id"], "dismiss")                                      # twice is remembered once
+    assert con.execute("SELECT count(*) FROM ai_suggestions WHERE status='dismissed'").fetchone()[0] == 1
+    again = gs.create_review(con, a["book_id"])                                      # a second reading of the same source
+    with pytest.raises(gs.GrowthDataError):
+        gr.decide(con, a["id"], again["id"], "dismiss")

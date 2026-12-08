@@ -15,7 +15,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import (annotations, assistant, crossbook, daily, dashboard, db, growth, growth_store, ingest, insights, knowledge, maintenance, mastery, media, notes, pipeline, recall, records,
+from . import (annotations, assistant, crossbook, daily, dashboard, db, growth, growth_related, growth_store, ingest, insights, knowledge, maintenance, mastery, media, notes, pipeline, recall, records,
                practice, profile, reader, relations, shelf, teacher, transcribe, visuals)
 from . import growth_import as growth_md
 from .llm import cost_usd, make_llm
@@ -948,6 +948,24 @@ def growth_review_note(review_id: int, body: ReviewNote):
         except notes.NoteError as e:
             raise growth_store.GrowthDataError(str(e))
     return _g(run)
+
+
+class RelatedDecision(BaseModel):
+    other_id: int
+    action: str                # accept or dismiss
+    mine: dict | None = None   # {kind, id} of the text on this reading's side
+    theirs: dict | None = None
+
+
+@app.get("/api/growth/reviews/{review_id}/related")
+def growth_review_related(review_id: int):
+    """Other readings with a note or highlight close to one of this reading's (local embedding model, no paid AI)."""
+    return _g(growth_related.suggest, con, review_id)
+
+
+@app.post("/api/growth/reviews/{review_id}/related")
+def growth_review_related_decide(review_id: int, body: RelatedDecision):
+    return _g(growth_related.decide, con, review_id, body.other_id, body.action, body.mine, body.theirs)
 
 
 class JournalEntry(BaseModel):

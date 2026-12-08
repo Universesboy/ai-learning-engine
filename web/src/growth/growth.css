@@ -101,6 +101,13 @@
 .g-res.s-done .g-res-title > span:first-child { color: var(--ink-2); }
 .g-res-body { margin: 6px 0 4px 116px; display: grid; gap: 6px; overflow-wrap: anywhere; }
 .g-res-links { display: flex; gap: 4px 14px; flex-wrap: wrap; }
+/* ---- readings with close content ---- */
+.g-rel { padding: 12px 0; border-top: 1px solid var(--line); display: grid; gap: 8px; }
+.g-rel-head { justify-content: space-between; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; }
+.g-rel-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.g-rel-side { display: grid; gap: 4px; align-content: start; min-width: 0; }
+.g-rel-side blockquote { margin: 0; padding: 2px 12px; border-left: 3px solid var(--line-strong); color: var(--ink-2); line-height: 1.7; overflow-wrap: anywhere; white-space: pre-wrap; max-height: 12.5em; overflow: auto; }
+.g-rel-open { font-size: 13px; }
 /* ---- links, journal, weekly review ---- */
 .g-link-list { list-style: none; padding: 0 !important; margin: 4px 0 0 !important; display: grid; }
 .g-link-list li { display: flex; align-items: baseline; gap: 4px 10px; flex-wrap: wrap; padding: 6px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
@@ -160,6 +167,7 @@
   .g-res-main .g-task-status { grid-column: auto; grid-row: 2; }
   .g-res-title { min-height: 40px; }
   .g-res-body { margin-left: 0; }
+  .g-rel-pair { grid-template-columns: minmax(0, 1fr); }
   .g-journal-meta { grid-template-columns: minmax(0, 1fr); }
   .g-journal-meta .input { font-size: 16px; }
   .g-week-nav .btn, .g-link-list .btn { height: 40px; }
