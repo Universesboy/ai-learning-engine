@@ -211,8 +211,10 @@ function DueList({ onChanged, toast }: { onChanged: () => void; toast: (t: strin
     try {
       await patch(`/articles/${a.id}`, { outcome })
       const note = (why[a.id] ?? '').trim()
-      if (note) await post('/notes', { body: `预测结果：${outcome}。${note}`, book_id: a.id })
-      reload(); onChanged(); toast(`记下了：${outcome}`)
+      let saved = true
+      if (note) await post('/notes', { body: `预测结果：${outcome}。${note}`, book_id: a.id }).catch(() => { saved = false })
+      toast(saved ? `记下了：${outcome}` : `结果记下了（${outcome}），但那句说明没存上，可以到文章里补一条笔记`)
+      reload(); onChanged()
     } catch (e: any) { toast(e.message) } finally { setBusy(false) }
   }
   return (
@@ -224,7 +226,7 @@ function DueList({ onChanged, toast }: { onChanged: () => void; toast: (t: strin
           <p className="faint">到期日 {a.due_on}</p>
           {a.falsify && <p className="art-sum">当时写的判断标准：{a.falsify}</p>}
           <input value={why[a.id] ?? ''} onChange={e => setWhy({ ...why, [a.id]: e.target.value })} placeholder="一句话说明（可以不填，会记成这篇文章的笔记）" aria-label={`「${a.title}」的结果说明`} />
-          <div className="row">
+          <div className="row" role="group" aria-label={`「${a.title}」的预测结果`}>
             {['应验', '证伪', '到期未决'].map(o => <button key={o} className="btn small" disabled={busy} onClick={() => settle(a, o)}>{o}</button>)}
           </div>
         </div>
@@ -268,7 +270,7 @@ export default function Articles() {
       {error && d && <p className="error" role="alert">没能刷新列表：{error} <button className="btn small" onClick={reload}>重试</button></p>}
       {!d ? <Skeleton h={160} /> : (
         <>
-          {!removed && d.facets.due > 0 && <DueList onChanged={reload} toast={setToast} />}
+          {!removed && d.facets.due > 0 && <DueList key={d.facets.due} onChanged={reload} toast={setToast} />}
           <div className="art-tools">
             <input className="art-search" type="search" value={typed} onChange={e => setTyped(e.target.value)} placeholder="搜标题、作者、结论和正文" aria-label="搜索文章" />
             <div className="chips" role="toolbar" aria-label="按阅读状态筛选">
