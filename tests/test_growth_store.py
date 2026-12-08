@@ -512,3 +512,13 @@ def test_skill_gaps_follow_the_records(con, tmp_path):
     assert (g["readings"], g["projects"]) == (1, 1)
     assert gs.skill_gaps(con) == gs.skill_gaps(con) and gs.snapshot(con)["gaps"][0]["name"] == "Beta"
     assert gs.skill(con, a["id"])["level"] is None                                   # reading the gaps writes nothing
+    gs.set_deleted(con, "review", rv["id"], True)                                     # a deleted or archived record is no evidence
+    gs.set_archived(con, "project", p["id"], True)
+    g = gs.skill_gaps(con)[0]
+    assert [x["code"] for x in g["gaps"]] == ["no_reading", "no_project"] and (g["readings"], g["projects"]) == (0, 0)
+    gs.set_deleted(con, "review", rv["id"], False)
+    gs.set_archived(con, "project", p["id"], False)
+    gs.assess(con, b["id"], 3, "self")                                               # the latest assessment is what counts
+    assert [x["code"] for x in gs.skill_gaps(con)[0]["gaps"]] == ["self_only"]
+    gs.create_resource(con, {"title": "只有深入", "skill_id": a["id"], "tier": "deep"})
+    assert "no_essential" in [x["code"] for x in gs.skill_gaps(con)[1]["gaps"]]

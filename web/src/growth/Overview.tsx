@@ -78,7 +78,7 @@ function Gaps({ gaps, tiers, go, onChanged }: { gaps: SkillGap[]; tiers: Snapsho
               <span className="g-tag">{FOCUS_ZH[g.focus]}</span>
               <span className="g-list-main">{g.name}</span>
               {g.gaps.length ? <span className="muted">记录里还缺：{g.gaps.map(x => x.text).join('；')}。</span>
-                : <span className="faint">按现有规则没有发现缺口：有带证据的评估、必读已读完、有关联的阅读和项目。</span>}
+                : <span className="faint">按现有规则没有发现缺口。</span>}
               {r ? (
                 <span className="g-gap-next">
                   <span>{r.status === 'doing' ? '正在学' : '下一步学'}：<b>{r.title}</b><span className="faint">（{tiers[r.tier]}{r.author ? ` · ${r.author}` : ''}{r.format ? ` · ${r.format}` : ''}）</span></span>

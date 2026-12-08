@@ -812,22 +812,25 @@ def skill_gaps(con) -> list[dict]:
     nothing is recorded, never that nothing was done."""
     out = []
     resources = list_resources(con)
+    live = {"review": {r[0] for r in con.execute("SELECT id FROM reading_reviews WHERE deleted_at IS NULL")},
+            "project": {r[0] for r in con.execute("SELECT id FROM growth_projects WHERE deleted_at IS NULL AND archived_at IS NULL")}}
     for s in [x for x in list_skills(con) if x["focus"] in ("active", "next")]:
         links = links_of(con, "skill", s["id"])
         mine = [r for r in resources if r["skill_id"] == s["id"]]
         essential = [r for r in mine if r["tier"] == "essential"]
         todo = [r for r in mine if r["status"] != "done"]
         nxt = next((r for r in todo if r["status"] == "doing"), todo[0] if todo else None)
-        proven = con.execute("SELECT count(*) FROM skill_assessments WHERE skill_id=? AND evidence_type <> 'self'", (s["id"],)).fetchone()[0]
-        readings = sum(1 for l in links if l["kind"] == "review")
-        projects = sum(1 for l in links if l["kind"] == "project")
+        readings = sum(1 for l in links if l["kind"] == "review" and l["ref_id"] in live["review"])   # a deleted one keeps its link
+        projects = sum(1 for l in links if l["kind"] == "project" and l["ref_id"] in live["project"])
         gaps = []
         if not s["level"]:
             gaps.append({"code": "unassessed", "text": "还没有评估过"})
-        elif not proven:
+        elif s["evidence_type"] == "self":   # the level shown rests on the latest assessment
             gaps.append({"code": "self_only", "text": "等级只有自评，没有主动回忆、练习、项目或真实反馈的证据"})
         if not mine:
             gaps.append({"code": "no_resources", "text": "还没有列学习资源"})
+        elif not essential:
+            gaps.append({"code": "no_essential", "text": "资源里没有标为必读的"})
         elif any(r["status"] != "done" for r in essential):
             gaps.append({"code": "essential_unread", "text": f"必读资源读完 {sum(r['status'] == 'done' for r in essential)}/{len(essential)}"})
         if not readings:
