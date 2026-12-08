@@ -806,6 +806,45 @@ TABLES = {"goal": "growth_goals", "skill": "growth_skills", "project": "growth_p
           "review": "reading_reviews", "resource": "growth_resources"}
 
 
+def skill_gaps(con) -> list[dict]:
+    """For each skill in focus (active first, then next): what the records do not show yet, and the next resource
+    to study. Fixed rules over rows, no model: the same records always give the same answer. A count of 0 means
+    nothing is recorded, never that nothing was done."""
+    out = []
+    resources = list_resources(con)
+    live = {"review": {r[0] for r in con.execute("SELECT id FROM reading_reviews WHERE deleted_at IS NULL")},
+            "project": {r[0] for r in con.execute("SELECT id FROM growth_projects WHERE deleted_at IS NULL AND archived_at IS NULL")}}
+    for s in [x for x in list_skills(con) if x["focus"] in ("active", "next")]:
+        links = links_of(con, "skill", s["id"])
+        mine = [r for r in resources if r["skill_id"] == s["id"]]
+        essential = [r for r in mine if r["tier"] == "essential"]
+        todo = [r for r in mine if r["status"] != "done"]
+        nxt = next((r for r in todo if r["status"] == "doing"), todo[0] if todo else None)
+        readings = sum(1 for l in links if l["kind"] == "review" and l["ref_id"] in live["review"])   # a deleted one keeps its link
+        projects = sum(1 for l in links if l["kind"] == "project" and l["ref_id"] in live["project"])
+        gaps = []
+        if not s["level"]:
+            gaps.append({"code": "unassessed", "text": "还没有评估过"})
+        elif s["evidence_type"] == "self":   # the level shown rests on the latest assessment
+            gaps.append({"code": "self_only", "text": "等级只有自评，没有主动回忆、练习、项目或真实反馈的证据"})
+        if not mine:
+            gaps.append({"code": "no_resources", "text": "还没有列学习资源"})
+        elif not essential:
+            gaps.append({"code": "no_essential", "text": "资源里没有标为必读的"})
+        elif any(r["status"] != "done" for r in essential):
+            gaps.append({"code": "essential_unread", "text": f"必读资源读完 {sum(r['status'] == 'done' for r in essential)}/{len(essential)}"})
+        if not readings:
+            gaps.append({"code": "no_reading", "text": "没有关联到这项能力的阅读复盘"})
+        if not projects:
+            gaps.append({"code": "no_project", "text": "没有关联到这项能力的实战项目"})
+        out.append({"skill_id": s["id"], "name": s["name"], "focus": s["focus"], "level": s["level"], "gaps": gaps,
+                    "resources": {"total": len(mine), "done": sum(r["status"] == "done" for r in mine)},
+                    "readings": readings, "projects": projects,
+                    "next_resource": nxt and {k: nxt[k] for k in ("id", "title", "author", "format", "tier", "status", "links")}})
+    out.sort(key=lambda g: g["focus"] != "active")
+    return out
+
+
 def set_archived(con, entity: str, row_id: int, on: bool) -> dict:
     if entity not in ("goal", "skill", "project", "resource"):
         raise GrowthDataError("这种记录不能归档")
@@ -824,5 +863,5 @@ def snapshot(con, archived: bool = False) -> dict:
     """Everything the 个人成长 pages read at once (also the export the Claude project reads); archived goals,
     skills and projects are included only when asked for."""
     return {"goals": list_goals(con, archived), "skills": list_skills(con, archived), "projects": list_projects(con, archived),
-            "reviews": list_reviews(con), "resources": list_resources(con, archived), "tiers": TIERS, "levels": LEVELS, "levels_zh": LEVEL_ZH, "evidence": EVIDENCE,
+            "reviews": list_reviews(con), "resources": list_resources(con, archived), "gaps": skill_gaps(con), "tiers": TIERS, "levels": LEVELS, "levels_zh": LEVEL_ZH, "evidence": EVIDENCE,
             "horizons": HORIZONS}

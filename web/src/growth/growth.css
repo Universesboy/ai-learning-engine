@@ -101,6 +101,9 @@
 .g-res.s-done .g-res-title > span:first-child { color: var(--ink-2); }
 .g-res-body { margin: 6px 0 4px 116px; display: grid; gap: 6px; overflow-wrap: anywhere; }
 .g-res-links { display: flex; gap: 4px 14px; flex-wrap: wrap; }
+/* ---- skill gaps on the overview ---- */
+.g-gaps { margin-bottom: 16px; }
+.g-gap-next { display: flex; gap: 6px 14px; align-items: center; justify-content: space-between; flex-wrap: wrap; overflow-wrap: anywhere; }
 /* ---- readings with close content ---- */
 .g-rel { padding: 12px 0; border-top: 1px solid var(--line); display: grid; gap: 8px; }
 .g-rel-head { justify-content: space-between; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; }
