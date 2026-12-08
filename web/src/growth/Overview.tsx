@@ -1,8 +1,8 @@
 import { useState } from 'react'
-import { post } from '../api'
+import { patch, post } from '../api'
 import { useApi } from '../hooks'
 import { LevelBar, ProgressBar, useSave } from './bits'
-import { FOCUS_ZH, Snapshot, day, daysLeft } from './model'
+import { FOCUS_ZH, SkillGap, Snapshot, day, daysLeft } from './model'
 
 interface ImportPlan { new: { goals: number; skills: number; projects: number; assessments: number; tasks: number; resources: number }; not_converted: string[] }
 interface Next { title: string; reason: string; tab: string; cta: string }
@@ -61,6 +61,43 @@ function ImportOffer({ onDone }: { onDone: (msg: string) => void }) {
   )
 }
 
+/** 能力缺口: per skill in focus, what the records lack and what to study next. Counted from the records by fixed
+ *  rules, so it says "没有记录" where nothing was written down; it never guesses a level. */
+function Gaps({ gaps, tiers, go, onChanged }: { gaps: SkillGap[]; tiers: Snapshot['tiers']; go: (tab: string) => void; onChanged: (msg: string) => void }) {
+  const { busy, error, run } = useSave()
+  const start = (g: SkillGap) => run(async () => { await patch(`/growth/resources/${g.next_resource!.id}`, { status: 'doing' }); onChanged('已标为在学') })
+  return (
+    <section className="panel g-gaps">
+      <div className="panel-head"><h2>能力缺口和下一步学什么</h2><span className="faint">按记录用固定规则算的，不是 AI 的判断</span></div>
+      <ul className="g-list">
+        {gaps.map(g => {
+          const r = g.next_resource
+          const url = r?.links[0]?.url
+          return (
+            <li key={g.skill_id}>
+              <span className="g-tag">{FOCUS_ZH[g.focus]}</span>
+              <span className="g-list-main">{g.name}</span>
+              {g.gaps.length ? <span className="muted">记录里还缺：{g.gaps.map(x => x.text).join('；')}。</span>
+                : <span className="faint">按现有规则没有发现缺口：有带证据的评估、必读已读完、有关联的阅读和项目。</span>}
+              {r ? (
+                <span className="g-gap-next">
+                  <span>{r.status === 'doing' ? '正在学' : '下一步学'}：<b>{r.title}</b><span className="faint">（{tiers[r.tier]}{r.author ? ` · ${r.author}` : ''}{r.format ? ` · ${r.format}` : ''}）</span></span>
+                  <span className="row g-actions">
+                    {url && /^https?:/i.test(url) && <a className="btn small ghost" href={url} target="_blank" rel="noopener noreferrer">打开链接</a>}
+                    {r.status === 'todo' && <button className="btn small" disabled={busy} onClick={() => start(g)}>标为在学</button>}
+                    <button className="btn small ghost" onClick={() => go('skills')}>去能力页</button>
+                  </span>
+                </span>
+              ) : <span className="faint">{g.resources.total ? `列出的 ${g.resources.total} 条资源都学完了。` : '这项能力还没有列学习资源，可以在能力页添加。'}</span>}
+            </li>
+          )
+        })}
+      </ul>
+      {error && <p className="error" role="alert">{error}</p>}
+    </section>
+  )
+}
+
 export function Overview({ data, go, onImported }: { data: Snapshot; go: (tab: string) => void; onImported: (msg: string) => void }) {
   const next = nextAction(data)
   // 显示已归档 may be on from another tab: the overview is about current work only
@@ -85,6 +122,7 @@ export function Overview({ data, go, onImported }: { data: Snapshot; go: (tab: s
           <button className="btn" onClick={() => go(next.tab)}>{next.cta}</button>
         </section>
       )}
+      {data.gaps.length > 0 && <Gaps gaps={data.gaps} tiers={data.tiers} go={go} onChanged={onImported} />}
       {!empty && (
         <div className="g-cols">
           <section className="panel">

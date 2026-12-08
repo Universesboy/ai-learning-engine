@@ -480,3 +480,35 @@ def test_journal_api(client):
     assert c.get("/api/growth/journal?kind=x").status_code == 422
     assert c.get("/api/growth/week?start=2030-01-07&tz=-420").json()["journal"] == 0
     assert c.get("/api/growth/week?start=2030-01-08").status_code == 422
+
+
+def test_skill_gaps_follow_the_records(con, tmp_path):
+    assert gs.skill_gaps(con) == []
+    a = gs.create_skill(con, {"name": "Alpha", "focus": "next"})
+    b = gs.create_skill(con, {"name": "Beta", "focus": "active"})
+    gs.create_skill(con, {"name": "Gamma", "focus": "paused"})                        # not in focus: not listed
+    g = gs.skill_gaps(con)
+    assert [x["name"] for x in g] == ["Beta", "Alpha"]                               # active first
+    assert [x["code"] for x in g[0]["gaps"]] == ["unassessed", "no_resources", "no_reading", "no_project"]
+    assert g[0]["next_resource"] is None
+    gs.assess(con, b["id"], 2, "self")
+    r1 = gs.create_resource(con, {"title": "必读一", "skill_id": b["id"], "tier": "essential", "sort": 0})
+    r2 = gs.create_resource(con, {"title": "必读二", "skill_id": b["id"], "tier": "essential", "sort": 1})
+    gs.create_resource(con, {"title": "深入", "skill_id": b["id"], "tier": "deep"})
+    g = gs.skill_gaps(con)[0]
+    assert [x["code"] for x in g["gaps"]] == ["self_only", "essential_unread", "no_reading", "no_project"]
+    assert g["gaps"][1]["text"] == "必读资源读完 0/2" and g["next_resource"]["title"] == "必读一"
+    gs.update_resource(con, r2["id"], {"status": "doing"})                           # what is being studied comes first
+    assert gs.skill_gaps(con)[0]["next_resource"]["title"] == "必读二"
+    gs.update_resource(con, r1["id"], {"status": "done"})
+    gs.update_resource(con, r2["id"], {"status": "done"})
+    rv = gs.create_review(con, gs.add_article(con, tmp_path, title="假文章", text="正文")["book_id"])
+    gs.link(con, "review", rv["id"], "skill", b["id"])
+    p = gs.create_project(con, {"name": "假项目"})
+    gs.link(con, "project", p["id"], "skill", b["id"], type="practices")
+    gs.assess(con, b["id"], 3, "exercise")
+    g = gs.skill_gaps(con)[0]
+    assert g["gaps"] == [] and g["next_resource"]["title"] == "深入" and g["resources"] == {"total": 3, "done": 2}
+    assert (g["readings"], g["projects"]) == (1, 1)
+    assert gs.skill_gaps(con) == gs.skill_gaps(con) and gs.snapshot(con)["gaps"][0]["name"] == "Beta"
+    assert gs.skill(con, a["id"])["level"] is None                                   # reading the gaps writes nothing
