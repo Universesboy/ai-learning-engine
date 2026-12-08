@@ -65,7 +65,7 @@ function ArticleCard({ a, labels, onChanged, toast }: { a: Article; labels: Reco
         <span className="faint">{[progress, marks].filter(Boolean).join(' · ')}</span>
         <span className="spacer" />
         {a.deleted_at && <button className="btn small" disabled={busy} onClick={() => remove(false)}>放回列表</button>}
-        {!a.deleted_at && <button className="btn small ghost" onClick={() => setOpen(o => !o)}>{open ? '收起' : '展开'}</button>}
+        {!a.deleted_at && <button className="btn small ghost" aria-expanded={open} onClick={() => setOpen(o => !o)}>{open ? '收起' : '展开'}</button>}
         {a.url && <a className="btn small ghost" href={a.url} target="_blank" rel="noreferrer">原文</a>}
         <select className="art-select" value={a.status} disabled={busy} onChange={e => set(e.target.value as Status)} aria-label={`「${a.title}」的阅读状态`}>
           {ORDER.map(s => <option key={s} value={s}>{labels[s]}</option>)}
@@ -180,7 +180,7 @@ export default function Articles() {
   return (
     <div className="fade-in articles">
       <div className="page-head">
-        <div><h1>{removed ? '移出列表的文章' : '文章'}</h1><p className="muted">一篇一条记录：像读书一样阅读、划线、写笔记、问 AI，读完标成已读。</p></div>
+        <div><h1>{removed ? '移出列表的文章' : '文章'}</h1><p className="muted">{removed ? '这些文章不在列表里了，正文、划线和笔记都还在，随时可以放回去。' : '一篇一条记录：像读书一样阅读、划线、写笔记、问 AI，读完标成已读。'}</p></div>
         {d && !removed && <button className="btn" onClick={() => document.getElementById('add')?.scrollIntoView({ behavior: 'smooth' })}>＋ 添加文章</button>}
       </div>
       {error && d && <p className="error" role="alert">没能刷新列表：{error} <button className="btn small" onClick={reload}>重试</button></p>}
@@ -209,14 +209,14 @@ export default function Articles() {
             </div>
           </div>
           {d.items.length === 0 && (
-            <div className="empty">{removed ? '没有移出列表的文章。' : filtered ? '没有符合条件的文章。' : '还没有文章。可以粘贴一篇，或者把 Notion 导出的文章库一次导进来。'}</div>
+            <div className="empty">{filtered ? '没有符合条件的文章。' : removed ? '没有移出列表的文章。' : '还没有文章。可以粘贴一篇，或者把 Notion 导出的文章库一次导进来。'}</div>
           )}
           {filtered && d.items.length > 0 && <p className="faint art-count">找到 {d.items.length} 篇</p>}
           <div className="art-list">
             {d.items.map(a => <ArticleCard key={a.id} a={a} labels={d.status_labels} onChanged={reload} toast={setToast} />)}
           </div>
           {(d.facets.removed > 0 || removed) && (
-            <p className="art-removed"><button className="btn small ghost" onClick={() => setRemoved(r => !r)}>{removed ? '回到文章列表' : `看移出列表的 ${d.facets.removed} 篇`}</button></p>
+            <p className="art-removed"><button className="btn small ghost" onClick={() => { setTyped(''); setQ(''); setKind(''); setAuthor(''); setStatus(''); setRemoved(r => !r) }}>{removed ? '回到文章列表' : `看移出列表的 ${d.facets.removed} 篇`}</button></p>
           )}
           {!removed && <AddArticles onDone={reload} toast={setToast} />}
         </>
