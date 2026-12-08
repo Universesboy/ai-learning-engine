@@ -179,6 +179,12 @@ def test_an_article_is_never_hard_deleted(tmp_path, monkeypatch):
     c.post(f"/api/articles/{a['id']}/delete", json={"on": True})
     again = c.post("/api/articles", json={"title": "假文章", "text": "x"}).json()
     assert not again["created"] and again["deleted_at"]
+    # it is counted, shown on the removed list, and can be put back
+    assert c.get("/api/articles").json()["facets"] | {"kinds": 0, "authors": 0, "status": 0} == {"kinds": 0, "authors": 0, "status": 0, "total": 0, "removed": 1}
+    assert [x["id"] for x in c.get("/api/articles?deleted=true").json()["items"]] == [a["id"]]
+    c.post(f"/api/articles/{a['id']}/delete", json={"on": False})
+    f = c.get("/api/articles").json()["facets"]
+    assert (f["total"], f["removed"]) == (1, 0)
 
 
 def test_nested_archives_share_one_size_allowance(monkeypatch):

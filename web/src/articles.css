@@ -46,3 +46,5 @@
   .art-preview th:nth-child(2), .art-preview td:nth-child(2) { display: none; }
   .art-selects select { flex: 1; min-width: 0; height: 40px; }
 }
+.art-remove { padding-left: 0; color: var(--ink-3); }
+.art-removed { margin: 0 0 16px; }
