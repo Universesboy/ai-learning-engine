@@ -294,11 +294,13 @@ def test_an_accepted_ai_level_is_dated_by_the_learners_own_day(tmp_path, monkeyp
     from tests.fake_llm import FakeLLM
     from tests.test_assistant import _wait
     from tests.test_pipeline import _app
+    from lengine import growth_store
     api, c = _app(tmp_path, monkeypatch, FakeLLM())
     sk = c.post("/api/growth/skills", json={"name": "定价"}).json()
     r = c.post("/api/growth/reviews", json={"title": "假文章丁", "text": "先定价再做产品。"}).json()
     c.post("/api/growth/links", json={"a_kind": "skill", "a_id": sk["id"], "b_kind": "review", "b_id": r["id"]})
-    server = date.today()
+    server = date(2026, 12, 9)
+    monkeypatch.setattr(growth_store, "server_day", lambda: server)     # the clock cannot cross midnight mid-test
 
     def proposal(n: int) -> int:
         c.post(f"/api/growth/reviews/{r['id']}/notes", json={"body": f"我的理解{n}：先问愿意付多少"})   # a new record = a new run

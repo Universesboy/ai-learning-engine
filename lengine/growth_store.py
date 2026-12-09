@@ -16,7 +16,7 @@ import hashlib
 import json
 import re
 import sqlite3
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from . import ingest
@@ -465,7 +465,7 @@ def add_task(con, project_id: int, data: dict, source_ref: str | None = None, co
 def server_day() -> date:
     """The container's own date (UTC). Not the learner's day: from 4 or 5 PM in Vancouver it is already tomorrow.
     It is only a fallback for a request that sent no date; tests/test_learner_day.py keeps every other use out."""
-    return date.today()
+    return datetime.now(timezone.utc).date()
 
 
 def learner_today(value, field: str = "日期") -> str:
