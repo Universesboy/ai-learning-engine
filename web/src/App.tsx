@@ -103,6 +103,26 @@ function OldListRedirect({ type }: { type: 'podcast' | 'video' }) {
   return <Navigate replace to={`/media?type=${type}`} />
 }
 
+/** The desktop side bar. On a short window it scrolls, so the entry for the page you are on is brought into view. */
+function Side({ pathname }: { pathname: string }) {
+  const ref = useRef<HTMLElement>(null)
+  useEffect(() => { ref.current?.querySelector('.nav-link.active')?.scrollIntoView({ block: 'nearest' }) }, [pathname])
+  return (
+    <nav ref={ref} className="side" aria-label="主导航">
+      <div className="brand"><BrandMark /><span>明辨</span></div>
+      {NAV.map(g => (
+        <div key={g.group} className="nav-section">
+          <p className="nav-group">{g.group}</p>
+          {g.items.map(n => (
+            <NavLink key={n.to} to={n.to} className={`nav-link${isOn(n, pathname) ? ' active' : ''}`}>{n.icon}<span>{n.label}</span></NavLink>
+          ))}
+        </div>
+      ))}
+      <div className="side-foot"><ThemeSwitch /></div>
+    </nav>
+  )
+}
+
 export default function App() {
   const { pathname } = useLocation()
   // the reader takes the whole screen: no sidebar, no tab bar
@@ -113,18 +133,7 @@ export default function App() {
   )
   return (
     <div className="shell">
-      <nav className="side" aria-label="主导航">
-        <div className="brand"><BrandMark /><span>明辨</span></div>
-        {NAV.map(g => (
-          <div key={g.group} className="nav-section">
-            <p className="nav-group">{g.group}</p>
-            {g.items.map(n => (
-              <NavLink key={n.to} to={n.to} className={`nav-link${isOn(n, pathname) ? ' active' : ''}`}>{n.icon}<span>{n.label}</span></NavLink>
-            ))}
-          </div>
-        ))}
-        <div className="side-foot"><ThemeSwitch /></div>
-      </nav>
+      <Side pathname={pathname} />
       <TabBar />
       <main className="main">
         <Suspense fallback={<Skeleton h={320} />}>

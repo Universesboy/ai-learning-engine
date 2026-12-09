@@ -925,3 +925,15 @@ h2 { font-weight: 700; }
   .shelf-sort { display: flex; }
   .shelf-sort select { flex: 1; }
 }
+/* side bar on a short window (a laptop at 150–200% display scaling): every entry stays reachable.
+   It tightens first, and scrolls on its own if it still does not fit. */
+.side { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.side > * { flex: none; }
+.side-foot { padding-top: 8px; }
+@media (max-height: 720px) {
+  .side { padding: 12px 14px; }
+  .brand { padding: 2px 10px 10px; }
+  .nav-section { margin-bottom: 8px; gap: 0; }
+  .nav-group { margin-bottom: 2px; }
+  .side .nav-link { padding: 6px 10px; }
+}
