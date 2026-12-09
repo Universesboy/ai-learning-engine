@@ -487,7 +487,7 @@ def test_task_done_day_is_the_learners_own_day(con):
     sends its own date, which may be the server's day or one day either side, nothing further."""
     from datetime import date, timedelta
     p = gs.create_project(con, {"name": "假项目"})
-    server = date.today()
+    server = gs.server_day()
     for offset in (-1, 0, 1):
         t = gs.add_task(con, p["id"], {"title": f"任务{offset}"})
         local = (server + timedelta(days=offset)).isoformat()

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, ApiError } from '../api'
+import { today } from '../growth/model'
 
 /**
  * AI 助手 beside the text: five ways to think about a passage (and free questions), answered only from the text,
@@ -126,7 +127,7 @@ export function AiPanel({ bookId, docPath, selection, inline, wrapup, noteCheck,
   const decide = async (o: AiOutput, action: 'accept' | 'dismiss', level?: number): Promise<void> => {
     setError(null)
     try {
-      await api(`/growth/suggestions/${o.result?.proposal?.suggestion_id}/decide`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, level }) })
+      await api(`/growth/suggestions/${o.result?.proposal?.suggestion_id}/decide`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, level, today: today() }) })
       const r = await api<AiOutput>(`/ai/${o.id}`)
       setItems(cur => cur?.map(i => i.id === o.id ? r : i) ?? cur)
       if (action === 'accept') onChanged?.()

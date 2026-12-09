@@ -336,7 +336,7 @@ def is_due(a: dict, today: str) -> bool:
 
 
 def _today(today: str | None) -> str:
-    return _date(today) or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    return _date(today) or gs.server_day().isoformat()
 
 
 def due(con, today: str | None = None) -> list[dict]:

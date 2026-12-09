@@ -118,12 +118,13 @@ def growth_skill_assess(skill_id: int, body: Assessment):
 class SuggestionAnswer(BaseModel):
     action: str
     level: int | None = None
+    today: str | None = None   # the learner's own date (YYYY-MM-DD): the accepted level is dated by it
 
 
 @router.post("/api/growth/suggestions/{suggestion_id}/decide")
 def growth_suggestion_decide(suggestion_id: int, body: SuggestionAnswer):
     """The learner's answer to an AI level proposal: accept (as proposed, or with their own level) or dismiss."""
-    return _g(growth_assess.decide, core.con, suggestion_id, body.action, body.level)
+    return _g(growth_assess.decide, core.con, suggestion_id, body.action, body.level, body.today)
 
 
 @router.post("/api/growth/resources")
