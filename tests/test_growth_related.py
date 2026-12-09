@@ -285,3 +285,34 @@ def test_a_level_of_practice_needs_a_project_record(tmp_path, monkeypatch):
     assert [s.get("evidence_kind") for s in ga.gather(con, f"skill:{sk['id']}")["sources"]].count("task") == 2
     c.post(f"/api/growth/project/{pj2['id']}/delete", json={"on": True})
     assert [s.get("evidence_kind") for s in ga.gather(con, f"skill:{sk['id']}")["sources"]].count("task") == 1
+
+
+def test_an_accepted_ai_level_is_dated_by_the_learners_own_day(tmp_path, monkeypatch):
+    """The container's clock is UTC: accepting an AI level proposal at 6 PM in Vancouver used to date the
+    assessment tomorrow. The page sends its own date (server day ± 1); an old page that sends none still works."""
+    from datetime import date, timedelta
+    from tests.fake_llm import FakeLLM
+    from tests.test_assistant import _wait
+    from tests.test_pipeline import _app
+    api, c = _app(tmp_path, monkeypatch, FakeLLM())
+    sk = c.post("/api/growth/skills", json={"name": "定价"}).json()
+    r = c.post("/api/growth/reviews", json={"title": "假文章丁", "text": "先定价再做产品。"}).json()
+    c.post("/api/growth/links", json={"a_kind": "skill", "a_id": sk["id"], "b_kind": "review", "b_id": r["id"]})
+    server = date.today()
+
+    def proposal(n: int) -> int:
+        c.post(f"/api/growth/reviews/{r['id']}/notes", json={"body": f"我的理解{n}：先问愿意付多少"})   # a new record = a new run
+        out = _wait(c, c.post("/api/ai/run", json={"task": "assess", "doc_path": f"skill:{sk['id']}"}).json()["id"])
+        return out["result"]["proposal"]["suggestion_id"]
+
+    local = (server - timedelta(days=1)).isoformat()            # evening in Vancouver: the server is a day ahead
+    sid = proposal(1)
+    for bad in ((server - timedelta(days=2)).isoformat(), "明天"):
+        assert c.post(f"/api/growth/suggestions/{sid}/decide", json={"action": "accept", "today": bad}).status_code == 422
+    assert c.post(f"/api/growth/suggestions/{sid}/decide", json={"action": "accept", "today": local}).json()["status"] == "accepted"
+    assert c.get(f"/api/growth/skills/{sk['id']}").json()["assessments"][0]["assessed_on"] == local
+    sid = proposal(2)
+    c.post(f"/api/growth/suggestions/{sid}/decide", json={"action": "accept"})
+    assert c.get(f"/api/growth/skills/{sk['id']}").json()["assessments"][0]["assessed_on"] == server.isoformat()
+    sid = proposal(3)
+    assert c.post(f"/api/growth/suggestions/{sid}/decide", json={"action": "dismiss", "today": "x"}).json() == {"status": "dismissed"}

@@ -168,9 +168,10 @@ def state(con, out_id: int) -> dict | None:
     return dict(r) if r else None
 
 
-def decide(con, suggestion_id: int, action: str, level: int | None = None) -> dict:
+def decide(con, suggestion_id: int, action: str, level: int | None = None, today: str | None = None) -> dict:
     """The learner's answer. Accepting records a new assessment (their own level if they changed it), under the
-    same rules as one entered by hand; nothing is written to the skill otherwise."""
+    same rules as one entered by hand, dated today as the learner's device sees it (the page sends its date: the
+    server's UTC day is already tomorrow in a Vancouver evening); nothing is written to the skill otherwise."""
     if action not in ("accept", "dismiss"):
         raise gs.GrowthDataError("只能采纳或不采纳")
     s = con.execute("SELECT * FROM ai_suggestions WHERE id=? AND kind='assessment'", (suggestion_id,)).fetchone()
@@ -179,11 +180,12 @@ def decide(con, suggestion_id: int, action: str, level: int | None = None) -> di
     if s["status"] != "pending":
         raise gs.GrowthDataError("这条提议已经处理过了")
     p = json.loads(s["payload"])
+    day = gs.learner_today(today, "评估日期") if action == "accept" else ""
     with _decide_lock:   # one answer at a time: two presses cannot both find it pending
-        return _decide(con, s, p, action, level)
+        return _decide(con, s, p, action, level, day)
 
 
-def _decide(con, s, p: dict, action: str, level: int | None) -> dict:
+def _decide(con, s, p: dict, action: str, level: int | None, day: str) -> dict:
     suggestion_id = s["id"]
     if con.execute("SELECT status FROM ai_suggestions WHERE id=?", (suggestion_id,)).fetchone()[0] != "pending":
         raise gs.GrowthDataError("这条提议已经处理过了")
@@ -195,7 +197,7 @@ def _decide(con, s, p: dict, action: str, level: int | None) -> dict:
         mine = p["level"] if level is None else level
         note = ("（AI 提议，我确认）" if mine == p["level"] else f"（AI 提议第 {p['level']} 级，我改成第 {mine} 级）") + (s["reason"] or "")
         a = gs.assess(con, p["skill_id"], mine, p["evidence_type"], evidence_kind=p["evidence_kind"], evidence_id=p["evidence_id"],
-                      note=note, source="ai_confirmed", commit=False)
+                      note=note, source="ai_confirmed", assessed_on=day, commit=False)
         con.execute("UPDATE ai_suggestions SET status='accepted', result_kind='assessment', result_id=?, decided_at=datetime('now') "
                     "WHERE id=?", (a["id"], suggestion_id))
         con.commit()

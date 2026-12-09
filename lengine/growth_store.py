@@ -377,9 +377,9 @@ def assess(con, skill_id: int, level: int, evidence_type: str, *, evidence_kind:
     if source not in ("user", "ai_confirmed", "import"):
         raise GrowthDataError("来源不对")
     aid = con.execute("INSERT INTO skill_assessments(skill_id, level, evidence_type, evidence_kind, evidence_id, note, source, assessed_on) "
-                      "VALUES (?,?,?,?,?,?,?,coalesce(?, date('now')))",
+                      "VALUES (?,?,?,?,?,?,?,?)",
                       (skill_id, level, evidence_type, evidence_kind, evidence_id, _clean(note, "说明"), source,
-                       _date(assessed_on, "评估日期"))).lastrowid
+                       _date(assessed_on, "评估日期") or server_day().isoformat())).lastrowid
     if commit:
         con.commit()
     return _level_view(dict(con.execute("SELECT * FROM skill_assessments WHERE id=?", (aid,)).fetchone()))
@@ -462,18 +462,30 @@ def add_task(con, project_id: int, data: dict, source_ref: str | None = None, co
     return _one(con, "project_tasks", tid)
 
 
-def _done_day(value) -> str:
-    """The day a task is marked done, as the learner's device sees it. The container's clock is UTC, so in Vancouver
-    every task finished after 4 or 5 PM used to land on tomorrow (and a Sunday evening one in next week's review).
-    The page sends its own date; it may differ from the server's UTC day by one day at most (time zones span
-    UTC-12 to UTC+14), anything further is refused. Without one, the server's day is used as before."""
-    server = date.today()
+def server_day() -> date:
+    """The container's own date (UTC). Not the learner's day: from 4 or 5 PM in Vancouver it is already tomorrow.
+    It is only a fallback for a request that sent no date; tests/test_learner_day.py keeps every other use out."""
+    return date.today()
+
+
+def learner_today(value, field: str = "日期") -> str:
+    """"Today" as the learner's device sees it, for a record dated the moment it is made (a task marked done, an
+    AI proposal accepted). The page sends its own date; it may differ from the server's UTC day by one day at most
+    (time zones span UTC-12 to UTC+14), anything further is refused. Without one (an old page still open), the
+    server's day is used."""
+    server = server_day()
     if value in (None, ""):
         return server.isoformat()
-    d = _date(value, "完成日期")
+    d = _date(value, field)
     if abs(date.fromisoformat(d).toordinal() - server.toordinal()) > 1:
-        raise GrowthDataError("完成日期只能是今天")
+        raise GrowthDataError(f"{field}只能是今天")
     return d
+
+
+def _done_day(value) -> str:
+    """The day a task is marked done. The container's clock is UTC, so in Vancouver every task finished after 4 or
+    5 PM used to land on tomorrow (and a Sunday evening one in next week's review)."""
+    return learner_today(value, "完成日期")
 
 
 def update_task(con, task_id: int, data: dict) -> dict:
@@ -513,8 +525,8 @@ def add_result(con, project_id: int, data: dict) -> dict:
     if value is None and not value_text:
         raise GrowthDataError("结果要有数值或文字")
     rid = con.execute("INSERT INTO project_results(project_id, metric, value, value_text, note, recorded_on) "
-                      "VALUES (?,?,?,?,?,coalesce(?, date('now')))",
-                      (project_id, metric, value, value_text, note, _date(data.get("recorded_on"), "日期"))).lastrowid
+                      "VALUES (?,?,?,?,?,?)",
+                      (project_id, metric, value, value_text, note, _date(data.get("recorded_on"), "日期") or server_day().isoformat())).lastrowid
     con.commit()
     return _one(con, "project_results", rid)
 

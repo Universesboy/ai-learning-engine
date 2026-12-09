@@ -273,9 +273,9 @@ def apply(con, root: Path) -> dict:
             if s["level"]:
                 # kept as what it was: Colin's self-assessment confirmed in the interview, not new evidence
                 con.execute("INSERT INTO skill_assessments(skill_id, level, evidence_type, note, source, assessed_on) "
-                            "VALUES (?,?,?,?,?,coalesce(?, date('now')))",
+                            "VALUES (?,?,?,?,?,?)",
                             (sk["id"], s["level"], "self", f"从 capabilities.md 导入（原写 {s['level_text']}）"
-                             + (f"：{s['evidence']}" if s["evidence"] else ""), "import", s["assessed_on"]))
+                             + (f"：{s['evidence']}" if s["evidence"] else ""), "import", s["assessed_on"] or gs.server_day().isoformat()))
                 made["assessments"] += 1
         for p in plan["projects"]:
             if p["exists"]:

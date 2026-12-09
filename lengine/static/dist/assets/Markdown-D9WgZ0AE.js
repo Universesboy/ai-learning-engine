@@ -1,1 +1,0 @@
-import{r as a,j as e}from"./index-B1ibo80b.js";import{p as t,m}from"./purify.es-DbGZNoEv.js";function i({text:r}){const s=a.useMemo(()=>t.sanitize(m.parse(r||"",{async:!1,breaks:!0})),[r]);return e.jsx("div",{className:"md",dangerouslySetInnerHTML:{__html:s}})}export{i as M};
