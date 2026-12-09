@@ -13,3 +13,8 @@ def fake_embedder():
     embed.set_embedder(FakeEmbedder())
     yield
     embed.set_embedder(None)
+
+import os as _os
+
+_os.environ.pop("NOTION_TOKEN", None)      # tests never reach the real Notion, whatever the developer has set
+_os.environ.pop("NOTION_ARTICLES_SOURCE", None)

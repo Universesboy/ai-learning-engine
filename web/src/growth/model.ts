@@ -28,7 +28,7 @@ export interface SkillDetail extends Omit<Skill, 'level'> { assessments: Assessm
 
 export interface Task {
   id: number; project_id: number; title: string; status: TaskStatus; deliverable: string | null; evidence: string | null
-  sort: number; done_at: string | null
+  sort: number; done_at: string | null; source_ref?: string | null
 }
 export interface Result { id: number; metric: string; value: number | null; value_text: string | null; note: string | null; recorded_on: string }
 export interface Progress { tasks: number; done: number; done_without_deliverable: number; ratio: number | null }
@@ -60,8 +60,15 @@ export interface Resource {
   book_title: string | null; sort: number; archived_at: string | null
 }
 
+/** What the records do not show yet for a skill in focus, and the next resource to study (fixed rules, no AI). */
+export interface SkillGap {
+  skill_id: number; name: string; focus: Focus; level: number | null; gaps: { code: string; text: string }[]
+  resources: { total: number; done: number }; readings: number; projects: number
+  next_resource: Pick<Resource, 'id' | 'title' | 'author' | 'format' | 'tier' | 'status' | 'links'> | null
+}
+
 export interface Snapshot {
-  goals: Goal[]; skills: Skill[]; projects: Project[]; reviews: ReviewRow[]; resources: Resource[]; tiers: Record<Tier, string>
+  goals: Goal[]; skills: Skill[]; projects: Project[]; reviews: ReviewRow[]; resources: Resource[]; gaps: SkillGap[]; tiers: Record<Tier, string>
   levels: string[]; levels_zh: string[]; evidence: Record<string, string>; horizons: Record<Horizon, string>
 }
 

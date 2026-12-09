@@ -4,6 +4,9 @@
  * - Cloudflare Access (Zero Trust) signs people in before a request reaches this Worker. The Worker checks the
  *   Access token as well, so a mistake in the Access settings cannot open the app (or the Claude key) to the web.
  * - Every request goes to one container running the FastAPI app (Dockerfile at the repo root).
+ * - Waking from sleep restores engine.db and the book files from R2 before the app listens on 8000, which takes
+ *   longer than the library's 20 s default wait; the first request after a sleep waits for it instead of failing
+ *   with "The container is not listening".
  * - /media/<key> (podcast and video files) is answered here from the R2 bucket under media/, with HTTP Range, so
  *   seeking works and the container neither wakes nor downloads gigabytes of audio. Only signed-in requests get here.
  * - /api/upload/* and /api/voice/transcribe (browser uploads into R2, speech to text) are answered here too, see
@@ -22,6 +25,10 @@ import { aiGateway, handleUpload } from "./upload";
 // Outbound interception needs this entrypoint exported (see @cloudflare/containers README, "Outbound Interception").
 export { ContainerProxy } from "@cloudflare/containers";
 
+// The package does not export these option types; take them from the method's widest overload.
+type StartArgs = Parameters<Container["startAndWaitForPorts"]>;
+type CancellationOptions = NonNullable<StartArgs[1]>;
+
 export class Engine extends Container<Env> {
   defaultPort = 8000;
   sleepAfter = "10m";
@@ -39,13 +46,35 @@ export class Engine extends Container<Env> {
 
   constructor(ctx: DurableObjectState<{}>, env: Env) {
     super(ctx, env);
+    // optional secrets (not in wrangler.jsonc's required list, so absent from the generated Env type)
+    const optional = env as unknown as { NOTION_TOKEN?: string; NOTION_ARTICLES_SOURCE?: string };
     this.envVars = {
       CLAUDE_API_KEY: env.CLAUDE_API_KEY,
       R2_BUCKET: env.R2_BUCKET,
       R2_ACCOUNT_ID: env.R2_ACCOUNT_ID,
       R2_ACCESS_KEY_ID: env.R2_ACCESS_KEY_ID,
       R2_SECRET_ACCESS_KEY: env.R2_SECRET_ACCESS_KEY,
+      // optional: the Notion → 文章 sync reads the article database with this token (lengine/notion_sync.py)
+      ...(optional.NOTION_TOKEN ? { NOTION_TOKEN: optional.NOTION_TOKEN } : {}),
+      ...(optional.NOTION_ARTICLES_SOURCE ? { NOTION_ARTICLES_SOURCE: optional.NOTION_ARTICLES_SOURCE } : {}),
     };
+  }
+
+  // Cold start = image pull (first start after a deploy) + R2 restore (~190 MB database, ~70 MB books) on 0.5 vCPU.
+  static readonly COLD_START: CancellationOptions = { instanceGetTimeoutMS: 60_000, portReadyTimeoutMS: 180_000 };
+
+  override async startAndWaitForPorts(
+    portsOrArgs?: StartArgs[0],
+    cancellationOptions?: CancellationOptions,
+    startOptions?: StartArgs[2],
+  ): Promise<void> {
+    if (typeof portsOrArgs === "object" && portsOrArgs !== null && !Array.isArray(portsOrArgs)) {
+      return super.startAndWaitForPorts({
+        ...portsOrArgs,
+        cancellationOptions: { ...Engine.COLD_START, ...portsOrArgs.cancellationOptions },
+      });
+    }
+    return super.startAndWaitForPorts(portsOrArgs, { ...Engine.COLD_START, ...cancellationOptions }, startOptions);
   }
 
   override async onActivityExpired(): Promise<void> {

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { BookSummary, CATEGORIES, fmtDate, patch, post } from '../api'
 import { useApi } from '../hooks'
+import { SortOption, SortSelect, byText, byValue, useSort, useSorted } from '../sort'
 import { BatchImport, ImportQueue } from '../components/BatchImport'
 import { UploadQueue } from '../components/AddMedia'
 import { onImported } from '../importer'
@@ -73,6 +74,17 @@ function BookCard({ b, onAccept }: { b: BookSummary; onAccept: (b: BookSummary, 
   )
 }
 
+const SORTS: SortOption<BookSummary>[] = [
+  { key: 'default', label: '默认（加入顺序）' },
+  { key: 'recent', label: '最近读过或学过的在前', cmp: byValue(b => [b.last_studied, b.reading?.updated_at].filter(Boolean).map(t => t!.replace(' ', 'T')).sort().pop(), 'desc') },
+  { key: 'added-new', label: '添加日期：新到旧', cmp: byValue(b => b.created_at, 'desc') },
+  { key: 'added-old', label: '添加日期：旧到新', cmp: byValue(b => b.created_at, 'asc') },
+  { key: 'title', label: '书名：A 到 Z（中文按拼音）', cmp: byText(b => b.title) },
+  { key: 'author', label: '作者：A 到 Z（中文按拼音）', cmp: byText(b => b.author) },
+  { key: 'progress', label: '读到哪：多到少', cmp: byValue(b => b.reading?.progression || null, 'desc') },
+]
+const NONE: BookSummary[] = []
+
 export default function Library() {
   const { data, error, reload } = useApi<BookSummary[]>('/library')
   const [toast, setToast] = useState<string | null>(null)
@@ -86,12 +98,14 @@ export default function Library() {
   }, [active, reload])
   useEffect(() => onImported(kind => { if (kind === 'book') reload() }), [reload])
   const pick = (f: string) => { setFilter(f); try { localStorage.setItem('library.filter', f) } catch { /* private mode */ } }
+  const sort = useSort('library.sort', SORTS)
+  const books = useSorted(data ?? NONE, sort.option)
   const groups = useMemo(() => {
     const by = new Map<string, BookSummary[]>()
     for (const c of [...CATEGORIES, UNSORTED]) by.set(c, [])
-    for (const b of data ?? []) by.get(sorted(b) ? b.category! : UNSORTED)!.push(b)
+    for (const b of books) by.get(sorted(b) ? b.category! : UNSORTED)!.push(b)
     return [...by.entries()].filter(([, bs]) => bs.length)
-  }, [data])
+  }, [books])
   const pending = (data ?? []).filter(b => !sorted(b) && b.category_suggestion)
   const unsuggested = (data ?? []).filter(b => !sorted(b) && !b.category_suggestion).length
   const accept = async (b: BookSummary, category: string) => {
@@ -123,6 +137,7 @@ export default function Library() {
               <button key={c} className="chip" aria-pressed={current === c} onClick={() => pick(c)}>{c}<span className="faint">{n}</span></button>
             ))}
           </div>
+          {data.length > 1 && <SortSelect className="shelf-sort" options={SORTS} value={sort.option.key} onChange={sort.pick} />}
           {(pending.length > 0 || unsuggested > 0) && (
             <div className="panel shelf-hint">
               {pending.length > 0

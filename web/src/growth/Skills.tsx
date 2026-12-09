@@ -6,6 +6,8 @@ import { Markdown } from '../components/Markdown'
 import { LinkEditor } from './Links'
 import { FOCUS_ORDER, FOCUS_ZH, Focus, Resource, Skill, SkillDetail, Snapshot, TASK_ZH, TIERS, TaskStatus, day, today } from './model'
 import type { TabProps } from './Roadmap'
+import '../reader.css'
+import { AiPanel } from '../reader/AiPanel'
 
 const FOCUS_OPTIONS: [string, string][] = [['', '不设'], ...(Object.keys(FOCUS_ZH) as Focus[]).map(f => [f, FOCUS_ZH[f]] as [string, string])]
 
@@ -212,6 +214,10 @@ function SkillCard({ s, p }: { s: Skill; p: TabProps }) {
         <div className="g-card-body">
           <Detail key={seen} id={s.id} data={p.data} />
           <Resources skillId={s.id} p={p} />
+          {!s.archived_at && <div className="ann-host arch-wrapup g-ai-host">
+            <AiPanel docPath={`skill:${s.id}`} selection={null} inline assess onClearSelection={() => {}} onClose={() => {}}
+              onChanged={async () => { await p.reload(); setSeen(n => n + 1) }} />
+          </div>}
           {error && <p className="error" role="alert">{error}</p>}
           <div className="row g-actions">
             {!s.archived_at && <button className="btn small primary" onClick={() => setMode('assess')}>记录评估</button>}

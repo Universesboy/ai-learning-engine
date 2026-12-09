@@ -462,6 +462,20 @@ def add_task(con, project_id: int, data: dict, source_ref: str | None = None, co
     return _one(con, "project_tasks", tid)
 
 
+def _done_day(value) -> str:
+    """The day a task is marked done, as the learner's device sees it. The container's clock is UTC, so in Vancouver
+    every task finished after 4 or 5 PM used to land on tomorrow (and a Sunday evening one in next week's review).
+    The page sends its own date; it may differ from the server's UTC day by one day at most (time zones span
+    UTC-12 to UTC+14), anything further is refused. Without one, the server's day is used as before."""
+    server = date.today()
+    if value in (None, ""):
+        return server.isoformat()
+    d = _date(value, "完成日期")
+    if abs(date.fromisoformat(d).toordinal() - server.toordinal()) > 1:
+        raise GrowthDataError("完成日期只能是今天")
+    return d
+
+
 def update_task(con, task_id: int, data: dict) -> dict:
     f = {}
     if "title" in data:
@@ -477,7 +491,7 @@ def update_task(con, task_id: int, data: dict) -> dict:
         f["status"] = data["status"]
         old = _one(con, "project_tasks", task_id)
         if data["status"] == "done" and old["status"] != "done":
-            f["done_at"] = date.today().isoformat()
+            f["done_at"] = _done_day(data.get("done_on"))
         elif data["status"] != "done":
             f["done_at"] = None
     return _update(con, "project_tasks", "task", task_id, f)
@@ -538,12 +552,13 @@ def find_source(con, url: str | None = None, title: str | None = None) -> dict |
 
 
 def add_article(con, data_dir: Path, *, title: str, url: str | None = None, author: str | None = None,
-                text: str | None = None) -> dict:
+                text: str | None = None, match_title: bool = True) -> dict:
     """An article as a source (a books row with source_type 'article'), or the one already there for this link
     or title. The text given (often an excerpt pasted after reading) becomes a readable, annotatable Markdown
     file; nothing is sent to a model. It commits (the chapter writer does). Returns {"book_id", "created"}."""
     title = _clean(title, "标题", required=True, limit=300)
-    found = find_source(con, url, title)
+    # match_title=False: the caller knows this page by its own id (an import), so a shared title is not a match
+    found = find_source(con, url, title if match_title else None)
     if found:
         return {"book_id": found["id"], "created": False}
     body = (text or "").strip()
@@ -768,7 +783,7 @@ def week_evidence(con, start, tz_minutes: int = 0) -> dict:
     """What the records show for one week (Monday to Sunday), counted from rows only: nothing here is written by a
     model. Timestamps are stored in UTC, so tz_minutes (the learner's offset, e.g. -420) decides which day they
     fall on; plain dates (read on, assessed on, recorded on, a task's done_at) are compared as written. done_at is
-    the server's day (UTC in the container), so a task finished near midnight can land on the neighbouring day."""
+    the learner's own day, sent by the page when the task is marked done (see _done_day)."""
     start = _monday(start)
     if not isinstance(tz_minutes, int) or abs(tz_minutes) > 14 * 60:
         raise GrowthDataError("时区不对")
@@ -806,6 +821,45 @@ TABLES = {"goal": "growth_goals", "skill": "growth_skills", "project": "growth_p
           "review": "reading_reviews", "resource": "growth_resources"}
 
 
+def skill_gaps(con) -> list[dict]:
+    """For each skill in focus (active first, then next): what the records do not show yet, and the next resource
+    to study. Fixed rules over rows, no model: the same records always give the same answer. A count of 0 means
+    nothing is recorded, never that nothing was done."""
+    out = []
+    resources = list_resources(con)
+    live = {"review": {r[0] for r in con.execute("SELECT id FROM reading_reviews WHERE deleted_at IS NULL")},
+            "project": {r[0] for r in con.execute("SELECT id FROM growth_projects WHERE deleted_at IS NULL AND archived_at IS NULL")}}
+    for s in [x for x in list_skills(con) if x["focus"] in ("active", "next")]:
+        links = links_of(con, "skill", s["id"])
+        mine = [r for r in resources if r["skill_id"] == s["id"]]
+        essential = [r for r in mine if r["tier"] == "essential"]
+        todo = [r for r in mine if r["status"] != "done"]
+        nxt = next((r for r in todo if r["status"] == "doing"), todo[0] if todo else None)
+        readings = sum(1 for l in links if l["kind"] == "review" and l["ref_id"] in live["review"])   # a deleted one keeps its link
+        projects = sum(1 for l in links if l["kind"] == "project" and l["ref_id"] in live["project"])
+        gaps = []
+        if not s["level"]:
+            gaps.append({"code": "unassessed", "text": "还没有评估过"})
+        elif s["evidence_type"] == "self":   # the level shown rests on the latest assessment
+            gaps.append({"code": "self_only", "text": "等级只有自评，没有主动回忆、练习、项目或真实反馈的证据"})
+        if not mine:
+            gaps.append({"code": "no_resources", "text": "还没有列学习资源"})
+        elif not essential:
+            gaps.append({"code": "no_essential", "text": "资源里没有标为必读的"})
+        elif any(r["status"] != "done" for r in essential):
+            gaps.append({"code": "essential_unread", "text": f"必读资源读完 {sum(r['status'] == 'done' for r in essential)}/{len(essential)}"})
+        if not readings:
+            gaps.append({"code": "no_reading", "text": "没有关联到这项能力的阅读复盘"})
+        if not projects:
+            gaps.append({"code": "no_project", "text": "没有关联到这项能力的实战项目"})
+        out.append({"skill_id": s["id"], "name": s["name"], "focus": s["focus"], "level": s["level"], "gaps": gaps,
+                    "resources": {"total": len(mine), "done": sum(r["status"] == "done" for r in mine)},
+                    "readings": readings, "projects": projects,
+                    "next_resource": nxt and {k: nxt[k] for k in ("id", "title", "author", "format", "tier", "status", "links")}})
+    out.sort(key=lambda g: g["focus"] != "active")
+    return out
+
+
 def set_archived(con, entity: str, row_id: int, on: bool) -> dict:
     if entity not in ("goal", "skill", "project", "resource"):
         raise GrowthDataError("这种记录不能归档")
@@ -824,5 +878,5 @@ def snapshot(con, archived: bool = False) -> dict:
     """Everything the 个人成长 pages read at once (also the export the Claude project reads); archived goals,
     skills and projects are included only when asked for."""
     return {"goals": list_goals(con, archived), "skills": list_skills(con, archived), "projects": list_projects(con, archived),
-            "reviews": list_reviews(con), "resources": list_resources(con, archived), "tiers": TIERS, "levels": LEVELS, "levels_zh": LEVEL_ZH, "evidence": EVIDENCE,
+            "reviews": list_reviews(con), "resources": list_resources(con, archived), "gaps": skill_gaps(con), "tiers": TIERS, "levels": LEVELS, "levels_zh": LEVEL_ZH, "evidence": EVIDENCE,
             "horizons": HORIZONS}

@@ -624,11 +624,53 @@ def _m15_growth_resources(con) -> None:
                 "BEGIN SELECT RAISE(ABORT, '学习资源只能归档或软删除'); END")
 
 
+def _m16_articles(con) -> None:
+    """文章: what the library keeps about an article besides its text. The article itself is a books row
+    (source_type 'article', as reading reviews already create them), so the reader, highlights and the assistant
+    work on it unchanged. One row here per article: how it is filed (kinds, lenses: JSON lists), the dates, the
+    one-paragraph conclusion and next steps of its write-up, how far the write-up could check the original
+    (source_check), the learner's own reading status, and for a prediction what would prove it wrong and by when.
+    origin_ref is the stable key of an imported row ("notion:<page id>"), so importing again creates nothing.
+    Rows are only soft deleted. Additive: no existing table or row is changed."""
+    _script(con, """
+    CREATE TABLE IF NOT EXISTS article_meta (
+      book_id INTEGER PRIMARY KEY REFERENCES books(id),
+      kinds TEXT NOT NULL DEFAULT '[]', lenses TEXT NOT NULL DEFAULT '[]',
+      published_on TEXT, collected_on TEXT,
+      conclusion TEXT, actions TEXT, source_check TEXT,
+      status TEXT NOT NULL DEFAULT 'unread' CHECK (status IN ('pending','unread','reading','read','practiced')),
+      read_at TEXT,
+      falsify TEXT, due_on TEXT, outcome TEXT, score REAL,
+      origin TEXT, origin_ref TEXT UNIQUE,
+      created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')), deleted_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_article_meta_status ON article_meta(status, collected_on)
+    """)
+    con.execute("CREATE TRIGGER IF NOT EXISTS article_meta_no_delete BEFORE DELETE ON article_meta "
+                "BEGIN SELECT RAISE(ABORT, '文章只能软删除'); END")
+
+
+def _m17_article_sync(con) -> None:
+    """Notion → 文章 sync. Three columns on article_meta remember what the Notion page looked like when it was
+    last read (its edit time and a hash of its text) and since when its text differs from the copy here;
+    article_sync_runs is the log of each sync. Additive: nothing existing is changed."""
+    for col in ("origin_edited_at", "origin_text_hash", "origin_changed_at"):
+        _add_column(con, "article_meta", col, "TEXT")
+    _script(con, """
+    CREATE TABLE IF NOT EXISTS article_sync_runs (
+      id INTEGER PRIMARY KEY, source TEXT NOT NULL DEFAULT 'notion',
+      started_at TEXT NOT NULL DEFAULT (datetime('now')), finished_at TEXT,
+      seen INTEGER NOT NULL DEFAULT 0, added INTEGER NOT NULL DEFAULT 0, filled INTEGER NOT NULL DEFAULT 0,
+      changed INTEGER NOT NULL DEFAULT 0, skipped INTEGER NOT NULL DEFAULT 0, error TEXT
+    )
+    """)
+
+
 MIGRATIONS = [_m1_book_metadata_and_chapter_scoped_keys, _m2_processing_pipeline, _m3_knowledge_links,
               _m4_mastery_dimensions, _m5_tutor_and_profile, _m6_shelf, _m7_media_sources, _m8_notes_and_uploads,
               _m9_media_categories_playlists, _m10_reader, _m11_annotations,
               _m12_record_review, _m13_media_topics, _m14_growth_system,
-              _m15_growth_resources]
+              _m15_growth_resources, _m16_articles, _m17_article_sync]
 SCHEMA_VERSION = len(MIGRATIONS)
 
 

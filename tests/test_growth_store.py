@@ -68,7 +68,7 @@ def test_migration_adds_tables_and_keeps_old_rows(tmp_path):
     notes.create(c, "旧想法")
     c.close()
     c = db.connect(p)  # re-open: nothing migrates again
-    assert c.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 15
+    assert c.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 17
     assert c.execute("SELECT count(*) FROM books").fetchone()[0] == 1
     n = c.execute("SELECT kind, review_id, body FROM notes").fetchone()
     assert (n["kind"], n["review_id"], n["body"]) == (None, None, "旧想法")
@@ -480,3 +480,69 @@ def test_journal_api(client):
     assert c.get("/api/growth/journal?kind=x").status_code == 422
     assert c.get("/api/growth/week?start=2030-01-07&tz=-420").json()["journal"] == 0
     assert c.get("/api/growth/week?start=2030-01-08").status_code == 422
+
+
+def test_task_done_day_is_the_learners_own_day(con):
+    """The container's clock is UTC: a task finished at 6 PM in Vancouver used to be dated tomorrow. The page now
+    sends its own date, which may be the server's day or one day either side, nothing further."""
+    from datetime import date, timedelta
+    p = gs.create_project(con, {"name": "假项目"})
+    server = date.today()
+    for offset in (-1, 0, 1):
+        t = gs.add_task(con, p["id"], {"title": f"任务{offset}"})
+        local = (server + timedelta(days=offset)).isoformat()
+        assert gs.update_task(con, t["id"], {"status": "done", "done_on": local})["done_at"] == local
+    t = gs.add_task(con, p["id"], {"title": "没带日期"})
+    assert gs.update_task(con, t["id"], {"status": "done"})["done_at"] == server.isoformat()   # old pages still work
+    for bad in ((server - timedelta(days=2)).isoformat(), "明天"):
+        t = gs.add_task(con, p["id"], {"title": f"坏日期{bad}"})
+        with pytest.raises(gs.GrowthDataError):
+            gs.update_task(con, t["id"], {"status": "done", "done_on": bad})
+    # already done: marking it done again keeps the first day; reopening clears it
+    t = gs.add_task(con, p["id"], {"title": "再标一次"})
+    first = (server - timedelta(days=1)).isoformat()
+    gs.update_task(con, t["id"], {"status": "done", "done_on": first})
+    assert gs.update_task(con, t["id"], {"status": "done", "done_on": server.isoformat()})["done_at"] == first
+    assert gs.update_task(con, t["id"], {"status": "todo"})["done_at"] is None
+
+
+def test_skill_gaps_follow_the_records(con, tmp_path):
+    assert gs.skill_gaps(con) == []
+    a = gs.create_skill(con, {"name": "Alpha", "focus": "next"})
+    b = gs.create_skill(con, {"name": "Beta", "focus": "active"})
+    gs.create_skill(con, {"name": "Gamma", "focus": "paused"})                        # not in focus: not listed
+    g = gs.skill_gaps(con)
+    assert [x["name"] for x in g] == ["Beta", "Alpha"]                               # active first
+    assert [x["code"] for x in g[0]["gaps"]] == ["unassessed", "no_resources", "no_reading", "no_project"]
+    assert g[0]["next_resource"] is None
+    gs.assess(con, b["id"], 2, "self")
+    r1 = gs.create_resource(con, {"title": "必读一", "skill_id": b["id"], "tier": "essential", "sort": 0})
+    r2 = gs.create_resource(con, {"title": "必读二", "skill_id": b["id"], "tier": "essential", "sort": 1})
+    gs.create_resource(con, {"title": "深入", "skill_id": b["id"], "tier": "deep"})
+    g = gs.skill_gaps(con)[0]
+    assert [x["code"] for x in g["gaps"]] == ["self_only", "essential_unread", "no_reading", "no_project"]
+    assert g["gaps"][1]["text"] == "必读资源读完 0/2" and g["next_resource"]["title"] == "必读一"
+    gs.update_resource(con, r2["id"], {"status": "doing"})                           # what is being studied comes first
+    assert gs.skill_gaps(con)[0]["next_resource"]["title"] == "必读二"
+    gs.update_resource(con, r1["id"], {"status": "done"})
+    gs.update_resource(con, r2["id"], {"status": "done"})
+    rv = gs.create_review(con, gs.add_article(con, tmp_path, title="假文章", text="正文")["book_id"])
+    gs.link(con, "review", rv["id"], "skill", b["id"])
+    p = gs.create_project(con, {"name": "假项目"})
+    gs.link(con, "project", p["id"], "skill", b["id"], type="practices")
+    gs.assess(con, b["id"], 3, "exercise")
+    g = gs.skill_gaps(con)[0]
+    assert g["gaps"] == [] and g["next_resource"]["title"] == "深入" and g["resources"] == {"total": 3, "done": 2}
+    assert (g["readings"], g["projects"]) == (1, 1)
+    assert gs.skill_gaps(con) == gs.skill_gaps(con) and gs.snapshot(con)["gaps"][0]["name"] == "Beta"
+    assert gs.skill(con, a["id"])["level"] is None                                   # reading the gaps writes nothing
+    gs.set_deleted(con, "review", rv["id"], True)                                     # a deleted or archived record is no evidence
+    gs.set_archived(con, "project", p["id"], True)
+    g = gs.skill_gaps(con)[0]
+    assert [x["code"] for x in g["gaps"]] == ["no_reading", "no_project"] and (g["readings"], g["projects"]) == (0, 0)
+    gs.set_deleted(con, "review", rv["id"], False)
+    gs.set_archived(con, "project", p["id"], False)
+    gs.assess(con, b["id"], 3, "self")                                               # the latest assessment is what counts
+    assert [x["code"] for x in gs.skill_gaps(con)[0]["gaps"]] == ["self_only"]
+    gs.create_resource(con, {"title": "只有深入", "skill_id": a["id"], "tier": "deep"})
+    assert "no_essential" in [x["code"] for x in gs.skill_gaps(con)[1]["gaps"]]

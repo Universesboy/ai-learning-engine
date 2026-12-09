@@ -67,6 +67,11 @@ class FakeLLM:
         if purpose == "assistant":
             # one checked fact, one fact with a made-up quote, a cited note of the learner's, a question
             ps = dict(re.findall(r"\[([SBMG]\d+)\] [^\n]*\n([^\n]+)", user))
+            if "提议能力等级" in system:   # a level proposal over the learner's records: asks for more than notes can carry
+                ms = [k for k in ps if k.startswith("M")]
+                return json.dumps({"summary": "记录显示能讲清", "points": [{"text": "你的记录讲清了这个概念", "type": "inference", "cites": ms[:1]}],
+                                   "gaps": "", "proposal": self.proposal if hasattr(self, "proposal") else
+                                   {"level": 6, "evidence_type": "project", "cites": ms[:1] + ["M99"], "reason": "记录里能用自己的话讲清（M1）"}})
             s1 = next(k for k in ps if k.startswith("S"))
             pts = [{"text": "原文说的是能力圈", "type": "fact", "cites": [s1], "quote": ps[s1].strip()[:10]},
                    {"text": "编出来的事实", "type": "fact", "cites": [s1], "quote": "原文里根本没有这一句话"},

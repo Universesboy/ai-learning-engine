@@ -4,7 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, UploadFile
 from pydantic import BaseModel
 
-from .. import growth, growth_import as growth_md, growth_store, notes
+from .. import growth, growth_assess, growth_import as growth_md, growth_related, growth_store, notes
 from .. import api as core
 
 router = APIRouter()
@@ -115,6 +115,17 @@ def growth_skill_assess(skill_id: int, body: Assessment):
               evidence_id=body.evidence_id, note=body.note, assessed_on=body.assessed_on)
 
 
+class SuggestionAnswer(BaseModel):
+    action: str
+    level: int | None = None
+
+
+@router.post("/api/growth/suggestions/{suggestion_id}/decide")
+def growth_suggestion_decide(suggestion_id: int, body: SuggestionAnswer):
+    """The learner's answer to an AI level proposal: accept (as proposed, or with their own level) or dismiss."""
+    return _g(growth_assess.decide, core.con, suggestion_id, body.action, body.level)
+
+
 @router.post("/api/growth/resources")
 def growth_resource_create(body: dict):
     return _g(growth_store.create_resource, core.con, body)
@@ -212,6 +223,24 @@ def growth_review_note(review_id: int, body: ReviewNote):
         except notes.NoteError as e:
             raise growth_store.GrowthDataError(str(e))
     return _g(run)
+
+
+class RelatedDecision(BaseModel):
+    other_id: int
+    action: str                # accept or dismiss
+    mine: dict | None = None   # {kind, id} of the text on this reading's side
+    theirs: dict | None = None
+
+
+@router.get("/api/growth/reviews/{review_id}/related")
+def growth_review_related(review_id: int):
+    """Other readings with a note or highlight close to one of this reading's (local embedding model, no paid AI)."""
+    return _g(growth_related.suggest, core.con, review_id)
+
+
+@router.post("/api/growth/reviews/{review_id}/related")
+def growth_review_related_decide(review_id: int, body: RelatedDecision):
+    return _g(growth_related.decide, core.con, review_id, body.other_id, body.action, body.mine, body.theirs)
 
 
 class JournalEntry(BaseModel):

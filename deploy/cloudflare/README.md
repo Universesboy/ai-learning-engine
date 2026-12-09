@@ -144,3 +144,21 @@ Bring the cloud data down into a new folder, then point the PC at it:
 docker run --rm --env-file deploy\cloudflare\seed.env -v "%cd%\data-cloud:/data" learning-engine restore
 ```
 Rename `data-cloud` to `data` (keep the old one aside) and run `start_windows.bat` as before.
+
+
+## Notion → 文章 sync (optional)
+
+New pages of a Notion database appear under 文章 by themselves (`lengine/notion_sync.py`): the sync runs when the
+article list is opened and the last one is more than 6 hours old, and 立即同步 on that page runs it at once. It only
+adds pages and fills empty properties; it never replaces text, reading status, highlights or notes.
+
+One-time setup:
+1. https://www.notion.so/profile/integrations → New integration → type *Internal*, capability *Read content* only.
+   Copy its secret (it starts with `ntn_`).
+2. In Notion, open the database page → `···` → Connections → add that integration. Share only this database with it.
+3. Cloudflare dashboard → Workers & Pages → `learning-engine` → Settings → Variables and Secrets → Add → type
+   *Secret*, name `NOTION_TOKEN`, value the secret from step 1 → Deploy. (Or `npx wrangler secret put NOTION_TOKEN`.)
+4. The container reads the token when it next starts (after it has slept, or after the next deploy).
+
+If the integration can see more than one database, also set `NOTION_ARTICLES_SOURCE` to the data source id.
+Without `NOTION_TOKEN` nothing is called and the page shows no sync line.

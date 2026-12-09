@@ -6,6 +6,7 @@ import { ErrorBox, Skeleton, Toast } from '../components/ui'
 import { AddMedia, UploadQueue } from '../components/AddMedia'
 import { ImportQueue } from '../components/BatchImport'
 import { onImported } from '../importer'
+import { SortOption, SortSelect, byText, byValue, useSort, useSorted } from '../sort'
 import { Ep, EpisodeSummary, SearchHit, SourceType, fmtDuration, fmtTime, inProgress, mergeEpisodes, sourceLink } from '../media'
 import { EpTile, ResumeCard, Ring } from '../components/MediaBits'
 import { BulkTopics, NO_SOURCE, TopicBar, UNTAGGED, useTopicInfo } from '../components/Topics'
@@ -47,6 +48,16 @@ function Row({ e, showType, selecting, picked, onPick }: { e: Ep; showType: bool
     : <Link to={sourceLink(e.kind, e.id)} className={`ep-row st-${st}`}>{body}</Link>
 }
 
+const SORTS: SortOption<Ep>[] = [
+  { key: 'default', label: '发布日期：新到旧' },
+  { key: 'published-old', label: '发布日期：旧到新', cmp: byValue(e => e.published_at, 'asc') },
+  { key: 'listened', label: '最近听过的在前', cmp: byValue(e => e.listened_at, 'desc') },
+  { key: 'title', label: '标题：A 到 Z（中文按拼音）', cmp: byText(e => e.title) },
+  { key: 'long', label: '时长：长到短', cmp: byValue(e => e.duration_sec, 'desc') },
+  { key: 'short', label: '时长：短到长', cmp: byValue(e => e.duration_sec, 'asc') },
+]
+/** Month headings only make sense while the list runs by publish date. */
+const BY_MONTH = new Set(['default', 'published-old'])
 const monthOf = (d: string | null) => d ? `${d.slice(0, 4)} 年 ${Number(d.slice(5, 7))} 月` : '日期未知'
 
 function Search({ type }: { type: SourceType | null }) {
@@ -124,7 +135,9 @@ export default function MediaList() {
     for (const e of eps) m.set(e.series, (m.get(e.series) ?? 0) + 1)
     return Array.from(m.entries()).sort((a, b) => b[1] - a[1])
   }, [eps])
-  const shown = eps.filter(e => (topic === '全部' || (topic === UNTAGGED ? !e.topics.length : e.topics.includes(topic)))
+  const sort = useSort('media.sort', SORTS)
+  const ordered = useSorted(eps, sort.option)
+  const shown = ordered.filter(e => (topic === '全部' || (topic === UNTAGGED ? !e.topics.length : e.topics.includes(topic)))
     && (source === '全部' || (source === NO_SOURCE ? !e.series : e.series === source)) && (tier === '全部' || e.tier === tier)
     && (listen === 'all' || (listen === 'pending' ? e.transcript_status !== 'ready' : listenState(e) === listen)))
   const resuming = inProgress(eps).slice(0, 4)
@@ -133,7 +146,8 @@ export default function MediaList() {
   const pickedTopics = Array.from(new Set(eps.filter(e => picked.has(e.id)).flatMap(e => e.topics)))
   const allPicked = shown.length > 0 && shown.every(e => picked.has(e.id))
   const groups: [string, Ep[]][] = []
-  for (const e of shown) { const m = monthOf(e.published_at); const last = groups[groups.length - 1]; if (last?.[0] === m) last[1].push(e); else groups.push([m, [e]]) }
+  const byMonth = BY_MONTH.has(sort.option.key)
+  for (const e of shown) { const m = byMonth ? monthOf(e.published_at) : ''; const last = groups[groups.length - 1]; if (last?.[0] === m) last[1].push(e); else groups.push([m, [e]]) }
 
   const importBundle = async (f: File) => {
     const fd = new FormData(); fd.append('file', f)
@@ -190,6 +204,7 @@ export default function MediaList() {
               {tiers.length > 2 && <select className="select small" value={tier} onChange={e => setTier(e.target.value)} aria-label="档位">
                 {tiers.map(t => <option key={t} value={t}>{t === '全部' ? '全部档位' : t}</option>)}
               </select>}
+              <SortSelect className="in-filters" options={SORTS} value={sort.option.key} onChange={sort.pick} />
               <span className="faint">{shown.length} 集</span>
               {shown.length > 0 && (selecting
                 ? <button className="btn small ghost" onClick={() => setPicked(p => allPicked ? new Set() : new Set([...p, ...shown.map(e => e.id)]))}>{allPicked ? '全不选' : `全选这 ${shown.length} 集`}</button>
@@ -201,7 +216,7 @@ export default function MediaList() {
           {shown.length
             ? groups.map(([m, list]) => (
               <section key={m} className="ep-group">
-                <h3 className="ep-group-title">{m}<span className="faint">{list.length} 集</span></h3>
+                {m && <h3 className="ep-group-title">{m}<span className="faint">{list.length} 集</span></h3>}
                 <div className="ep-list">{list.map(e => <Row key={e.id} e={e} showType={kind === 'all'} selecting={selecting} picked={picked.has(e.id)} onPick={pick} />)}</div>
               </section>
             ))
