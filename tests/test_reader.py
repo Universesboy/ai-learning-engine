@@ -89,6 +89,7 @@ def test_epub_upload_imports_chapters_and_opens_in_the_reader(tmp_path, monkeypa
     m = c.get(f"/api/books/{up['book_id']}/reader").json()
     assert m["book"]["format"] == "epub" and m["views"] == ["original", "text"] and m["note"] is None
     assert m["book"]["author"] == "测试作者"  # from the EPUB's own metadata
+    assert m["book"]["title"] == "穷查理的思维模型"  # the EPUB's own title, not the file name "穷查理"
     assert [t["title"] for t in m["toc"]] == ["第一章 逆向思考", "第二章 能力圈"]
     assert m["toc"][1]["locator"] == "OEBPS/text/ch 2.xhtml"
     f = c.get(m["file"]["url"])
@@ -238,3 +239,22 @@ def test_collection_reads_as_text_and_epub_pages_know_their_document(tmp_path, m
     api.con.commit()
     m = c.get(f"/api/books/{up['book_id']}/reader").json()
     assert m["views"] == ["text"] and m["file"]["url"] is None and m["note"] is None
+
+
+def test_epub_title_replaces_only_a_file_name_title(tmp_path, monkeypatch):
+    from lengine import pipeline
+    p = tmp_path / "books" / "charlie-1a2b3c4d.epub"
+    assert pipeline.epub_title("穷查理的思维模型", "charlie", p) == "穷查理的思维模型"   # same-name upload: name-<sha8>
+    assert pipeline.epub_title("穷查理的思维模型", "charlie-1a2b3c4d", p) == "穷查理的思维模型"
+    assert pipeline.epub_title("穷查理的思维模型", "", p) == "穷查理的思维模型"
+    assert pipeline.epub_title("穷查理的思维模型", "我自己起的名字", p) is None       # a typed title is kept
+    assert pipeline.epub_title("Unknown", "charlie", p) is None                     # placeholder titles ignored
+    assert pipeline.epub_title("  ", "charlie", p) is None
+    assert pipeline.epub_title("A\n  Book", "charlie", p) == "A Book"
+    # end to end: a title given at upload is kept
+    api, c = _app(tmp_path, monkeypatch, FakeLLM())
+    data = make_epub(tmp_path / "src.epub").read_bytes()
+    up = c.post("/api/books", params={"title": "我自己起的名字"},
+                files={"file": ("穷查理.epub", data, "application/epub+zip")}).json()
+    wait_job(c, up["job_id"])
+    assert c.get(f"/api/books/{up['book_id']}/reader").json()["book"]["title"] == "我自己起的名字"
