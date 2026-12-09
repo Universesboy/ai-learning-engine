@@ -78,7 +78,7 @@ def epub_title(own: str | None, current: str | None, path) -> str | None:
     own = re.sub(r"\s+", " ", own or "").strip()[:200]
     if not own or own.lower() in _PLACEHOLDER_TITLES:
         return None
-    stem = Path(path).stem
+    stem = Path(path).stem.strip()
     file_names = {stem, re.sub(r"-[0-9a-f]{8}$", "", stem)}   # a same-name upload is saved as name-<sha8>
     return own if (current or "").strip() in file_names or not (current or "").strip() else None
 
