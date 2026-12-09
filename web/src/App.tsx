@@ -19,6 +19,7 @@ const Playlists = lazy(() => import('./pages/Playlists'))
 const Reader = lazy(() => import('./pages/Reader'))
 const KnowledgePage = lazy(() => import('./pages/Knowledge'))
 const ArchivePage = lazy(() => import('./pages/Archive'))
+const Articles = lazy(() => import('./pages/Articles'))
 
 interface NavItem { to: string; label: string; icon: JSX.Element; end?: boolean; match?: string[] }
 const NAV: { group: string; items: NavItem[] }[] = [
@@ -29,6 +30,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
     { to: '/review', label: '复习', icon: Icon.review },
   ] },
   { group: '思考', items: [
+    { to: '/articles', label: '文章', icon: Icon.article },
     { to: '/knowledge', label: '阅读记录', icon: Icon.records, match: ['/archive'] },
     { to: '/notes', label: '我的想法', icon: Icon.notes },
     { to: '/graph', label: '知识图谱', icon: Icon.graph },
@@ -138,6 +140,7 @@ export default function App() {
             <Route path="/notes" element={<NotesPage />} />
             <Route path="/knowledge" element={<KnowledgePage />} />
             <Route path="/archive" element={<ArchivePage />} />
+            <Route path="/articles" element={<Articles />} />
             <Route path="/playlists" element={<Playlists />} />
             <Route path="/playlists/:id" element={<Playlists />} />
             <Route path="/concept/:id" element={<ConceptPage />} />

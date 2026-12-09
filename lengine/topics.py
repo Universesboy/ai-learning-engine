@@ -15,6 +15,7 @@ from .llm import complete_json, cost_usd
 from .organize import EPISODE, MAX_NAME, norm
 
 MAX_PER_EPISODE = 3
+MAX_KNOWN = 60          # topic names shown to the model as existing (the learner's, then the most proposed)
 BATCH = 25                  # episodes per model call: one call sees the whole batch, so names stay consistent
 EST_TOKENS = (1600, 140)    # per call fixed prompt, per episode answer (up to 3 names and a reason)
 EST_PER_EPISODE_IN = 150    # title, source, date and the subtitles' opening
@@ -284,7 +285,9 @@ SYSTEM = (
     "(not 核心会员会议, 会员播客, 直播, 访谈, 马斯克访谈, 马斯克, 黄仁勋, 巴菲特). Prefer the existing topics whenever "
     "one fits. Only when none fits, use a short new topic name (2-8 Chinese characters, e.g. AI产业, 美股投资, "
     "SpaceX与航天, 电动车与特斯拉, 中美关系, 高层人物背景, 价值投资, 创业与管理); reuse the same new name for similar "
-    "episodes and keep new names few and broad. Reply in Chinese.\n"
+    "episodes and keep new names few and broad: a library of a thousand episodes should end up with a few dozen "
+    "topics, so a near-synonym of an existing topic (政府效率改革 vs DOGE与政府效率) is the existing topic. "
+    "Reply in Chinese.\n"
     "Existing topics: {names}\n"
     'JSON: {{"items": [{{"id": number, "topics": [string], "reason": one short sentence}}]}}')
 
@@ -293,6 +296,9 @@ def suggest(con, llm, ids: list[int]) -> list[dict]:
     """One model call per BATCH episodes. Stores proposals only; never files an episode."""
     excluded = _excluded(con)
     names = [t["name"] for t in topics(con)]
+    # names the model already made up in earlier batches count as existing too: each page request is one batch,
+    # and without them every batch invents its own spelling (1286 live episodes gave 489 names, 2026-12-07)
+    names += [t["name"] for t in suggestions(con, limit=0)["topics"][:MAX_KNOWN] if t["name"] not in names]
     out: list[dict] = []
     for i in range(0, len(ids), BATCH):
         part = ids[i:i + BATCH]

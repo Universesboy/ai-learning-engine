@@ -15,7 +15,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import (annotations, assistant, crossbook, daily, dashboard, db, growth, growth_store, ingest, insights, knowledge, maintenance, mastery, media, notes, pipeline, recall, records,
+from . import (annotations, assistant, crossbook, daily, dashboard, db, growth, growth_assess, growth_related, growth_store, ingest, insights, knowledge, maintenance, mastery, media, notes, pipeline, recall, records,
                practice, profile, reader, relations, shelf, teacher, transcribe, visuals)
 from . import growth_import as growth_md
 from .llm import cost_usd, make_llm
@@ -269,6 +269,9 @@ def reprocess(book_id: int, reocr: bool = False, force: bool = False):
 @app.delete("/api/books/{book_id}")
 def delete_book(book_id: int, force: bool = False):
     _book_or_404(book_id)
+    if con.execute("SELECT 1 FROM article_meta m JOIN books b ON b.id=m.book_id WHERE m.book_id=? AND b.source_type='article'", (book_id,)).fetchone():
+        # an article's record is never hard-deleted (its filing row forbids it): it is taken off the list instead
+        raise HTTPException(409, "这是文章库里的一篇文章，不能在这里删除：请在「文章」里把它移出列表")
     if con.execute("SELECT 1 FROM jobs WHERE book_id=? AND status IN ('queued','running')", (book_id,)).fetchone():
         raise HTTPException(409, "这本书正在处理中，等处理停下后再删除")
     # learning history and the learner's highlights/notes (a reprocess keeps those, a delete would orphan them)
@@ -851,6 +854,17 @@ def growth_skill_assess(skill_id: int, body: Assessment):
               evidence_id=body.evidence_id, note=body.note, assessed_on=body.assessed_on)
 
 
+class SuggestionAnswer(BaseModel):
+    action: str
+    level: int | None = None
+
+
+@app.post("/api/growth/suggestions/{suggestion_id}/decide")
+def growth_suggestion_decide(suggestion_id: int, body: SuggestionAnswer):
+    """The learner's answer to an AI level proposal: accept (as proposed, or with their own level) or dismiss."""
+    return _g(growth_assess.decide, con, suggestion_id, body.action, body.level)
+
+
 @app.post("/api/growth/resources")
 def growth_resource_create(body: dict):
     return _g(growth_store.create_resource, con, body)
@@ -950,6 +964,24 @@ def growth_review_note(review_id: int, body: ReviewNote):
     return _g(run)
 
 
+class RelatedDecision(BaseModel):
+    other_id: int
+    action: str                # accept or dismiss
+    mine: dict | None = None   # {kind, id} of the text on this reading's side
+    theirs: dict | None = None
+
+
+@app.get("/api/growth/reviews/{review_id}/related")
+def growth_review_related(review_id: int):
+    """Other readings with a note or highlight close to one of this reading's (local embedding model, no paid AI)."""
+    return _g(growth_related.suggest, con, review_id)
+
+
+@app.post("/api/growth/reviews/{review_id}/related")
+def growth_review_related_decide(review_id: int, body: RelatedDecision):
+    return _g(growth_related.decide, con, review_id, body.other_id, body.action, body.mine, body.theirs)
+
+
 class JournalEntry(BaseModel):
     body: str
     title: str | None = None
@@ -1025,9 +1057,10 @@ def growth_history(entity: str, row_id: int):
 # after those exist, and included at the place their routes used to be (the first matching route answers).
 # UPLOADS stays here because it follows ENGINE_DATA, which tests change by reloading this module.
 UPLOADS = DATA / "media" / "upload"
-from .routes import media as media_routes, upload as upload_routes  # noqa: E402
+from .routes import articles as article_routes, media as media_routes, upload as upload_routes  # noqa: E402
 app.include_router(media_routes.router)
 app.include_router(upload_routes.router)
+app.include_router(article_routes.router)
 
 
 # ---- my notes ------------------------------------------------------------------------------------------
