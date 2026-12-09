@@ -125,7 +125,7 @@ from .routes import (ai as ai_routes, annotations as annotations_routes, article
                      growth as growth_routes, links as links_routes, media as media_routes, notes as notes_routes,
                      study as study_routes, upload as upload_routes)
 for _part in (study_routes, links_routes, growth_routes, media_routes, upload_routes, article_routes, notes_routes,
-              ai_routes, annotations_routes):          # this order is the order routes are matched in
+              ai_routes, annotations_routes):          # routes are matched in this order (first match answers)
     app.include_router(_part.router)
 
 
