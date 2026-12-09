@@ -16,10 +16,12 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
 
 from pypdf import PdfReader
 
@@ -65,6 +67,20 @@ def estimate_map_cost(con, book_id: int, chapter_ids: list[int] | None = None) -
     return {"chapters": len(ids), "input_tokens": tin, "output_tokens": tout, "map_usd": round(map_usd, 2),
             "link_usd": round(link_usd, 2), "usd": round(map_usd + link_usd, 2)}
 
+
+
+_PLACEHOLDER_TITLES = {"unknown", "untitled", "未知", "无标题"}
+
+
+def epub_title(own: str | None, current: str | None, path) -> str | None:
+    """The EPUB's own title, when the book's title is still just its file name (what the upload page sends).
+    A title the learner typed is kept; an empty or placeholder title in the EPUB is ignored."""
+    own = re.sub(r"\s+", " ", own or "").strip()[:200]
+    if not own or own.lower() in _PLACEHOLDER_TITLES:
+        return None
+    stem = Path(path).stem
+    file_names = {stem, re.sub(r"-[0-9a-f]{8}$", "", stem)}   # a same-name upload is saved as name-<sha8>
+    return own if (current or "").strip() in file_names or not (current or "").strip() else None
 
 class Runner:
     """Runs queued jobs one at a time (chapters inside a job run in parallel)."""
@@ -258,6 +274,9 @@ class Runner:
                 from . import epub
                 b = epub.read(path)
                 state["epub_author"] = b.author
+                state["epub_title"] = epub_title(b.title, book.get("title"), path)
+                if state["epub_title"]:
+                    book["title"] = state["epub_title"]
                 state["epub"] = epub.structure(b, book.get("title") or "正文")
             return state["epub"]
 
@@ -265,8 +284,8 @@ class Runner:
             if epub_src:
                 pages, chapters, _ = epub_parts()
                 self.con.execute("UPDATE books SET page_count=?, status='processing', format='epub', "
-                                 "author=coalesce(nullif(author, ''), ?) WHERE id=?",
-                                 (len(pages), state.get("epub_author") or None, book_id))
+                                 "author=coalesce(nullif(author, ''), ?), title=coalesce(?, title) WHERE id=?",
+                                 (len(pages), state.get("epub_author") or None, state.get("epub_title"), book_id))
                 return f"EPUB，{len(chapters)} 章，切成 {len(pages)} 段"
             if text_src:
                 n = len(ingest.markdown_structure(ingest.read_text_source(path))[0])
