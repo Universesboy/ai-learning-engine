@@ -8,6 +8,7 @@ export const AWAKE_EVENT = 'engine-awake'
 
 const served = new Map<string, string>()   // api path → when its snapshot was saved (ISO), '' = waiting for the app
 let waking = false                          // the app was found asleep (or a request said it is starting)
+let gaveUp = false                          // waited far longer than a wake takes: show errors again
 const listeners = new Set<() => void>()
 const emit = () => listeners.forEach(fn => fn())
 
@@ -51,12 +52,24 @@ export function subscribe(fn: () => void): () => void {
 }
 
 /** The app is up: pages showing snapshot content reload it quietly (AWAKE_EVENT carries their paths). */
-export function markAwake() {
+export function markAwake(): number {
   const paths = new Set(served.keys())
   served.clear()
   waking = false
   emit()
   window.dispatchEvent(new CustomEvent<Set<string>>(AWAKE_EVENT, { detail: paths }))
+  return paths.size
+}
+
+/** Waking took far longer than usual (a crash loop?): stop waiting and let pages show their errors and retry buttons. */
+export function giveUp() {
+  gaveUp = true
+  markAwake()
+}
+
+/** Whether a "still starting" error should keep the page loading rather than show the error. */
+export function stillWaiting(): boolean {
+  return !gaveUp
 }
 
 /** Runs fn when the app is up and this path was a snapshot or waiting: for callers of api() outside useApi. */

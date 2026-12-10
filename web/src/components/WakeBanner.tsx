@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { ageText, isWaking, markAwake, oldestSnapshot, setWaking, subscribe } from '../wake'
+import { ageText, giveUp, isWaking, markAwake, oldestSnapshot, setWaking, subscribe } from '../wake'
 
 const POLL_MS = 3000
+const GIVE_UP_MS = 8 * 60_000   // a wake takes one or two minutes; the old waking page also stopped at 8
 
 async function engineReady(): Promise<boolean> {
   const r = await fetch('/api/engine-state', { cache: 'no-store' })
@@ -22,15 +23,21 @@ export default function WakeBanner() {
   const [done, setDone] = useState(false)
   useEffect(() => subscribe(() => { setWakingState(isWaking()); setSince(oldestSnapshot()) }), [])
   useEffect(() => { engineReady().then(ready => { if (!ready) setWaking() }).catch(() => {}) }, [])
+  const [slow, setSlow] = useState(false)
   useEffect(() => {
     if (!waking) return
     let stop = false
     let timer = 0
+    const began = Date.now()
     const check = async () => {
+      if (stop) return
+      if (Date.now() - began > GIVE_UP_MS) { setSlow(true); giveUp(); return }
+      if (document.hidden) { timer = window.setTimeout(check, POLL_MS); return }   // no wake-ups from a background tab
       try {
         if (await engineReady()) {
           if (stop) return
-          markAwake(); setDone(true); window.setTimeout(() => setDone(false), 2500); return
+          if (markAwake() > 0) { setDone(true); window.setTimeout(() => setDone(false), 2500) }
+          return
         }
       } catch { /* offline for a moment: ask again */ }
       if (!stop) timer = window.setTimeout(check, POLL_MS)
@@ -49,6 +56,7 @@ export default function WakeBanner() {
       </div>
     )
   }
+  if (slow) return <div className="wake-bar" role="status"><span>唤醒比平时久很多，可能出了问题。过一会儿手动刷新再试。</span></div>
   if (done) return <div className="wake-bar ok" role="status"><span>已唤醒，内容已更新</span></div>
   return null
 }

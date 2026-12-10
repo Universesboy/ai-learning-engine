@@ -99,20 +99,38 @@ export async function answerApi(request: Request, deps: ApiDeps): Promise<Respon
     const snapshot = await readSnapshot(deps.bucket, key).catch(() => null);
     if (snapshot) return snapshot;
   }
+  const started = Date.now();
   const response = await deps.live(request);
   if (key && cacheable(response)) {
     const copy = response.clone();
-    deps.waitUntil(copy.arrayBuffer().then((body) => saveSnapshot(deps.bucket, key, body)).catch(() => {}));
+    deps.waitUntil((async () => {
+      const body = await copy.arrayBuffer();
+      // a write that landed while this answer was on its way makes it out of date: keep no snapshot
+      const write = await deps.bucket.head(writeMarkerKey(key)).catch(() => null);
+      if (write && Number(write.customMetadata?.at ?? 0) >= started) return;
+      await saveSnapshot(deps.bucket, key, body);
+    })().catch(() => {}));
   }
   const stale = request.method !== "GET" && response.ok ? staleAfterWrite(new URL(request.url)) : null;
-  if (stale) deps.waitUntil(deps.bucket.delete(stale).catch(() => {}));
+  if (stale) {
+    deps.waitUntil(Promise.all([
+      deps.bucket.delete(stale),
+      deps.bucket.put(writeMarkerKey(stale), "", { customMetadata: { at: String(Date.now()) } }),
+    ]).catch(() => {}));
+  }
   return response;
+}
+
+/** Where the time of the last write to a snapshot's episode is kept (an empty object). */
+export function writeMarkerKey(key: string): string {
+  return SNAPSHOT_PREFIX + "_writes/" + key.slice(SNAPSHOT_PREFIX.length);
 }
 
 /**
  * A write to an episode (progress, notes, topics, edits) makes its snapshot out of date. Dropping it matters most for
  * the saved position: a snapshot opened later would start at the old place, and its next save would overwrite the
- * newer one. Without a snapshot that page simply waits for the app.
+ * newer one. Without a snapshot that page simply waits for the app. A marker with the write's time stops a read that
+ * was already on its way from storing the old answer again just after.
  */
 export function staleAfterWrite(url: URL): string | null {
   const m = /^\/api\/media\/(\d{1,9})(?:\/|$)/.exec(url.pathname);

@@ -4,9 +4,13 @@ import { test } from "node:test";
 import { answerApi, SNAPSHOT_HEADER, sleepSnapshotPaths, snapshotKey, staleAfterWrite } from "../src/snapshot.ts";
 
 class FakeBucket {
-  store = new Map<string, { body: ArrayBuffer; savedAt?: string }>();
-  async put(key: string, body: ArrayBuffer, opts?: { customMetadata?: { savedAt?: string } }) {
-    this.store.set(key, { body, savedAt: opts?.customMetadata?.savedAt });
+  store = new Map<string, { body: ArrayBuffer | string; savedAt?: string; at?: string }>();
+  async put(key: string, body: ArrayBuffer | string, opts?: { customMetadata?: { savedAt?: string; at?: string } }) {
+    this.store.set(key, { body, savedAt: opts?.customMetadata?.savedAt, at: opts?.customMetadata?.at });
+  }
+  async head(key: string) {
+    const o = this.store.get(key);
+    return o ? { customMetadata: { at: o.at } } : null;
   }
   async delete(key: string) { this.store.delete(key); }
   async get(key: string) {
@@ -110,7 +114,35 @@ test("a write to an episode drops its snapshot, so an old position is never resu
   await t.bucket.put("edge-cache/v1/api/media/8", new ArrayBuffer(2));
   await answerApi(req("/api/media/7/progress", "POST"), t.deps);
   await t.settle();
-  assert.deepEqual([...t.bucket.store.keys()], ["edge-cache/v1/api/media/8"]);
+  assert.deepEqual([...t.bucket.store.keys()].sort(), ["edge-cache/v1/_writes/api/media/7", "edge-cache/v1/api/media/8"]);
   assert.equal(staleAfterWrite(new URL("https://x/api/media/12")), "edge-cache/v1/api/media/12");
   assert.equal(staleAfterWrite(new URL("https://x/api/notes/3")), null);
+});
+
+test("a read that started before a write does not bring the old snapshot back", async () => {
+  const t = setup(true);
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  t.deps.live = async (r: Request) => {
+    if (r.method === "GET") await gate;     // the read is slow; the write lands meanwhile
+    return new Response('{"position":5}', { headers: { "content-type": "application/json" } });
+  };
+  const read = answerApi(req("/api/media/7"), t.deps);
+  await new Promise((r) => setTimeout(r, 5));
+  await answerApi(req("/api/media/7/progress", "POST"), t.deps);
+  await t.settle();
+  release();
+  await read;
+  await t.settle();
+  assert.equal(t.bucket.store.has("edge-cache/v1/api/media/7"), false);
+});
+
+test("a write to a snapshot path goes live even while the container sleeps", async () => {
+  const t = setup(false);
+  await t.bucket.put("edge-cache/v1/api/media/7", new ArrayBuffer(2));
+  const res = await answerApi(req("/api/media/7", "PATCH"), t.deps);
+  assert.equal(await res.text(), '{"live":true}');
+  assert.equal(t.calls.live, 1);
+  await t.settle();
+  assert.equal(t.bucket.store.has("edge-cache/v1/api/media/7"), false);
 });

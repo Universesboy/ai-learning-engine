@@ -106,3 +106,13 @@ def test_duration_unknown_is_zero(tmp_path, monkeypatch):
         stderr = b"  Duration: N/A, start: 0.000000, bitrate: N/A\n"
     monkeypatch.setattr(faststart.subprocess, "run", lambda *a, **k: Done())
     assert faststart._duration(tmp_path / "x.m4a") == 0.0
+
+
+def test_copy_of_a_deleted_episode_is_removed(monkeypatch):
+    import sqlite3
+    con = sqlite3.connect(":memory:")
+    con.execute("CREATE TABLE books (id INTEGER PRIMARY KEY, media_key TEXT)")   # the episode is gone
+    removed = []
+    monkeypatch.setattr(faststart, "fix", lambda key, **kw: faststart.new_key(key))
+    faststart._run(con, ["upload/gone.m4a"], bucket="b", rclone=lambda *a, **k: removed.append(a))
+    assert removed == [("deletefile", "r2:b/media/upload/gone.fs.m4a")]
