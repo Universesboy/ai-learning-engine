@@ -89,10 +89,25 @@ export class Engine extends Container<Env> {
     return Boolean(this.ctx.container?.running) && state.status === "healthy";
   }
 
-  /** Starts the container in the background, if it is not up yet, and returns at once. */
+  private waking?: Promise<void>;
+  private wakingSince = 0;
+
+  /**
+   * Starts the container in the background, if it is not up yet, and returns at once. One start at a time: the page
+   * asks every few seconds while it waits, and each extra start would add another port check (seen live: about 50
+   * at once when the app came up, and ready only ~1 minute later).
+   */
   async wake(): Promise<boolean> {
     if (await this.ready()) return true;
-    this.ctx.waitUntil(this.startAndWaitForPorts().catch(() => { /* the next request tries again */ }));
+    // an attempt stuck for longer than a normal wake no longer blocks a fresh one
+    if (!this.waking || Date.now() - this.wakingSince > 150_000) {
+      this.wakingSince = Date.now();
+      const attempt: Promise<void> = this.startAndWaitForPorts()
+        .catch((e) => console.log(`[wake] start failed: ${e instanceof Error ? e.message : String(e)}`))
+        .finally(() => { if (this.waking === attempt) this.waking = undefined; });
+      this.waking = attempt;
+    }
+    this.ctx.waitUntil(this.waking);
     return false;
   }
 
