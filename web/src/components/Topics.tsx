@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { onAwake } from '../wake'
 import { api, patch, post } from '../api'
 import { SourceType, TopicCount, TopicInfo, TopicSuggestion, TopicSuggestionRow, sourceLink } from '../media'
 
@@ -13,10 +14,12 @@ const put = <T = any>(path: string, body: unknown) =>
 export function useTopicInfo(kind: SourceType | 'all', everything: boolean) {
   const type = kind === 'all' ? null : kind
   const [info, setInfo] = useState<TopicInfo | null>(null)
+  const path = `/media/topics?${type ? `type=${type}&` : ''}everything=${everything}`
   const load = useCallback(() => {
-    api<TopicInfo>(`/media/topics?${type ? `type=${type}&` : ''}everything=${everything}`).then(setInfo).catch(() => { /* list still works */ })
-  }, [type, everything])
+    api<TopicInfo>(path).then(setInfo).catch(() => { /* list still works */ })
+  }, [path])
   useEffect(() => { load() }, [load])
+  useEffect(() => onAwake(path, load), [path, load])   // shown from a snapshot while the app woke up
   return { info, reload: load }
 }
 

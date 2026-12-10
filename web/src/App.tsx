@@ -4,6 +4,7 @@ import { BrandMark, Icon, Skeleton } from './components/ui'
 import { ThemePref, useTheme } from './hooks'
 import Overview from './pages/Overview'
 import Library from './pages/Library'
+import WakeBanner from './components/WakeBanner'
 
 const BookDetail = lazy(() => import('./pages/BookDetail'))
 const ConceptPage = lazy(() => import('./pages/ConceptPage'))
@@ -136,6 +137,7 @@ export default function App() {
       <Side pathname={pathname} />
       <TabBar />
       <main className="main">
+        <WakeBanner />
         <Suspense fallback={<Skeleton h={320} />}>
           <Routes>
             <Route path="/" element={<Overview />} />

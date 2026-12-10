@@ -1,13 +1,21 @@
+import { noteResponse, noteWaking, SNAPSHOT_HEADER } from './wake'
+
 export class ApiError extends Error {
-  constructor(message: string, readonly status = 0) { super(message) }
+  /** waking: the Worker said the app is still starting (503 with Retry-After) */
+  constructor(message: string, readonly status = 0, readonly waking = false) { super(message) }
 }
 
 export async function api<T = any>(path: string, opts: RequestInit = {}): Promise<T> {
   const r = await fetch('/api' + path, opts)
+  const isGet = (opts.method ?? 'GET') === 'GET'
+  if (r.ok && isGet) noteResponse(path, r.headers.get(SNAPSHOT_HEADER))
+  // the Worker's "starting, try again" while the app wakes: the banner reloads this path once it is up
+  const waking = r.status === 503 && !!r.headers.get('retry-after')
+  if (waking && isGet) noteWaking(path)
   const text = await r.text()
   let data: any = null
   try { data = text ? JSON.parse(text) : null } catch { data = text }
-  if (!r.ok) throw new ApiError((data && data.detail) || `请求失败（${r.status}）`, r.status)
+  if (!r.ok) throw new ApiError((data && data.detail) || `请求失败（${r.status}）`, r.status, waking)
   return data as T
 }
 export const post = <T = any>(path: string, body?: unknown) =>

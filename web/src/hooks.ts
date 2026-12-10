@@ -1,17 +1,24 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api } from './api'
+import { api, ApiError } from './api'
+import { onAwake, stillWaiting } from './wake'
 
 export function useApi<T>(path: string | null) {
   const [data, setData] = useState<T | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
-  const load = useCallback(async () => {
+  const load = useCallback(async (quiet = false) => {
     if (!path) return
-    setLoading(true)
-    try { setData(await api<T>(path)); setError(null) } catch (e: any) { setError(e.message) } finally { setLoading(false) }
+    if (!quiet) setLoading(true)
+    try { setData(await api<T>(path)); setError(null) } catch (e: any) {
+      // while the app wakes (503), keep showing loading: the banner reloads this path once it is up
+      if (!quiet && !(e instanceof ApiError && e.waking && stillWaiting())) setError(e.message)
+    } finally { setLoading(false) }
   }, [path])
   useEffect(() => { load() }, [load])
-  return { data, error, loading, reload: load, setData }
+  // shown from an edge snapshot while the app woke up: swap in the live data without a loading state
+  useEffect(() => (path ? onAwake(path, () => load(stillWaiting())) : undefined), [path, load])
+  const reload = useCallback(() => load(), [load])
+  return { data, error, loading, reload, setData }
 }
 
 export type ThemePref = 'system' | 'light' | 'dark'
