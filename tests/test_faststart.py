@@ -27,13 +27,13 @@ def test_moov_first_reads_top_level_boxes():
 def test_non_mp4_and_already_faststart_files_are_left_alone():
     calls = []
     head = lambda bucket, key: box(b"ftyp") + box(b"moov") + box(b"mdat")
-    assert faststart.fix("upload/a.mp3", bucket="b", head=head, rclone=lambda *a: calls.append(a)) == "ok"
-    assert faststart.fix("upload/a.m4a", bucket="b", head=head, rclone=lambda *a: calls.append(a)) == "ok"
+    assert faststart.fix("upload/a.mp3", bucket="b", head=head, rclone=lambda *a: calls.append(a)) is None
+    assert faststart.fix("upload/a.m4a", bucket="b", head=head, rclone=lambda *a: calls.append(a)) is None
     assert calls == []
 
 
 @pytest.mark.skipif(not HAS_FFMPEG, reason="needs ffmpeg")
-def test_fix_moves_moov_keeps_a_backup_and_overwrites_the_same_key(tmp_path):
+def test_fix_writes_a_faststart_copy_under_a_new_key_and_keeps_the_original(tmp_path):
     # a real m4a with moov at the end (ffmpeg's default for mp4 output)
     remote = tmp_path / "r2"
     (remote / "media/upload").mkdir(parents=True)
@@ -54,13 +54,13 @@ def test_fix_moves_moov_keeps_a_backup_and_overwrites_the_same_key(tmp_path):
         return b""
 
     head = lambda bucket, key: (remote / "media" / key).read_bytes()[: faststart.HEAD_BYTES]
-    assert faststart.fix("upload/ep.m4a", bucket="b", head=head, rclone=fake_rclone) == "fixed"
-    fixed = src.read_bytes()
+    assert faststart.fix("upload/ep.m4a", bucket="b", head=head, rclone=fake_rclone) == "upload/ep.fs.m4a"
+    fixed = (remote / "media/upload/ep.fs.m4a").read_bytes()
     assert faststart.moov_first(fixed[:4096]) is True
-    assert (remote / "backups/media-original/upload/ep.m4a").read_bytes() == original
+    assert src.read_bytes() == original                # never overwritten: cached ranges of it stay valid
     assert abs(len(fixed) - len(original)) < 2048      # remux only, no re-encode
-    # a second run finds nothing to do
-    assert faststart.fix("upload/ep.m4a", bucket="b", head=head, rclone=fake_rclone) == "ok"
+    # the copy needs nothing more
+    assert faststart.fix("upload/ep.fs.m4a", bucket="b", head=head, rclone=fake_rclone) is None
 
 
 def test_start_runs_in_background_and_reports_failures(monkeypatch):
@@ -69,7 +69,7 @@ def test_start_runs_in_background_and_reports_failures(monkeypatch):
     def boom(key, **kw):
         raise RuntimeError("no network")
     monkeypatch.setattr(faststart, "fix", boom)
-    queued = faststart.start(["upload/x.m4a", "upload/x.m4a", "upload/y.mp3"])
+    queued = faststart.start(None, ["upload/x.m4a", "upload/x.m4a", "upload/y.mp3"])
     assert queued == ["upload/x.m4a"]
     for t in __import__("threading").enumerate():
         if t.name == "faststart":
@@ -83,7 +83,7 @@ def test_online_upload_queues_faststart_and_the_one_off_covers_existing_uploads(
     from tests.test_pipeline import _app
     api, c = _app(tmp_path, monkeypatch, FakeLLM())
     queued = []
-    monkeypatch.setattr(faststart, "start", lambda keys, **kw: queued.extend(keys) or list(keys))
+    monkeypatch.setattr(faststart, "start", lambda con, keys, **kw: queued.extend(keys) or list(keys))
     assert c.post("/api/faststart").status_code == 400          # local install: files are on this computer
     monkeypatch.setenv("R2_BUCKET", "bucket")                   # online: the browser uploaded straight to R2
     reg = c.post("/api/media/uploaded", json={"key": "upload/abc123.m4a", "name": "ep.m4a", "size": 10}).json()
@@ -94,3 +94,15 @@ def test_online_upload_queues_faststart_and_the_one_off_covers_existing_uploads(
     r = c.post("/api/faststart").json()
     assert queued == ["upload/abc123.m4a"] and r["queued"] == 1
     assert c.get("/api/busy").json()["busy"] is False
+    # once fixed, the episode plays the copy and the one-off skips it
+    assert faststart.repoint(api.con, "upload/abc123.m4a", "upload/abc123.fs.m4a") == 1
+    ep = c.get(f"/api/media/{reg['book_id']}").json()["episode"]
+    assert ep["media_url"] == "/media/upload/abc123.fs.m4a"
+    assert faststart.uploaded_keys(api.con) == []
+
+
+def test_duration_unknown_is_zero(tmp_path, monkeypatch):
+    class Done:
+        stderr = b"  Duration: N/A, start: 0.000000, bitrate: N/A\n"
+    monkeypatch.setattr(faststart.subprocess, "run", lambda *a, **k: Done())
+    assert faststart._duration(tmp_path / "x.m4a") == 0.0

@@ -104,5 +104,17 @@ export async function answerApi(request: Request, deps: ApiDeps): Promise<Respon
     const copy = response.clone();
     deps.waitUntil(copy.arrayBuffer().then((body) => saveSnapshot(deps.bucket, key, body)).catch(() => {}));
   }
+  const stale = request.method !== "GET" && response.ok ? staleAfterWrite(new URL(request.url)) : null;
+  if (stale) deps.waitUntil(deps.bucket.delete(stale).catch(() => {}));
   return response;
+}
+
+/**
+ * A write to an episode (progress, notes, topics, edits) makes its snapshot out of date. Dropping it matters most for
+ * the saved position: a snapshot opened later would start at the old place, and its next save would overwrite the
+ * newer one. Without a snapshot that page simply waits for the app.
+ */
+export function staleAfterWrite(url: URL): string | null {
+  const m = /^\/api\/media\/(\d{1,9})(?:\/|$)/.exec(url.pathname);
+  return m ? snapshotKey(new URL(`/api/media/${m[1]}`, url)) : null;
 }

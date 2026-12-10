@@ -1,13 +1,14 @@
 // Run: npm test (node --test with type stripping; no Cloudflare runtime needed).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { answerApi, SNAPSHOT_HEADER, sleepSnapshotPaths, snapshotKey } from "../src/snapshot.ts";
+import { answerApi, SNAPSHOT_HEADER, sleepSnapshotPaths, snapshotKey, staleAfterWrite } from "../src/snapshot.ts";
 
 class FakeBucket {
   store = new Map<string, { body: ArrayBuffer; savedAt?: string }>();
   async put(key: string, body: ArrayBuffer, opts?: { customMetadata?: { savedAt?: string } }) {
     this.store.set(key, { body, savedAt: opts?.customMetadata?.savedAt });
   }
+  async delete(key: string) { this.store.delete(key); }
   async get(key: string) {
     const o = this.store.get(key);
     if (!o) return null;
@@ -77,7 +78,7 @@ test("container asleep without a snapshot: waits for the live app as before", as
 test("writes and unlisted paths never use or store snapshots", async () => {
   const t = setup(false);
   await t.bucket.put("edge-cache/v1/api/media/7", new ArrayBuffer(2));
-  await answerApi(req("/api/media/7", "POST"), t.deps);
+  await answerApi(req("/api/notes", "POST"), t.deps);
   await answerApi(req("/api/notes"), t.deps);
   await t.settle();
   assert.equal(t.calls.live, 2);
@@ -101,4 +102,15 @@ test("sleepSnapshotPaths: lists first, then recent and newest episodes, no dupli
   const eps = paths.filter((p) => /^\/api\/media\/\d+$/.test(p));
   assert.deepEqual(eps, ["/api/media/3", "/api/media/2", "/api/media/1"]);
   for (const p of paths) assert.notEqual(snapshotKey(new URL(`https://x${p}`)), null, p);
+});
+
+test("a write to an episode drops its snapshot, so an old position is never resumed", async () => {
+  const t = setup(true);
+  await t.bucket.put("edge-cache/v1/api/media/7", new ArrayBuffer(2));
+  await t.bucket.put("edge-cache/v1/api/media/8", new ArrayBuffer(2));
+  await answerApi(req("/api/media/7/progress", "POST"), t.deps);
+  await t.settle();
+  assert.deepEqual([...t.bucket.store.keys()], ["edge-cache/v1/api/media/8"]);
+  assert.equal(staleAfterWrite(new URL("https://x/api/media/12")), "edge-cache/v1/api/media/12");
+  assert.equal(staleAfterWrite(new URL("https://x/api/notes/3")), null);
 });

@@ -114,8 +114,11 @@ export class Engine extends Container<Env> {
   /** Before sleeping: store fresh snapshots of what the next visit opens first (snapshot.ts). At most ~30 s. */
   private async refreshSnapshots(): Promise<void> {
     const deadline = Date.now() + 30_000;
+    // each request gets what is left of the 30 s, so a hung app cannot keep the container from sleeping
     const get = async (path: string): Promise<ArrayBuffer | null> => {
-      const res = await this.containerFetch(`http://engine${path}`);
+      const left = deadline - Date.now();
+      if (left < 500) throw new Error("out of time");
+      const res = await this.containerFetch(new Request(`http://engine${path}`, { signal: AbortSignal.timeout(left) }));
       return cacheable(res) ? res.arrayBuffer() : null;
     };
     try {
@@ -125,7 +128,7 @@ export class Engine extends Container<Env> {
         if (body) lists[type] = (JSON.parse(new TextDecoder().decode(body)) as { episodes?: unknown[] }).episodes ?? [];
       }
       for (const path of sleepSnapshotPaths(lists)) {
-        if (Date.now() > deadline) break;
+        if (deadline - Date.now() < 500) break;
         const key = snapshotKey(new URL(`http://engine${path}`));
         const body = key ? await get(path).catch(() => null) : null;
         if (key && body) await saveSnapshot(this.env.MEDIA, key, body);

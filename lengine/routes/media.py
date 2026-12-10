@@ -442,7 +442,7 @@ def media_uploaded(body: Uploaded):
     except ValueError as e:
         raise HTTPException(422, str(e))
     if result["status"] == "created" and not on_disk and os.environ.get("R2_BUCKET"):
-        faststart.start([media.safe_key(body.key)])   # index to the front, so phones start playing at once
+        faststart.start(core.con, [media.safe_key(body.key)])   # index to the front, so phones start playing at once
     return result
 
 
@@ -451,7 +451,7 @@ def media_faststart():
     """Once for files uploaded before faststart existed: checks every uploaded episode in R2 in the background."""
     if not os.environ.get("R2_BUCKET"):
         raise HTTPException(400, "只在线上（文件存在 R2）时需要")
-    return {"queued": len(faststart.start(faststart.uploaded_keys(core.con))), **faststart.state()}
+    return {"queued": len(faststart.start(core.con, faststart.uploaded_keys(core.con))), **faststart.state()}
 
 
 @router.get("/api/faststart")

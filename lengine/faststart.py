@@ -5,9 +5,13 @@ Safari reads only the start of the file first, so such a file starts slowly or n
 ffmpeg remuxes it without re-encoding (`-c copy -movflags +faststart`): same audio and video, same length.
 
 Online the file lives in R2 under media/<key>; rclone (configured in the container) reads its first bytes, and only
-when moov comes after mdat downloads it, remuxes, checks the result, keeps the original under
-backups/media-original/<key> and writes the new file over the same key, so links and episodes stay the same.
-Runs in a background thread after an upload is registered, and once over existing uploads (POST /api/faststart).
+when moov comes after mdat downloads it, remuxes, checks the result and uploads it under a new key
+(upload/abc.m4a → upload/abc.fs.m4a), then points the episode at it. The original object stays where it was: a
+player that already cached byte ranges of it, an open page or a running transcription keep reading a file whose
+offsets match, and it is the backup. Never overwritten in place, because cached ranges of the old layout mixed with
+the new one would garble playback.
+Runs one file at a time in a background thread after an upload is registered, and once over existing uploads
+(POST /api/faststart).
 """
 from __future__ import annotations
 
@@ -22,8 +26,8 @@ from . import media
 
 EXTENSIONS = {".m4a", ".mp4", ".m4v", ".mov"}
 HEAD_BYTES = 256 * 1024
-BACKUP_PREFIX = "backups/media-original/"
 _lock = threading.Lock()
+_work = threading.Lock()   # one remux at a time: each downloads a whole file to the container's disk
 _running: set[str] = set()
 _state = {"checked": 0, "fixed": 0, "failed": 0, "last_error": None}
 
@@ -75,25 +79,35 @@ def remux(src: Path, dst: Path) -> None:
 
 
 def _duration(path: Path) -> float:
+    """Seconds from ffmpeg's header line; 0 when unknown (e.g. 'Duration: N/A'), which skips the comparison."""
     out = subprocess.run(["ffmpeg", "-nostdin", "-i", str(path), "-f", "null", "-t", "0", "-"],
                          capture_output=True, timeout=120).stderr.decode(errors="ignore")
     for line in out.splitlines():
         line = line.strip()
         if line.startswith("Duration:"):
-            h, m, s = line.split(",")[0].split()[1].split(":")
-            return int(h) * 3600 + int(m) * 60 + float(s)
+            try:
+                h, m, s = line.split(",")[0].split()[1].split(":")
+                return int(h) * 3600 + int(m) * 60 + float(s)
+            except ValueError:
+                return 0.0
     return 0.0
 
 
+def new_key(key: str) -> str:
+    p = Path(key)
+    return str(p.with_name(f"{p.stem}.fs{p.suffix}"))
+
+
 def fix(key: str, *, bucket: str | None = None, head=read_head, rclone=_rclone, remuxer=remux,
-        duration=_duration) -> str:
-    """'ok' (already faststart or not an MP4-family file), 'fixed', or 'unknown'. Raises on failure."""
+        duration=_duration) -> str | None:
+    """The key of the faststart copy when one was made, else None (already faststart, unknown layout, or not an
+    MP4-family file). Raises on failure."""
     bucket = bucket or os.environ.get("R2_BUCKET")
     if not bucket or Path(key).suffix.lower() not in EXTENSIONS:
-        return "ok"
-    first = moov_first(head(bucket, key))
-    if first is not False:
-        return "ok" if first else "unknown"
+        return None
+    if moov_first(head(bucket, key)) is not False:
+        return None
+    target = new_key(key)
     with tempfile.TemporaryDirectory(prefix="faststart-") as tmp:
         src, dst = Path(tmp) / f"in{Path(key).suffix}", Path(tmp) / f"out{Path(key).suffix}"
         rclone("copyto", _remote(bucket, media.MEDIA_PREFIX + key), str(src))
@@ -105,39 +119,49 @@ def fix(key: str, *, bucket: str | None = None, head=read_head, rclone=_rclone, 
         a, b = duration(src), duration(dst)
         if a and abs(a - b) > 1.0:
             raise RuntimeError(f"重新封装后时长不一致（{a:.1f}s → {b:.1f}s）")
-        rclone("copyto", _remote(bucket, media.MEDIA_PREFIX + key), _remote(bucket, BACKUP_PREFIX + key))
-        rclone("copyto", str(dst), _remote(bucket, media.MEDIA_PREFIX + key))
-    return "fixed"
+        rclone("copyto", str(dst), _remote(bucket, media.MEDIA_PREFIX + target))
+    return target
 
 
-def _run(keys: list[str], **kw) -> None:
+def repoint(con, old: str, new: str) -> int:
+    """Episodes playing `old` play `new` from now on (same audio, index first)."""
+    n = con.execute("UPDATE books SET media_key=? WHERE media_key=?", (new, old)).rowcount
+    con.commit()
+    return n
+
+
+def _run(con, keys: list[str], **kw) -> None:
     for key in keys:
         try:
-            result = fix(key, **kw)
-            _state["checked"] += 1
-            if result == "fixed":
-                _state["fixed"] += 1
+            with _work:
+                target = fix(key, **kw)
+                if target:
+                    repoint(con, key, target)
+            with _lock:
+                _state["checked"] += 1
+                _state["fixed"] += bool(target)
         except Exception as e:  # noqa: BLE001 - one bad file must not stop the rest
-            _state["failed"] += 1
             msg = e.stderr.decode(errors="ignore")[-300:] if isinstance(e, subprocess.CalledProcessError) and e.stderr else str(e)
-            _state["last_error"] = f"{key}: {msg}"[:500]
+            with _lock:
+                _state["failed"] += 1
+                _state["last_error"] = f"{key}: {msg}"[:500]
         finally:
             with _lock:
                 _running.discard(key)
 
 
-def start(keys: list[str], **kw) -> list[str]:
+def start(con, keys: list[str], **kw) -> list[str]:
     """Checks these media keys in a background thread; returns the ones queued (not already being checked)."""
     with _lock:
         todo = [k for k in dict.fromkeys(keys) if k not in _running and Path(k).suffix.lower() in EXTENSIONS]
         _running.update(todo)
     if todo:
-        threading.Thread(target=_run, args=(todo,), kwargs=kw, daemon=True, name="faststart").start()
+        threading.Thread(target=_run, args=(con, todo), kwargs=kw, daemon=True, name="faststart").start()
     return todo
 
 
 def uploaded_keys(con) -> list[str]:
-    """Media keys of every uploaded episode stored in R2 (not on this computer)."""
-    rows = con.execute("SELECT media_key FROM books WHERE media_key LIKE ? AND (media_path IS NULL OR media_path='')",
-                       (media.UPLOAD_PREFIX + "%",)).fetchall()
+    """Media keys of every uploaded episode stored in R2 (not on this computer) that has no faststart copy yet."""
+    rows = con.execute("SELECT media_key FROM books WHERE media_key LIKE ? AND media_key NOT LIKE '%.fs.%' "
+                       "AND (media_path IS NULL OR media_path='')", (media.UPLOAD_PREFIX + "%",)).fetchall()
     return [r["media_key"] for r in rows]

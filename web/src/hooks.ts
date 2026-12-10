@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api } from './api'
-import { AWAKE_EVENT } from './wake'
+import { api, ApiError } from './api'
+import { onAwake } from './wake'
 
 export function useApi<T>(path: string | null) {
   const [data, setData] = useState<T | null>(null)
@@ -9,15 +9,14 @@ export function useApi<T>(path: string | null) {
   const load = useCallback(async (quiet = false) => {
     if (!path) return
     if (!quiet) setLoading(true)
-    try { setData(await api<T>(path)); setError(null) } catch (e: any) { if (!quiet) setError(e.message) } finally { setLoading(false) }
+    try { setData(await api<T>(path)); setError(null) } catch (e: any) {
+      // while the app wakes (503), keep showing loading: the banner reloads this path once it is up
+      if (!(e instanceof ApiError && e.waking) && !quiet) setError(e.message)
+    } finally { setLoading(false) }
   }, [path])
   useEffect(() => { load() }, [load])
   // shown from an edge snapshot while the app woke up: swap in the live data without a loading state
-  useEffect(() => {
-    const onAwake = (e: Event) => { if (path && (e as CustomEvent<Set<string>>).detail?.has(path)) load(true) }
-    window.addEventListener(AWAKE_EVENT, onAwake)
-    return () => window.removeEventListener(AWAKE_EVENT, onAwake)
-  }, [path, load])
+  useEffect(() => (path ? onAwake(path, () => load(true)) : undefined), [path, load])
   const reload = useCallback(() => load(), [load])
   return { data, error, loading, reload, setData }
 }
