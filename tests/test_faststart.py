@@ -111,8 +111,17 @@ def test_duration_unknown_is_zero(tmp_path, monkeypatch):
 def test_copy_of_a_deleted_episode_is_removed(monkeypatch):
     import sqlite3
     con = sqlite3.connect(":memory:")
-    con.execute("CREATE TABLE books (id INTEGER PRIMARY KEY, media_key TEXT)")   # the episode is gone
+    con.execute("CREATE TABLE books (id INTEGER PRIMARY KEY, media_key TEXT)")
+    con.execute("INSERT INTO books(media_key) VALUES ('upload/gone.m4a'), ('upload/done.fs.m4a')")
     removed = []
-    monkeypatch.setattr(faststart, "fix", lambda key, **kw: faststart.new_key(key))
+
+    def fix(key, **kw):   # the episode is deleted while its copy is being made
+        con.execute("DELETE FROM books WHERE media_key='upload/gone.m4a'")
+        return faststart.new_key(key)
+    monkeypatch.setattr(faststart, "fix", fix)
     faststart._run(con, ["upload/gone.m4a"], bucket="b", rclone=lambda *a, **k: removed.append(a))
     assert removed == [("deletefile", "r2:b/media/upload/gone.fs.m4a")]
+    # a key queued twice: the second run finds the episode already on the copy and touches nothing
+    removed.clear()
+    faststart._run(con, ["upload/done.m4a"], bucket="b", rclone=lambda *a, **k: removed.append(a))
+    assert removed == [] and faststart._played(con, "upload/done.fs.m4a")

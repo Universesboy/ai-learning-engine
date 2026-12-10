@@ -101,24 +101,34 @@ export async function answerApi(request: Request, deps: ApiDeps): Promise<Respon
   }
   const started = Date.now();
   const response = await deps.live(request);
-  if (key && cacheable(response)) {
-    const copy = response.clone();
-    deps.waitUntil((async () => {
-      const body = await copy.arrayBuffer();
-      // a write that landed while this answer was on its way makes it out of date: keep no snapshot
-      const write = await deps.bucket.head(writeMarkerKey(key)).catch(() => null);
-      if (write && Number(write.customMetadata?.at ?? 0) >= started) return;
-      await saveSnapshot(deps.bucket, key, body);
-    })().catch(() => {}));
-  }
   const stale = request.method !== "GET" && response.ok ? staleAfterWrite(new URL(request.url)) : null;
   if (stale) {
-    deps.waitUntil(Promise.all([
-      deps.bucket.delete(stale),
+    // before the write's answer goes out, so a later read always sees the marker
+    await Promise.all([
       deps.bucket.put(writeMarkerKey(stale), "", { customMetadata: { at: String(Date.now()) } }),
-    ]).catch(() => {}));
+      deps.bucket.delete(stale),
+    ]).catch(() => {});
+  }
+  if (key && cacheable(response)) {
+    const copy = response.clone();
+    deps.waitUntil(saveUnlessWritten(deps.bucket, key, copy, started).catch(() => {}));
   }
   return response;
+}
+
+/**
+ * Stores a live read as the snapshot unless a write to the same episode landed after the read began. Checked before
+ * and again after storing, because the write's marker can land between the two steps.
+ */
+async function saveUnlessWritten(bucket: R2Bucket, key: string, response: Response, started: number): Promise<void> {
+  const body = await response.arrayBuffer();
+  const written = async () => {
+    const marker = await bucket.head(writeMarkerKey(key));   // an error here skips the save (caught by the caller)
+    return Boolean(marker && Number(marker.customMetadata?.at ?? 0) >= started);
+  };
+  if (await written()) return;
+  await saveSnapshot(bucket, key, body);
+  if (await written()) await bucket.delete(key);
 }
 
 /** Where the time of the last write to a snapshot's episode is kept (an empty object). */

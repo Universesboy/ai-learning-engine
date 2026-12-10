@@ -22,6 +22,7 @@ export function noteResponse(path: string, savedAt: string | null) {
 
 /** A GET answered "starting, try again" (503): reload it once the app is up. */
 export function noteWaking(path: string) {
+  if (gaveUp) return   // stopped waiting: the page shows its error and retry button instead
   if (!served.has(path)) served.set(path, '')
   waking = true
   emit()
@@ -56,6 +57,7 @@ export function markAwake(): number {
   const paths = new Set(served.keys())
   served.clear()
   waking = false
+  gaveUp = false
   emit()
   window.dispatchEvent(new CustomEvent<Set<string>>(AWAKE_EVENT, { detail: paths }))
   return paths.size
@@ -63,8 +65,12 @@ export function markAwake(): number {
 
 /** Waking took far longer than usual (a crash loop?): stop waiting and let pages show their errors and retry buttons. */
 export function giveUp() {
+  const paths = new Set(served.keys())
+  served.clear()
+  waking = false
   gaveUp = true
-  markAwake()
+  emit()
+  window.dispatchEvent(new CustomEvent<Set<string>>(AWAKE_EVENT, { detail: paths }))   // reload: errors now show
 }
 
 /** Whether a "still starting" error should keep the page loading rather than show the error. */

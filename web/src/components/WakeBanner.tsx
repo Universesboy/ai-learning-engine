@@ -28,19 +28,26 @@ export default function WakeBanner() {
     if (!waking) return
     let stop = false
     let timer = 0
-    const began = Date.now()
+    let waited = 0              // only time the page was visible counts toward giving up
+    let last = Date.now()
+    setSlow(false)
     const check = async () => {
       if (stop) return
-      if (Date.now() - began > GIVE_UP_MS) { setSlow(true); giveUp(); return }
+      const now = Date.now()
+      if (!document.hidden) waited += now - last
+      last = now
       if (document.hidden) { timer = window.setTimeout(check, POLL_MS); return }   // no wake-ups from a background tab
       try {
         if (await engineReady()) {
           if (stop) return
+          setSlow(false)
           if (markAwake() > 0) { setDone(true); window.setTimeout(() => setDone(false), 2500) }
           return
         }
       } catch { /* offline for a moment: ask again */ }
-      if (!stop) timer = window.setTimeout(check, POLL_MS)
+      if (stop) return
+      if (waited > GIVE_UP_MS) { setSlow(true); giveUp(); return }
+      timer = window.setTimeout(check, POLL_MS)
     }
     timer = window.setTimeout(check, POLL_MS)
     return () => { stop = true; window.clearTimeout(timer) }

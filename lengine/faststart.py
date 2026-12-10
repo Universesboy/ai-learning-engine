@@ -119,11 +119,15 @@ def fix(key: str, *, bucket: str | None = None, head=read_head, rclone=_rclone, 
         a, b = duration(src), duration(dst)
         if a and abs(a - b) > 1.0:
             raise RuntimeError(f"重新封装后时长不一致（{a:.1f}s → {b:.1f}s）")
-        # moving the index changes the size by a few KB at most; a big change means the copy lost data
-        if abs(dst.stat().st_size - src.stat().st_size) > max(64 * 1024, src.stat().st_size // 100):
+        # moving the index (and dropping padding) changes the size a little; a big change means the copy lost data
+        if abs(dst.stat().st_size - src.stat().st_size) > max(1024 * 1024, src.stat().st_size // 50):
             raise RuntimeError(f"重新封装后大小变化过大（{src.stat().st_size} → {dst.stat().st_size} 字节）")
         rclone("copyto", str(dst), _remote(bucket, media.MEDIA_PREFIX + target))
     return target
+
+
+def _played(con, key: str) -> bool:
+    return con.execute("SELECT 1 FROM books WHERE media_key=? LIMIT 1", (key,)).fetchone() is not None
 
 
 def repoint(con, old: str, new: str) -> int:
@@ -137,8 +141,10 @@ def _run(con, keys: list[str], **kw) -> None:
     for key in keys:
         try:
             with _work:
+                if con is not None and not _played(con, key):
+                    continue   # fixed meanwhile (an earlier run repointed it) or the episode is gone
                 target = fix(key, **kw)
-                if target and not repoint(con, key, target):
+                if target and not repoint(con, key, target) and not _played(con, target):
                     # the episode was deleted or changed meanwhile: drop the copy nobody plays
                     (kw.get("rclone") or _rclone)("deletefile", _remote(kw.get("bucket") or os.environ.get("R2_BUCKET", ""),
                                                                        media.MEDIA_PREFIX + target))
