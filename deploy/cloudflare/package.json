@@ -5,7 +5,8 @@
   "scripts": {
     "deploy": "wrangler deploy",
     "types": "wrangler types",
-    "check": "wrangler types && tsc --noEmit && wrangler deploy --dry-run"
+    "check": "wrangler types && tsc --noEmit && wrangler deploy --dry-run",
+    "test": "node --experimental-strip-types --test test/snapshot.test.ts"
   },
   "dependencies": {
     "@cloudflare/containers": "0.3.7",

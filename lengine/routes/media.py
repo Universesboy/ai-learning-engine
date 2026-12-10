@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, UploadFile
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from .. import dashboard, knowledge, media, notes, organize, pipeline, topics, transcribe
+from .. import dashboard, faststart, knowledge, media, notes, organize, pipeline, topics, transcribe
 from .. import api as core
 
 router = APIRouter()
@@ -434,12 +434,29 @@ def media_upload_find(name: str, size: int):
 def media_uploaded(body: Uploaded):
     """Registers a file the browser has finished uploading (to R2 online, to this computer locally)."""
     local = (core.UPLOADS / body.key[len(media.UPLOAD_PREFIX):]) if body.key.startswith(media.UPLOAD_PREFIX) else None
+    on_disk = bool(local and local.is_file())
     try:
-        return media.register_upload(core.con, source_type=body.source_type, key=body.key, name=body.name, size=body.size,
-                                     mime=body.mime, duration=body.duration, title=body.title,
-                                     media_path=str(local) if local and local.is_file() else None)
+        result = media.register_upload(core.con, source_type=body.source_type, key=body.key, name=body.name, size=body.size,
+                                       mime=body.mime, duration=body.duration, title=body.title,
+                                       media_path=str(local) if on_disk else None)
     except ValueError as e:
         raise HTTPException(422, str(e))
+    if result["status"] == "created" and not on_disk and os.environ.get("R2_BUCKET"):
+        faststart.start([media.safe_key(body.key)])   # index to the front, so phones start playing at once
+    return result
+
+
+@router.post("/api/faststart")
+def media_faststart():
+    """Once for files uploaded before faststart existed: checks every uploaded episode in R2 in the background."""
+    if not os.environ.get("R2_BUCKET"):
+        raise HTTPException(400, "只在线上（文件存在 R2）时需要")
+    return {"queued": len(faststart.start(faststart.uploaded_keys(core.con))), **faststart.state()}
+
+
+@router.get("/api/faststart")
+def media_faststart_state():
+    return faststart.state()
 
 
 class Link(BaseModel):

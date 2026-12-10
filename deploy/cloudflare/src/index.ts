@@ -13,6 +13,11 @@
  *   upload.ts. The container reaches Workers AI by calling http://ai.engine, which Engine intercepts below.
  * - The icons and the web manifest are answered before the Access check, from copies bundled here (public.ts), so
  *   iOS can fetch the home-screen icon. Nothing else is open.
+ * - The page itself (index.html, /assets, pdfjs: the built web app in lengine/static/dist) is answered here from
+ *   Workers Static Assets, after the Access check, so it shows at once even while the container sleeps. Opening a
+ *   page also starts waking the container in the background.
+ * - The read requests that 今天 / 听看 / an episode need are answered from an edge snapshot while the container is
+ *   not ready, see snapshot.ts. The page says the content is a few minutes old and refreshes once the app is up.
  * - After `sleepAfter` without requests the container sleeps, which costs nothing, unless the app reports that a
  *   book is still being processed: sleeping wipes the container's disk and would interrupt that work.
  */
@@ -21,6 +26,7 @@ import { createRemoteJWKSet, jwtVerify } from "jose";
 import { serveMedia } from "./media";
 import { publicFile } from "./public";
 import { aiGateway, handleUpload } from "./upload";
+import { answerApi, cacheable, saveSnapshot, sleepSnapshotPaths, snapshotKey } from "./snapshot";
 
 // Outbound interception needs this entrypoint exported (see @cloudflare/containers README, "Outbound Interception").
 export { ContainerProxy } from "@cloudflare/containers";
@@ -77,6 +83,19 @@ export class Engine extends Container<Env> {
     return super.startAndWaitForPorts(portsOrArgs, { ...Engine.COLD_START, ...cancellationOptions }, startOptions);
   }
 
+  /** True when the app answers on its port right now (requests would not wait for a start). */
+  async ready(): Promise<boolean> {
+    const state = await this.getState();
+    return Boolean(this.ctx.container?.running) && state.status === "healthy";
+  }
+
+  /** Starts the container in the background, if it is not up yet, and returns at once. */
+  async wake(): Promise<boolean> {
+    if (await this.ready()) return true;
+    this.ctx.waitUntil(this.startAndWaitForPorts().catch(() => { /* the next request tries again */ }));
+    return false;
+  }
+
   override async onActivityExpired(): Promise<void> {
     try {
       const res = await this.containerFetch("http://engine/api/busy");
@@ -88,8 +107,54 @@ export class Engine extends Container<Env> {
     } catch {
       // the app does not answer: nothing worth keeping it awake for
     }
+    await this.refreshSnapshots();
     await this.stop(); // SIGTERM: the entrypoint flushes the database and files to R2 before exiting
   }
+
+  /** Before sleeping: store fresh snapshots of what the next visit opens first (snapshot.ts). At most ~30 s. */
+  private async refreshSnapshots(): Promise<void> {
+    const deadline = Date.now() + 30_000;
+    const get = async (path: string): Promise<ArrayBuffer | null> => {
+      const res = await this.containerFetch(`http://engine${path}`);
+      return cacheable(res) ? res.arrayBuffer() : null;
+    };
+    try {
+      const lists: Record<string, unknown[]> = {};
+      for (const type of ["podcast", "video"]) {
+        const body = await get(`/api/media?type=${type}`);
+        if (body) lists[type] = (JSON.parse(new TextDecoder().decode(body)) as { episodes?: unknown[] }).episodes ?? [];
+      }
+      for (const path of sleepSnapshotPaths(lists)) {
+        if (Date.now() > deadline) break;
+        const key = snapshotKey(new URL(`http://engine${path}`));
+        const body = key ? await get(path).catch(() => null) : null;
+        if (key && body) await saveSnapshot(this.env.MEDIA, key, body);
+      }
+    } catch (e) {
+      console.log(`[snapshot] refresh before sleep stopped: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+}
+
+/**
+ * The built web app from Workers Static Assets. Hashed files under /assets never change, so they cache for a year.
+ * A missing one (a page still open from before a deploy asks for an old chunk) is a 404, not the index.html that the
+ * single-page fallback would give: that would load HTML as a script, and be cached for a year under the asset's name.
+ */
+async function serveApp(request: Request, env: Env): Promise<Response> {
+  const response = await env.ASSETS.fetch(request);
+  if (!new URL(request.url).pathname.startsWith("/assets/") || response.status !== 200) return response;
+  if ((response.headers.get("content-type") ?? "").includes("text/html")) {
+    return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
+  }
+  const headers = new Headers(response.headers);
+  headers.set("cache-control", "public, max-age=31536000, immutable");
+  return new Response(response.body, { status: response.status, headers });
+}
+
+function isNavigation(request: Request): boolean {
+  return request.method === "GET" &&
+    (request.headers.get("sec-fetch-mode") === "navigate" || (request.headers.get("accept") ?? "").includes("text/html"));
 }
 
 let jwks: ReturnType<typeof createRemoteJWKSet> | undefined;
@@ -108,7 +173,7 @@ async function signedIn(request: Request, env: Env): Promise<boolean> {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const publicResponse = publicFile(request, new URL(request.url).pathname);
     if (publicResponse) return publicResponse;
     if (!(await signedIn(request, env))) {
@@ -123,7 +188,24 @@ export default {
     if (path.startsWith("/api/upload/") || path === "/api/voice/transcribe") {
       return handleUpload(request, env, path);
     }
-    const response = await getContainer(env.ENGINE).fetch(request);
+    const engine = getContainer(env.ENGINE);
+    if (path === "/api/engine-state") {
+      // the page asks while it shows snapshot content; asking also keeps the wake going
+      const ready = await engine.wake().catch(() => false);
+      return Response.json({ ready }, { headers: { "cache-control": "no-store" } });
+    }
+    if (!path.startsWith("/api/")) {
+      // the web app, from the edge; a page load also starts waking the container
+      if (isNavigation(request)) ctx.waitUntil(engine.wake().catch(() => false));
+      return serveApp(request, env);
+    }
+    const response = await answerApi(request, {
+      ready: () => engine.ready(),
+      wake: () => engine.wake(),
+      live: (req) => engine.fetch(req),
+      bucket: env.MEDIA,
+      waitUntil: (p) => ctx.waitUntil(p),
+    });
     const reason = response.status >= 500 ? await transientReason(response) : null;
     return reason ? startingResponse(request, reason) : response;
   },

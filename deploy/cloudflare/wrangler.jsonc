@@ -8,6 +8,15 @@
   "workers_dev": false,
   "preview_urls": false,
   "routes": [{ "pattern": "learn.colinbadminton.com", "custom_domain": true }],
+  // The built web app is served from Cloudflare's edge, so the page opens while the container sleeps. The Worker runs
+  // first for every request (the Access check, /api, /media), then hands other paths to ASSETS. Unknown paths get
+  // index.html (client-side routes such as /videos/12). Built by `npm run build` in web/ and committed.
+  "assets": {
+    "directory": "../../lengine/static/dist",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "not_found_handling": "single-page-application"
+  },
   "containers": [
     {
       "class_name": "Engine",

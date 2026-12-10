@@ -1,9 +1,12 @@
+import { noteResponse, SNAPSHOT_HEADER } from './wake'
+
 export class ApiError extends Error {
   constructor(message: string, readonly status = 0) { super(message) }
 }
 
 export async function api<T = any>(path: string, opts: RequestInit = {}): Promise<T> {
   const r = await fetch('/api' + path, opts)
+  if (r.ok && (opts.method ?? 'GET') === 'GET') noteResponse(path, r.headers.get(SNAPSHOT_HEADER))
   const text = await r.text()
   let data: any = null
   try { data = text ? JSON.parse(text) : null } catch { data = text }
