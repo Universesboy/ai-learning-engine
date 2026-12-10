@@ -90,6 +90,7 @@ export class Engine extends Container<Env> {
   }
 
   private waking?: Promise<void>;
+  private wakingSince = 0;
 
   /**
    * Starts the container in the background, if it is not up yet, and returns at once. One start at a time: the page
@@ -98,9 +99,14 @@ export class Engine extends Container<Env> {
    */
   async wake(): Promise<boolean> {
     if (await this.ready()) return true;
-    this.waking ??= this.startAndWaitForPorts()
-      .catch(() => { /* the next request tries again */ })
-      .finally(() => { this.waking = undefined; });
+    // an attempt stuck for longer than a normal wake no longer blocks a fresh one
+    if (!this.waking || Date.now() - this.wakingSince > 150_000) {
+      this.wakingSince = Date.now();
+      const attempt: Promise<void> = this.startAndWaitForPorts()
+        .catch((e) => console.log(`[wake] start failed: ${e instanceof Error ? e.message : String(e)}`))
+        .finally(() => { if (this.waking === attempt) this.waking = undefined; });
+      this.waking = attempt;
+    }
     this.ctx.waitUntil(this.waking);
     return false;
   }
