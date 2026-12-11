@@ -76,7 +76,8 @@ export function AddMedia({ type, onAdded }: { type: SourceType | 'all'; onAdded:
     try {
       const r = await post<{ book_id: number | null; status: string; start: number | null }>('/media/link', { url })
       if (r.book_id == null) {   // an X post: the server downloads it in the background
-        setUrl(''); setInfo('X 视频在后台下载，下好后会出现在列表里（长视频要几分钟）')
+        setUrl(''); setInfo(r.status === 'article' ? '这条帖子的视频存不下来，已经存成文章（在知识库的文章里）'
+          : 'X 视频在后台下载，下好后会出现在列表里（长视频要几分钟）')
         return
       }
       setUrl(''); setOpen(false); onAdded()

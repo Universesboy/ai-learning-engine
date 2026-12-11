@@ -134,8 +134,9 @@ def run(con, book_id: int, *, fetch=fetch_audio, splitter=split, whisper=whisper
             con.commit()
             return {"status": "skipped", "book_id": book_id, "warnings": []}
         r = media.add_subtitles_cues(con, book_id, cues, lang=lang)
-        con.execute("UPDATE books SET transcribe_status='done', media_note=? WHERE id=?",
-                    ("字幕由 AI 语音识别生成，可能有错字" + ("；" + "；".join(r["warnings"]) if r["warnings"] else ""), book_id))
+        note = "字幕由 AI 语音识别生成，可能有错字" + ("；" + "；".join(r["warnings"]) if r["warnings"] else "")
+        con.execute("UPDATE books SET transcribe_status='done', media_note=? WHERE id=?", (note, book_id))
+        media.keep_post_note(con, book_id, ep.get("media_note"), note)
         con.commit()
         return r
     except Exception as e:

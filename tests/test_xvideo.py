@@ -56,6 +56,8 @@ def test_post_lookup_falls_back_and_tells_gone_from_outage():
     assert post["text"] == "hola" and post["duration"] == 5 and post["date"] == "2026-12-11" and len(calls) == 2
     with pytest.raises(LookupError):   # a service says it is not there: the post is gone
         xvideo.fetch_post(PID, lambda u: (404, {"code": 404, "message": "NOT_FOUND"}) if "fx" in u else (404, {"error": "x"}))
+    with pytest.raises(LookupError):   # a protected post answers 403 with a body
+        xvideo.fetch_post(PID, lambda u: (403, {"code": 403, "message": "PRIVATE_TWEET"}) if "fx" in u else (403, {"error": "x"}))
     with pytest.raises(RuntimeError):  # only outages: try again later, do not turn it into an article
         xvideo.fetch_post(PID, lambda u: (429, None))
     parsed = xvideo.from_fxtwitter(PID, FX)
@@ -119,6 +121,13 @@ def test_a_post_without_a_usable_video_becomes_an_article_once(tmp_path, monkeyp
     assert media.find_episode(api.con, "video", "x-2222222222222") is None
 
 
+def test_videos_under_the_minimum_are_skipped(tmp_path, monkeypatch):
+    api, _ = _app(tmp_path, monkeypatch, FakeLLM())
+    r = xvideo.import_post(api.con, PID, data_dir=api.DATA, uploads=api.UPLOADS, min_seconds=400, **_fakes(tmp_path))
+    assert r["status"] == "short" and api.con.execute("SELECT count(*) FROM books").fetchone()[0] == 0
+    assert xvideo.import_post(api.con, PID, data_dir=api.DATA, uploads=api.UPLOADS, min_seconds=300, **_fakes(tmp_path))["status"] == "created"
+
+
 def test_outages_are_retried_not_filed_as_articles(tmp_path, monkeypatch):
     api, _ = _app(tmp_path, monkeypatch, FakeLLM())
     fx = _fakes(tmp_path)
@@ -158,6 +167,8 @@ def test_the_queue_imports_a_list_in_the_background_and_subtitles_in_the_spoken_
     bid = media.find_episode(api.con, "video", f"x-{PID}")["id"]
     ep = c.get(f"/api/media/{bid}").json()
     assert ep["episode"]["transcript_status"] == "ready" and ep["cues"][0][3] == "HIMS is down 80% from the highs."
+    note = ep["episode"]["media_note"]   # the post's text survives the note about AI subtitles, links and blank lines included
+    assert note.startswith("原帖：$HIMS is fucked this time, for real\n\nhttps://t.co/abc") and "AI 语音识别" in note
     # Chinese podcasts keep the Mandarin default and the check against mislabeled foreign subtitles
     assert media.speech_lang({"external_id": "upload-abc"}) is None and media.speech_lang({"external_id": f"x-{PID}"}) == "auto"
 
@@ -175,3 +186,39 @@ def test_routes_queue_links_and_answer_exists(tmp_path, monkeypatch):
     assert c.get("/api/xvideo").json()["running"] in (False, True)
     media.import_episode(api.con, {"source_type": "video", "external_id": f"x-{PID}", "title": "t"}, None)
     assert c.post("/api/media/link", json={"url": f"https://x.com/alc2022/status/{PID}"}).json()["status"] == "exists"
+    xvideo._fallback_article(api.con, api.DATA, {"id": "3333333333333", "text": "t"}, "gone", "https://x.com/i/status/3333333333333")
+    assert c.post("/api/media/link", json={"url": "https://x.com/a/status/3333333333333"}).json()["status"] == "article"
+
+
+def test_each_request_keeps_its_own_settings_in_a_running_queue(tmp_path, monkeypatch):
+    api, _ = _app(tmp_path, monkeypatch, FakeLLM())
+    monkeypatch.setattr(xvideo, "PAUSE", 0)
+    import threading
+    gate, seen = threading.Event(), []
+    fx = _fakes(tmp_path)
+    fetch = fx["fetch"]
+
+    def slow_fetch(pid):
+        gate.wait(5)
+        return fetch(pid)
+    fx["fetch"] = slow_fetch
+    xvideo.enqueue(api.con, [PID], data_dir=api.DATA, uploads=api.UPLOADS, series="A",
+                   transcriber=lambda con, bid: seen.append(bid) or {}, **fx)
+    xvideo.enqueue(api.con, ["2131447519343251555"], data_dir=api.DATA, uploads=api.UPLOADS, series=None, **fx)
+    gate.set()
+    for _ in range(400):
+        if not xvideo.busy():
+            break
+        time.sleep(0.05)
+    a = media.find_episode(api.con, "video", f"x-{PID}")
+    b = media.find_episode(api.con, "video", "x-2131447519343251555")
+    series = {r[0]: r[1] for r in api.con.execute("SELECT id, series FROM books")}
+    assert series[a["id"]] == "A" and series[b["id"]] is None and seen == [a["id"]]
+
+
+def test_declared_language_allow_list_keeps_the_chinese_check():
+    cues = [media.Cue(0, 5, "This is an English line that was labelled as Mandarin.")] * 3
+    assert media.import_episode.__doc__   # same entry point the catalogues use
+    for lang, ok in (("en", True), ("es", True), ("auto", True), ("cmn", False), ("zh_hans", False), ("yue", False)):
+        usable = (__import__("re").split(r"[-_]", lang)[0] in media.SPOKEN_NOT_CHINESE) or media.looks_chinese(cues)
+        assert usable is ok, lang

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -136,7 +137,7 @@ def fetch_post(post_id: str, get=None) -> dict:
         except Exception as e:  # noqa: BLE001 - try the other service
             errors.append(f"{host}: {type(e).__name__}")
             continue
-        if status != 200 and not (status == 404 and data):
+        if status != 200 and not (status in (401, 403, 404, 410) and data):   # protected/deleted posts answer with a body
             errors.append(f"{host} {status}")
             continue
         try:
@@ -206,7 +207,7 @@ def store(path: Path, key: str, uploads: Path | None = None) -> str | None:
         raise RuntimeError("没有地方存视频（既没有 R2，也没有本地上传目录）")
     dest = uploads / key[len(media.UPLOAD_PREFIX):]
     dest.parent.mkdir(parents=True, exist_ok=True)
-    path.replace(dest)
+    shutil.move(str(path), str(dest))   # the temp dir may be on another disk
     return str(dest)
 
 
@@ -221,9 +222,10 @@ def _fallback_article(con, data_dir: Path, post: dict, reason: str, link: str) -
 
 
 def import_post(con, post_id: str, *, data_dir: Path, uploads: Path | None = None, series: str | None = None,
-                fetch=fetch_post, downloader=download, remuxer=remux, storer=store) -> dict:
+                min_seconds: float = 0, fetch=fetch_post, downloader=download, remuxer=remux, storer=store) -> dict:
     """One post → a video episode (status 'created'), an article when its video cannot be kept ('article'),
-    or 'exists' when it is already in. Raises only on errors worth retrying (network, storage)."""
+    'exists' when it is already in, or 'short' when its video is under min_seconds (nothing is stored: short clips
+    and memes are not study material). Raises only on errors worth retrying (network, storage)."""
     ext = external_id(post_id)
     old = media.find_episode(con, "video", ext)
     if old:
@@ -242,6 +244,8 @@ def import_post(con, post_id: str, *, data_dir: Path, uploads: Path | None = Non
         if art:
             return {"status": "exists", "book_id": art[0]}
         return _fallback_article(con, data_dir, post, "帖子里没有可下载的视频（可能是直播回放、Space 或图片）", link)
+    if min_seconds and post.get("duration") and float(post["duration"]) < min_seconds:
+        return {"status": "short", "book_id": None, "duration": float(post["duration"])}
     key = f"{KEY_PREFIX}{post_id}.mp4"
     with tempfile.TemporaryDirectory(prefix="xvideo-") as tmp:
         raw, fs = Path(tmp) / "in.mp4", Path(tmp) / "out.mp4"
@@ -262,7 +266,7 @@ def import_post(con, post_id: str, *, data_dir: Path, uploads: Path | None = Non
     r = media.import_episode(con, entry, None)
     note = (post.get("text") or "").strip()
     con.execute("UPDATE books SET media_size=?, media_note=? WHERE id=?",
-                (size, (f"原帖：{note}"[:2000] if note else None), r["book_id"]))
+                (size, ((media.POST_NOTE + note)[:2000] if note else None), r["book_id"]))
     con.commit()
     return {"status": "created", "book_id": r["book_id"]}
 
@@ -271,7 +275,7 @@ def import_post(con, post_id: str, *, data_dir: Path, uploads: Path | None = Non
 _lock = threading.Lock()
 _queue: deque = deque()
 _queued: set[str] = set()
-_state = {"running": False, "current": None, "done": 0, "created": 0, "articles": 0, "exists": 0, "failed": 0,
+_state = {"running": False, "current": None, "done": 0, "created": 0, "articles": 0, "exists": 0, "short": 0, "failed": 0,
           "transcribed": 0, "errors": []}
 
 
@@ -292,13 +296,13 @@ def _record(key: str, msg: str | None = None) -> None:
             del _state["errors"][:-100]
 
 
-def _work(con, opts: dict, transcriber) -> None:
+def _work(con) -> None:
     while True:
         with _lock:
             if not _queue:
                 _state["running"], _state["current"] = False, None
                 return
-            post_id = _queue.popleft()
+            post_id, opts, transcriber = _queue.popleft()
             _queued.discard(post_id)
             _state["current"] = post_id
         r = None
@@ -314,11 +318,11 @@ def _work(con, opts: dict, transcriber) -> None:
                 else:
                     time.sleep(5 * (attempt + 1))
         if r:
-            _record({"created": "created", "article": "articles", "exists": "exists"}[r["status"]])
+            _record({"created": "created", "article": "articles", "exists": "exists", "short": "short"}[r["status"]])
             if r["status"] == "created" and transcriber:
                 try:
-                    transcriber(con, r["book_id"])
-                    _record("transcribed")
+                    if transcriber(con, r["book_id"]) is not None:   # None: already being transcribed
+                        _record("transcribed")
                 except Exception as e:  # noqa: BLE001 - recorded on the episode too
                     _record("failed", f"{post_id} 字幕: {str(e)[:200]}")
         with _lock:
@@ -329,14 +333,14 @@ def _work(con, opts: dict, transcriber) -> None:
 def enqueue(con, post_ids: list[str], *, data_dir: Path, uploads: Path | None = None, series: str | None = None,
             transcriber=None, **kw) -> dict:
     """Queues these posts (duplicates and ones already queued are dropped) and starts the worker if idle."""
+    opts = {"data_dir": data_dir, "uploads": uploads, "series": series, **kw}   # each request keeps its own settings
     with _lock:
         new = [p for p in dict.fromkeys(str(p) for p in post_ids) if p not in _queued and p != _state["current"]]
-        _queue.extend(new)
+        _queue.extend((p, opts, transcriber) for p in new)
         _queued.update(new)
         start = bool(_queue) and not _state["running"]
         if start:
             _state["running"] = True
     if start:
-        opts = {"data_dir": data_dir, "uploads": uploads, "series": series, **kw}
-        threading.Thread(target=_work, args=(con, opts, transcriber), daemon=True, name="xvideo").start()
+        threading.Thread(target=_work, args=(con,), daemon=True, name="xvideo").start()
     return {"queued": len(new), **state()}

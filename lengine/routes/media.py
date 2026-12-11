@@ -474,6 +474,9 @@ def media_link(body: Link):
         old = media.find_episode(core.con, "video", xvideo.external_id(post["id"]))
         if old:
             return {"status": "exists", "book_id": old["id"], "start": None}
+        art = core.con.execute("SELECT book_id FROM article_meta WHERE origin_ref=?", (xvideo.external_id(post["id"]),)).fetchone()
+        if art:   # kept as an article earlier (its video could not be saved)
+            return {"status": "article", "book_id": None, "article_id": art[0], "start": None}
         _x_enqueue([post["id"]], None, False)
         return {"status": "queued", "book_id": None, "start": None}
     try:
@@ -486,14 +489,16 @@ class XImport(BaseModel):
     urls: list[str] = []          # post links, or bare post ids
     series: str | None = None     # 分类 for the new episodes
     transcribe: bool = False      # AI subtitles right after each download (Workers AI, costs; see the estimate)
+    min_seconds: float = 0        # skip shorter videos (clips, memes); a single pasted link is always kept
 
 
 def _x_transcriber(con, book_id: int):
     return transcribe.run_here(con, book_id)
 
 
-def _x_enqueue(ids: list[str], series: str | None, with_subtitles: bool) -> dict:
+def _x_enqueue(ids: list[str], series: str | None, with_subtitles: bool, min_seconds: float = 0) -> dict:
     return xvideo.enqueue(core.con, ids, data_dir=core.DATA, uploads=core.UPLOADS, series=(series or "").strip() or None,
+                          min_seconds=max(0.0, min_seconds),
                           transcriber=_x_transcriber if with_subtitles and _transcribe_available() else None)
 
 
@@ -512,7 +517,7 @@ def media_x_import(body: XImport):
             bad.append(u[:120])
     if not ids:
         raise HTTPException(422, "没有找到 X 帖子链接")
-    r = _x_enqueue(ids, body.series, body.transcribe)
+    r = _x_enqueue(ids, body.series, body.transcribe, body.min_seconds)
     return {**r, "invalid": bad}
 
 

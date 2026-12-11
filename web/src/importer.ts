@@ -152,8 +152,9 @@ async function importLink(it: LinkItem) {
   added.forEach(cb => cb('link'))
   if (it.cancelled) return
   // an X post is downloaded on the server in the background: it shows up in 听看 when it is in (no id yet)
-  set(it, { status: r.status === 'exists' ? 'exists' : 'done', bookId: r.book_id ?? undefined, start: r.start,
-    note: r.status === 'exists' ? '这个视频已经在列表里了' : r.status === 'queued' ? '在后台下载，下好后出现在听看' : undefined })
+  set(it, { status: r.status === 'exists' || r.status === 'article' ? 'exists' : 'done', bookId: r.book_id ?? undefined, start: r.start,
+    note: r.status === 'exists' ? '这个视频已经在列表里了' : r.status === 'article' ? '这条帖子的视频存不下来，已存成文章'
+      : r.status === 'queued' ? '在后台下载，下好后出现在听看' : undefined })
 }
 
 async function run() {
