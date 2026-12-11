@@ -990,3 +990,11 @@ body:has(.np-mini:not(.away)) .main { padding-bottom: 120px; }
   body:has(.np-mini:not(.away)) .main { padding-bottom: 168px; }
   /* writing a note hides the tab bar; the mini player is not on that page anyway */
 }
+
+/* phones: the way to keep watching after leaving the app (YouTube's own app has a small window) */
+.yt-handoff { display: none; }
+@media (max-width: 760px) {
+  .yt-handoff { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 8px 0 0; font-size: 12px; line-height: 1.4; }
+  .yt-handoff .btn { flex: none; }
+  .player-sticky.pinned .yt-handoff, .player-sticky.writing .yt-handoff { display: none; }
+}

@@ -388,6 +388,14 @@ export default function Episode({ type }: { type: SourceType }) {
     if (revealPlayer(stage.current)) holdWindow.current = Date.now()
   }
   const isVideo = !!ep.embed || (type === 'video' && !!ep.media_url)
+  // carries on in YouTube (on a phone its app, which has its own small window) from the second you are at; iOS gives a
+  // Home Screen web app no picture-in-picture (WebKit bug 303885), so leaving the app stops a video here
+  const toYouTube = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (ep.embed?.kind !== 'youtube') return
+    const t = Math.floor(player.current?.time() ?? 0)
+    e.currentTarget.href = `https://www.youtube.com/watch?v=${encodeURIComponent(ep.embed.id)}${t > 0 ? `&t=${t}s` : ''}`
+    player.current?.pause()
+  }
   const traditional = d.cues.some(c => c[2] !== c[3])
   const tab: Tab = tabPick ?? (d.cues.length ? 'script' : 'notes')
   const goTab = (t: Tab) => {
@@ -415,12 +423,7 @@ export default function Episode({ type }: { type: SourceType }) {
         {ep.tier && <span className="tier">{ep.tier}</span>}
         {ep.duration_sec ? <span>{fmtDuration(ep.duration_sec)}</span> : null}
         {ep.external_url && (ep.embed?.kind === 'youtube'
-          // carries on in YouTube (its app on a phone, which can keep playing in a small window) from the second you are at
-          ? <a href={ep.external_url} target="_blank" rel="noreferrer" onClick={e => {
-              const t = Math.floor(player.current?.time() ?? 0)
-              e.currentTarget.href = `https://www.youtube.com/watch?v=${encodeURIComponent(ep.embed!.id)}${t > 0 ? `&t=${t}s` : ''}`
-              player.current?.pause()
-            }}>到 YouTube 接着看</a>
+          ? <a href={ep.external_url} target="_blank" rel="noreferrer" onClick={toYouTube}>到 YouTube 接着看</a>
           : <a href={ep.external_url} target="_blank" rel="noreferrer">{ep.embed ? '在 B 站打开' : '原帖'}</a>)}
       </p>
       <div className="row ep-organize">
@@ -445,6 +448,12 @@ export default function Episode({ type }: { type: SourceType }) {
           ? (
             <div className="player video embed">
               <div ref={setFrame} className="embed-box" />
+              {ep.embed.kind === 'youtube' && ep.external_url && (
+                <p className="yt-handoff">
+                  <span className="faint">退出 App 后视频会停（苹果不给主屏幕 App 小窗）</span>
+                  <a className="btn small" href={ep.external_url} target="_blank" rel="noreferrer" onClick={toYouTube}>到 YouTube App 接着看 ↗</a>
+                </p>
+              )}
               {ep.embed.kind === 'bilibili' && <p className="faint mt-2">B 站的嵌入播放器不告诉网页当前播放到哪，记想法时请填一下时间（暂停后看播放器上的时间）。</p>}
             </div>
           )
