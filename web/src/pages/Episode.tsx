@@ -292,9 +292,11 @@ export default function Episode({ type }: { type: SourceType }) {
   // open this episode in the player, unless it is there already (back from the mini player) or another one is playing:
   // looking at an episode must not stop what you are listening to. A playlist's next episode or a ?t= link does switch.
   // Runs again when the mini player is closed (this page then gets its own player) and when ?t= changes on this page.
+  const justLoaded = useRef<number | null>(null)   // the rerun after this effect's own load must not seek again
   useEffect(() => {
     if (!d) return
     if (np.track?.episodeId === d.episode.id) {
+      if (justLoaded.current === d.episode.id) { justLoaded.current = null; return }
       // already in the player: a citation link seeks, a playlist link starts it
       if (tParam != null) { np.handle.current?.seek(Number(tParam), autoPlay); revealPlayer(stage.current) }
       else if (autoPlay) np.handle.current?.resume()
@@ -305,7 +307,8 @@ export default function Episode({ type }: { type: SourceType }) {
     const busy = !!other && (np.playing || (other.media.kind === 'embed' && other.media.embed.kind === 'bilibili'))
     if (busy && !autoPlay && tParam == null) return
     const t = trackFor(autoPlay || tParam != null)
-    if (t) np.load(t)
+    // only a load into an empty player flips !!np.track and so runs this effect again
+    if (t) { justLoaded.current = other ? null : d.episode.id; np.load(t) }
   }, [d?.episode.id, tParam, !!np.track]) // eslint-disable-line react-hooks/exhaustive-deps
   const cuesRef = useRef(d?.cues ?? [])
   cuesRef.current = d?.cues ?? []
@@ -373,7 +376,8 @@ export default function Episode({ type }: { type: SourceType }) {
   }, [openNote])
   const marks = useMemo(() => new Set((d?.notes ?? []).filter(n => n.t_start != null && d!.cues.length).map(n => cueAt(d!.cues, n.t_start!))), [d])
 
-  if (error && !d) return <ErrorBox message={error} retry={reload} />
+  // the data still on screen may be the previous episode's (a failed move to the next one): never show it under this address
+  if (error && (!d || String(d.episode.id) !== id)) return <ErrorBox message={error} retry={reload} />
   if (!d) return <Skeleton h={420} />
   const ep = d.episode
   const jump = (t: number) => {

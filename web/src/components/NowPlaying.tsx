@@ -186,7 +186,7 @@ export function NowPlayingProvider({ children }: { children: ReactNode }) {
       {media?.kind === 'embed' && <div ref={setLayer} className={`np-layer${here ? ' here' : ' mini'}${onReader ? ' away' : ''}`}>{player}</div>}
       {/* stays mounted on the episode's own page (hidden), so the element moves straight from here to the page */}
       {track && (
-        <div className={`np-mini ${media?.kind ?? ''}${onReader || here ? ' away' : ''}`} role="region" aria-label="正在播放" hidden={here}>
+        <div className={`np-mini ${media?.kind ?? ''}${onReader || here ? ' away' : ''}`} role="region" aria-label="正在播放" aria-hidden={here || undefined}>
           <span className="np-mini-progress" aria-hidden="true"><span ref={bar} /></span>
           <div ref={setMiniBox} className="np-mini-media" onClick={media?.kind === 'audio' ? open : undefined}>
             {media?.kind === 'audio' && <span className="np-mini-badge" aria-hidden="true">{track.artist.slice(0, 2)}</span>}
