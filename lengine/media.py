@@ -36,6 +36,9 @@ MISMATCH = 0.03            # subtitles ending more than 3% away from the audio's
 MIME = {".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".aac": "audio/aac", ".ogg": "audio/ogg", ".opus": "audio/ogg",
         ".wav": "audio/wav", ".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime"}
 MEDIA_PREFIX = "media/"    # R2 prefix; never synced by rclone at container start
+SPOKEN_NOT_CHINESE = {"en", "es", "auto"}   # declared speech languages whose subtitles are not checked for Chinese
+POST_NOTE = "原帖："       # an X post's own text, kept at the top of media_note (xvideo.py)
+NOTE_SEP = "\n\n—— "     # between the post's text and a later note about the subtitles
 
 
 @dataclass
@@ -230,7 +233,9 @@ def import_episode(con: sqlite3.Connection, entry: dict, cues: list[Cue] | None)
     key = safe_key(entry["media_key"]) if entry.get("media_key") else None
     # a catalogue may say the speech is English ("lang": "en"): then English subtitles are the transcript, not a
     # mislabeled track of Chinese speech
-    usable = bool(cues) and (str(entry.get("lang") or "").lower().split("-")[0] == "en" or looks_chinese(cues))
+    # (X posts are transcribed with the language detected: "auto"). Only Chinese, or no declaration, is checked.
+    lang = re.split(r"[-_]", str(entry.get("lang") or "").lower())[0]
+    usable = bool(cues) and (lang in SPOKEN_NOT_CHINESE or looks_chinese(cues))
     old = find_episode(con, st, ext)
     warnings: list[str] = []
     if cues and not usable:
@@ -567,12 +572,34 @@ def add_subtitles(con, book_id: int, text: str) -> dict:
     return add_subtitles_cues(con, book_id, cues, ep)
 
 
-def add_subtitles_cues(con, book_id: int, cues: list[Cue], ep: dict | None = None) -> dict:
+def keep_post_note(con, book_id: int, before: str | None, after: str | None = None) -> None:
+    """An X post's text (media_note starting with POST_NOTE) survives later notes about the subtitles: they are
+    added below it. after=None reads the note as it is now."""
+    if not (before or "").startswith(POST_NOTE):
+        return
+    if after is None:
+        after = (con.execute("SELECT media_note FROM books WHERE id=?", (book_id,)).fetchone() or [None])[0]
+    if after and after.startswith(POST_NOTE):
+        return
+    post = before.split(NOTE_SEP, 1)[0]
+    con.execute("UPDATE books SET media_note=? WHERE id=?", (post + (NOTE_SEP + after if after else ""), book_id))
+    con.commit()
+
+
+def speech_lang(ep: dict) -> str | None:
+    """The language to transcribe an episode in: None for the usual Mandarin podcasts and videos; 'auto' (Whisper
+    detects it) for downloaded X posts, which are mostly English and sometimes Spanish."""
+    return "auto" if str(ep.get("external_id") or "").startswith("x-") else None
+
+
+def add_subtitles_cues(con, book_id: int, cues: list[Cue], ep: dict | None = None, lang: str | None = None) -> dict:
     ep = ep or dict(con.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone())
     entry = {k: ep[k] for k in ("source_type", "external_id", "title", "published_at", "tier", "series",
                                 "duration_sec", "external_url", "media_key", "media_mime")}
     entry["media_path"] = ep.get("media_path")
+    entry["lang"] = lang or speech_lang(ep)
     r = import_episode(con, entry, cues)
+    keep_post_note(con, book_id, ep.get("media_note"))
     row = con.execute("SELECT transcript_status FROM books WHERE id=?", (book_id,)).fetchone()
     if row["transcript_status"] != "ready":
         raise ValueError("；".join(r["warnings"]) or "字幕没能导入")

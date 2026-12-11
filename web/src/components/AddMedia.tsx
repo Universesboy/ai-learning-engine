@@ -53,6 +53,7 @@ export function AddMedia({ type, onAdded }: { type: SourceType | 'all'; onAdded:
   const [url, setUrl] = useState('')
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<string | null>(null)
+  const [info, setInfo] = useState<string | null>(null)
   const file = useRef<HTMLInputElement>(null)
   const nav = useNavigate()
   useEffect(() => { onEpisodeAdded(onAdded); return () => onEpisodeAdded(null) }, [onAdded])
@@ -71,9 +72,14 @@ export function AddMedia({ type, onAdded }: { type: SourceType | 'all'; onAdded:
       addLinks(urls); setUrl(''); setMsg(null); setOpen(false)
       return
     }
-    setBusy(true); setMsg(null)
+    setBusy(true); setMsg(null); setInfo(null)
     try {
-      const r = await post<{ book_id: number; status: string; start: number | null }>('/media/link', { url })
+      const r = await post<{ book_id: number | null; status: string; start: number | null }>('/media/link', { url })
+      if (r.book_id == null) {   // an X post: the server downloads it in the background
+        setUrl(''); setInfo(r.status === 'article' ? '这条帖子的视频存不下来，已经存成文章（在知识库的文章里）'
+          : 'X 视频在后台下载，下好后会出现在列表里（长视频要几分钟）')
+        return
+      }
       setUrl(''); setOpen(false); onAdded()
       nav(sourceLink('video', r.book_id, r.start))
     } catch (e: any) { setMsg(e.message) } finally { setBusy(false) }
@@ -89,7 +95,7 @@ export function AddMedia({ type, onAdded }: { type: SourceType | 'all'; onAdded:
         <div className="panel add-media fade-in" role="dialog" aria-label="添加">
           {type !== 'podcast' && (
             <form className="stack" onSubmit={e => { e.preventDefault(); if (url.trim()) addLink() }}>
-              <label className="faint" htmlFor="video-url">贴 YouTube 或 B 站链接（App 里的分享文字也可以直接贴；一次贴多条就每行一个）</label>
+              <label className="faint" htmlFor="video-url">贴 YouTube、B 站或 X（推特）视频链接（App 里的分享文字也可以直接贴；一次贴多条就每行一个）</label>
               <div className="row">
                 <textarea id="video-url" className="input grow link-box" rows={2} value={url} onChange={e => setUrl(e.target.value)} inputMode="url"
                   placeholder="https://www.bilibili.com/video/BV… 或 https://youtu.be/…" autoFocus
@@ -107,6 +113,7 @@ export function AddMedia({ type, onAdded }: { type: SourceType | 'all'; onAdded:
             <p className="faint">可以一次选多个。同名的 .vtt / .srt 字幕一起选会自动配上；没有字幕的，上传后可以在那一集里让 AI 生成。
               标题从文件名来（文件名里的日期会成为发布日期），之后可以改。</p>
           </div>
+          {info && <p className="faint">{info}</p>}
           {msg && <p className="error" style={{ whiteSpace: 'pre-line' }}>{msg}</p>}
         </div>
       )}

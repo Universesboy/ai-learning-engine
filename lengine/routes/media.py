@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 
 from fastapi import APIRouter, HTTPException, UploadFile
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from .. import dashboard, faststart, knowledge, media, notes, organize, pipeline, topics, transcribe
+from .. import dashboard, faststart, knowledge, media, notes, organize, pipeline, topics, transcribe, xvideo
 from .. import api as core
 
 router = APIRouter()
@@ -466,11 +467,63 @@ class Link(BaseModel):
 
 @router.post("/api/media/link")
 def media_link(body: Link):
-    """A YouTube or Bilibili link becomes a video episode that plays embedded."""
+    """A YouTube or Bilibili link becomes a video episode that plays embedded. An X post link is downloaded in the
+    background instead (xvideo.py): the answer is {"status": "queued"} or, when it is already in, "exists"."""
+    if xvideo.is_link(body.url):
+        post = xvideo.parse_link(body.url)
+        old = media.find_episode(core.con, "video", xvideo.external_id(post["id"]))
+        if old:
+            return {"status": "exists", "book_id": old["id"], "start": None}
+        art = core.con.execute("SELECT book_id FROM article_meta WHERE origin_ref=?", (xvideo.external_id(post["id"]),)).fetchone()
+        if art:   # kept as an article earlier (its video could not be saved)
+            return {"status": "article", "book_id": None, "article_id": art[0], "start": None}
+        _x_enqueue([post["id"]], None, False)
+        return {"status": "queued", "book_id": None, "start": None}
     try:
         return media.register_link(core.con, body.url, body.title)
     except ValueError as e:
         raise HTTPException(422, str(e))
+
+
+class XImport(BaseModel):
+    urls: list[str] = []          # post links, or bare post ids
+    series: str | None = None     # 分类 for the new episodes
+    transcribe: bool = False      # AI subtitles right after each download (Workers AI, costs; see the estimate)
+    min_seconds: float = 0        # skip shorter videos (clips, memes); a single pasted link is always kept
+
+
+def _x_transcriber(con, book_id: int):
+    return transcribe.run_here(con, book_id)
+
+
+def _x_enqueue(ids: list[str], series: str | None, with_subtitles: bool, min_seconds: float = 0) -> dict:
+    return xvideo.enqueue(core.con, ids, data_dir=core.DATA, uploads=core.UPLOADS, series=(series or "").strip() or None,
+                          min_seconds=max(0.0, min_seconds),
+                          transcriber=_x_transcriber if with_subtitles and _transcribe_available() else None)
+
+
+@router.post("/api/xvideo")
+def media_x_import(body: XImport):
+    """Many X posts at once (a whole account's videos): each is downloaded and kept, one at a time in the
+    background; posts whose video cannot be kept become articles. Sending the same list again skips what is in."""
+    ids, bad = [], []
+    for u in body.urls[:5000]:
+        u = str(u).strip()
+        if re.fullmatch(r"\d{5,25}", u):
+            ids.append(u)
+        elif xvideo.is_link(u):
+            ids.append(xvideo.parse_link(u)["id"])
+        elif u:
+            bad.append(u[:120])
+    if not ids:
+        raise HTTPException(422, "没有找到 X 帖子链接")
+    r = _x_enqueue(ids, body.series, body.transcribe, body.min_seconds)
+    return {**r, "invalid": bad}
+
+
+@router.get("/api/xvideo")
+def media_x_state():
+    return xvideo.state()
 
 
 @router.post("/api/media/{book_id}/subtitles")

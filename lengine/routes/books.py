@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from .. import annotations, dashboard, faststart, ingest, knowledge, maintenance, pipeline, reader, shelf, transcribe
+from .. import annotations, dashboard, faststart, ingest, knowledge, maintenance, pipeline, reader, shelf, transcribe, xvideo
 from .. import api as core
 
 router = APIRouter()
@@ -99,7 +99,7 @@ def busy():
     """Whether background work is still running. The Cloudflare host asks before letting the container sleep,
     because sleeping wipes the disk and would cut a book's processing short."""
     job = core.con.execute("SELECT 1 FROM jobs WHERE status IN ('queued','running') LIMIT 1").fetchone()
-    return {"busy": bool(job) or maintenance._state["running"] or transcribe.busy() or faststart.busy()}
+    return {"busy": bool(job) or maintenance._state["running"] or transcribe.busy() or faststart.busy() or xvideo.busy()}
 
 
 @router.get("/api/jobs/{job_id}")

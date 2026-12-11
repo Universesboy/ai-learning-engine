@@ -63,10 +63,12 @@ def split(audio: Path, dest: Path, piece: int = PIECE_SECONDS) -> list[Path]:
     return sorted(dest.glob("piece*.mp3"))
 
 
-def whisper_http(data: bytes) -> dict:
-    """POST one MP3 piece; the answer is Workers AI's: {text, segments: [{start, end, text}], vtt}."""
+def whisper_http(data: bytes, lang: str | None = None) -> dict:
+    """POST one MP3 piece; the answer is Workers AI's: {text, segments: [{start, end, text}], vtt}.
+    lang: None = Mandarin (the default, with a simplified-Chinese prompt); 'auto' = let Whisper detect it."""
     import httpx
-    r = httpx.post(ENDPOINT, content=data, headers={"content-type": "audio/mpeg"}, timeout=300)
+    r = httpx.post(ENDPOINT + (f"?lang={lang}" if lang else ""), content=data,
+                   headers={"content-type": "audio/mpeg"}, timeout=300)
     if r.status_code != 200:
         raise RuntimeError(f"转写服务返回 {r.status_code}：{r.text[:200]}")
     return r.json()
@@ -97,6 +99,7 @@ def cues_from_pieces(results: list[tuple[float, dict]]) -> list[media.Cue]:
 
 def run(con, book_id: int, *, fetch=fetch_audio, splitter=split, whisper=whisper_http, duration=_duration) -> dict:
     ep = dict(con.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone())
+    lang = media.speech_lang(ep)
     con.execute("UPDATE books SET transcribe_status='running', transcribe_error=NULL WHERE id=?", (book_id,))
     con.commit()
     try:
@@ -111,7 +114,7 @@ def run(con, book_id: int, *, fetch=fetch_audio, splitter=split, whisper=whisper
                 data = p.read_bytes()
                 for attempt in range(3):
                     try:
-                        res = whisper(data)
+                        res = whisper(data, lang) if lang else whisper(data)
                         break
                     except Exception:
                         if attempt == 2:
@@ -130,9 +133,10 @@ def run(con, book_id: int, *, fetch=fetch_audio, splitter=split, whisper=whisper
             con.execute("UPDATE books SET transcribe_status='done' WHERE id=?", (book_id,))
             con.commit()
             return {"status": "skipped", "book_id": book_id, "warnings": []}
-        r = media.add_subtitles_cues(con, book_id, cues)
-        con.execute("UPDATE books SET transcribe_status='done', media_note=? WHERE id=?",
-                    ("字幕由 AI 语音识别生成，可能有错字" + ("；" + "；".join(r["warnings"]) if r["warnings"] else ""), book_id))
+        r = media.add_subtitles_cues(con, book_id, cues, lang=lang)
+        note = "字幕由 AI 语音识别生成，可能有错字" + ("；" + "；".join(r["warnings"]) if r["warnings"] else "")
+        con.execute("UPDATE books SET transcribe_status='done', media_note=? WHERE id=?", (note, book_id))
+        media.keep_post_note(con, book_id, ep.get("media_note"), note)
         con.commit()
         return r
     except Exception as e:
@@ -161,3 +165,17 @@ def start(con, book_id: int, **kw) -> bool:
 
     threading.Thread(target=work, daemon=True, name=f"transcribe-{book_id}").start()
     return True
+
+
+def run_here(con, book_id: int, **kw) -> dict | None:
+    """Like start() but in the calling thread (a queue that transcribes one episode after another).
+    None when this episode is already being transcribed."""
+    with _lock:
+        if book_id in _running:
+            return None
+        _running.add(book_id)
+    try:
+        return run(con, book_id, **kw)
+    finally:
+        with _lock:
+            _running.discard(book_id)
