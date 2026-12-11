@@ -584,7 +584,7 @@ a.ep-row:hover .ep-row-title { color: var(--accent); }
      It scrolls away with the page (only the bar stays) unless pinned, so it may fill the screen.
      2026-12-11: capped at 46vh it was 485×273 in a 1280×593 window, with empty space either side. */
   .player-sticky .player-video { max-height: calc(100vh - 300px); }
-  .player-sticky .embed-box { max-height: none; width: min(100%, calc((100vh - 160px) * 16 / 9)); margin-inline: auto; }
+  .player-sticky .embed-box { max-height: none; width: min(100%, calc((100vh - 200px) * 16 / 9)); margin-inline: auto; }
 }
 .nc-head { gap: 8px; }
 .nc-time { display: inline-flex; align-items: center; gap: 8px; }

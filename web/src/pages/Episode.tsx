@@ -37,7 +37,9 @@ function revealPlayer(el: HTMLElement | null) {
   if (!el) return false
   const top = el.getBoundingClientRect().top
   if (top >= -1 && top <= window.innerHeight * 0.6) return false   // in view (pinned, audio, or near the top)
-  const before = el.previousElementSibling?.getBoundingClientRect().bottom ?? top   // first in its column (side by side)
+  // side by side the title block is drawn under the video (CSS order), so the video itself is the top to go back to
+  const prev = el.closest('.episode.beside') ? null : el.previousElementSibling
+  const before = prev?.getBoundingClientRect().bottom ?? top
   window.scrollTo({ top: Math.max(0, before + window.scrollY - 8), behavior: 'smooth' })
   return true
 }
@@ -498,7 +500,7 @@ export default function Episode({ type }: { type: SourceType }) {
               </div>
               {d.notes.length > 0 && <button className="link-btn note-count" onClick={showNotes}>已记 {d.notes.length} 条</button>}
               <span className="spacer" />
-              {isVideo && desk && <button className="btn note-layout" onClick={toggleWide} aria-pressed={!side} disabled={!!composer || editing}
+              {isVideo && desk && <button className="btn note-layout" onClick={toggleWide} aria-pressed={!side} disabled={!!composer}
                 title={side ? '视频占满宽度，字幕和想法放到下面' : '再点一下：视频放左边，字幕和想法放右边'}>⤢ 宽屏</button>}
               {isVideo && !side && <button className={`btn note-pin${pinned ? ' on' : ''}`} onClick={togglePin} aria-pressed={pinned} aria-label="固定视频"
                 title={pinned ? '视频固定在上方，往下翻也能看到；再点一下取消' : '往下翻时让视频（缩小）留在上方'}>📌<span className="note-pin-label">固定视频</span></button>}
