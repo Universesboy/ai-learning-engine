@@ -278,8 +278,6 @@ export default function Episode({ type }: { type: SourceType }) {
     if (pb && pb.position_sec > 5 && pb.position_sec < end - 15) return pb.position_sec
     return null
   }, [d?.episode.id, tParam]) // eslint-disable-line react-hooks/exhaustive-deps
-  // a citation link while already on this page (?t= changes) seeks without reloading
-  useEffect(() => { if (d && tParam != null) { player.current?.seek(Number(tParam), false); revealPlayer(stage.current) } }, [tParam]) // eslint-disable-line
 
   const trackFor = (play: boolean): Track | null => {
     if (!d) return null
@@ -293,12 +291,22 @@ export default function Episode({ type }: { type: SourceType }) {
   }
   // open this episode in the player, unless it is there already (back from the mini player) or another one is playing:
   // looking at an episode must not stop what you are listening to. A playlist's next episode or a ?t= link does switch.
+  // Runs again when the mini player is closed (this page then gets its own player) and when ?t= changes on this page.
   useEffect(() => {
-    if (!d || np.track?.episodeId === d.episode.id) return
-    if (np.track && np.playing && !autoPlay && tParam == null) return
-    const t = trackFor(autoPlay)
+    if (!d) return
+    if (np.track?.episodeId === d.episode.id) {
+      // already in the player: a citation link seeks, a playlist link starts it
+      if (tParam != null) { np.handle.current?.seek(Number(tParam), autoPlay); revealPlayer(stage.current) }
+      else if (autoPlay) np.handle.current?.resume()
+      return
+    }
+    const other = np.track
+    // Bilibili's embed never says whether it plays: count it as playing, so it is not cut off
+    const busy = !!other && (np.playing || (other.media.kind === 'embed' && other.media.embed.kind === 'bilibili'))
+    if (busy && !autoPlay && tParam == null) return
+    const t = trackFor(autoPlay || tParam != null)
     if (t) np.load(t)
-  }, [d?.episode.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [d?.episode.id, tParam, !!np.track]) // eslint-disable-line react-hooks/exhaustive-deps
   const cuesRef = useRef(d?.cues ?? [])
   cuesRef.current = d?.cues ?? []
   const endedRef = useRef<() => void>(() => {})
@@ -307,12 +315,13 @@ export default function Episode({ type }: { type: SourceType }) {
     if (!d) return
     return np.listen(d.episode.id, { onTime: t => setCurrent(cueAt(cuesRef.current, t)), onEnded: () => endedRef.current() })
   }, [d?.episode.id]) // eslint-disable-line react-hooks/exhaustive-deps
-  const slot = useRef<HTMLDivElement>(null)
-  const frame = useRef<HTMLDivElement>(null)
+  // the boxes the player goes into, as state: whenever React replaces or drops them the player follows
+  const [slot, setSlot] = useState<HTMLDivElement | null>(null)
+  const [frame, setFrame] = useState<HTMLDivElement | null>(null)
   useLayoutEffect(() => {
-    if (!d || !mine) return
-    return np.attach(d.episode.id, slot.current, frame.current)
-  }, [d?.episode.id, mine, !!d?.episode.embed]) // eslint-disable-line react-hooks/exhaustive-deps
+    if (!d || !mine || (!slot && !frame)) return
+    return np.attach(d.episode.id, slot, frame)
+  }, [d?.episode.id, mine, slot, frame]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const openNote = useCallback((speak = false) => {
     if (!d) return
@@ -364,7 +373,7 @@ export default function Episode({ type }: { type: SourceType }) {
   }, [openNote])
   const marks = useMemo(() => new Set((d?.notes ?? []).filter(n => n.t_start != null && d!.cues.length).map(n => cueAt(d!.cues, n.t_start!))), [d])
 
-  if (error) return <ErrorBox message={error} retry={reload} />
+  if (error && !d) return <ErrorBox message={error} retry={reload} />
   if (!d) return <Skeleton h={420} />
   const ep = d.episode
   const jump = (t: number) => {
@@ -393,6 +402,7 @@ export default function Episode({ type }: { type: SourceType }) {
   const tabs: [Tab, string][] = [['script', '字幕'], ['notes', d.notes.length ? `想法 ${d.notes.length}` : '想法'], ['learn', '学习']]
   return (
     <div className="fade-in episode">
+      {error && <ErrorBox message={error} retry={reload} />}
       <p className="faint crumbs"><Link to={`/media?type=${type}`}>{SOURCE_LABEL[type]}</Link>{ep.series && <>，{ep.series}</>}</p>
       {editing ? <EditTitle id={ep.id} title={ep.title} onDone={() => { setEditing(false); reload() }} />
         : <h1 className="ep-title">{ep.title} <button className="link-btn edit-btn" onClick={() => setEditing(true)}>改标题</button></h1>}
@@ -430,11 +440,11 @@ export default function Episode({ type }: { type: SourceType }) {
           : ep.embed
           ? (
             <div className="player video embed">
-              <div ref={frame} className="embed-box" />
+              <div ref={setFrame} className="embed-box" />
               {ep.embed.kind === 'bilibili' && <p className="faint mt-2">B 站的嵌入播放器不告诉网页当前播放到哪，记想法时请填一下时间（暂停后看播放器上的时间）。</p>}
             </div>
           )
-          : <div ref={slot} className="np-slot" />}
+          : <div ref={setSlot} className="np-slot" />}
         {composer
           ? <NoteComposer ref={composerRef} ctx={composer} speak={composerVoice} voiceMode={voiceMode} onSaved={() => closeNote(true)} onClose={() => closeNote(false)} />
           : (
