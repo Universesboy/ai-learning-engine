@@ -947,3 +947,46 @@ h2 { font-weight: 700; }
 @keyframes wake-pulse { 50% { opacity: .3; } }
 @media (prefers-reduced-motion: reduce) { .wake-dot { animation: none; } }
 @media (max-width: 760px) { .wake-bar { top: env(safe-area-inset-top); margin: -4px 0 12px; } }
+
+/* ---------- app-wide player: keeps playing after you leave the episode (NowPlaying.tsx) ---------- */
+.np-park { display: none; }
+/* the YouTube/Bilibili frame: fixed, moved over the episode's video box or the mini player's box by useFollow */
+.np-layer { position: fixed; left: 0; top: 0; z-index: 21; visibility: hidden; overflow: hidden; background: #000;
+  border-radius: var(--r-m); will-change: transform; }
+.np-layer.mini { z-index: 32; border-radius: 6px; }
+.np-layer iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+.np-layer.away { display: none; }
+.np-switch { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.np-switch p { margin: 0; min-width: 12em; line-height: 1.5; }
+
+.np-mini { position: fixed; right: 20px; bottom: 20px; z-index: 31; width: min(400px, calc(100vw - 40px)); display: flex; align-items: center;
+  gap: 10px; padding: 8px 8px 8px 8px; background: var(--bg-raised); border: 1px solid var(--line); border-radius: var(--r-l);
+  box-shadow: var(--shadow-2); overflow: hidden; animation: npup .22s var(--ease) backwards; }
+.np-mini.away { display: none; }
+.np-mini-progress { position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--line); }
+.np-mini-progress span { display: block; height: 100%; width: 0; background: var(--accent); }
+.np-mini-media { flex: none; width: 112px; aspect-ratio: 16 / 9; border-radius: 6px; overflow: hidden; background: #000; position: relative; }
+.np-mini.audio .np-mini-media { width: 44px; aspect-ratio: 1; background: var(--accent-soft); display: grid; place-items: center; cursor: pointer; }
+.np-mini-badge { font-size: 13px; font-weight: 700; color: var(--accent); }
+/* the moved player shows only its picture here: the mini player has its own buttons */
+.np-mini-media .player { padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
+.np-mini-media .player-bar { display: none; }
+.np-mini.audio .np-mini-media .player { display: none; }
+.np-mini-media .player-video { width: 100%; height: 100%; max-height: none; margin: 0 !important; border-radius: 0; object-fit: cover; }
+.np-mini-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; border: 0; background: none; padding: 0; text-align: left;
+  color: var(--ink); cursor: pointer; font: inherit; }
+.np-mini-text b { font-size: 14px; line-height: 1.35; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.np-mini-text span { font-size: 12px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.np-mini-btn { flex: none; width: 40px; height: 40px; }
+.np-mini-btn svg { width: 24px; height: 24px; }
+@keyframes npup { from { transform: translateY(16px); opacity: 0; } }
+body:has(.np-mini:not(.away)) .main { padding-bottom: 120px; }
+@media (max-width: 760px) {
+  /* phones: a bar right above the tab bar */
+  .np-mini { left: 8px; right: 8px; width: auto; bottom: calc(64px + env(safe-area-inset-bottom)); padding: 6px; gap: 8px; border-radius: 14px; }
+  .np-mini-media { width: 96px; }
+  .np-mini.audio .np-mini-media { width: 40px; }
+  .np-mini-text b { font-size: 13px; -webkit-line-clamp: 1; }
+  body:has(.np-mini:not(.away)) .main { padding-bottom: 168px; }
+  /* writing a note hides the tab bar; the mini player is not on that page anyway */
+}

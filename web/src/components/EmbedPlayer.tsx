@@ -11,6 +11,8 @@ interface Props {
   onEnded?: () => void
   /** the next episode of a playlist starts by itself (the browser may still ask for a tap) */
   autoPlay?: boolean
+  onPlayingChange?: (playing: boolean) => void
+  onDuration?: (sec: number) => void
 }
 
 const YT = 'https://www.youtube.com'
@@ -26,9 +28,15 @@ const YT = 'https://www.youtube.com'
  * Bilibili's embed (player.bilibili.com/player.html) has no public API for reading the time, so a note asks
  * for the time by hand, and jumping reloads the player at ?t=.
  */
-export const EmbedPlayer = forwardRef<PlayerHandle, Props>(function EmbedPlayer({ episodeId, embed, startAt, onTime, onEnded, autoPlay }, ref) {
+export const EmbedPlayer = forwardRef<PlayerHandle, Props>(function EmbedPlayer({ episodeId, embed, startAt, onTime, onEnded, autoPlay, onPlayingChange, onDuration }, ref) {
   const endedCb = useRef(onEnded)
   endedCb.current = onEnded
+  const timeCb = useRef(onTime)
+  timeCb.current = onTime
+  const playingCb = useRef(onPlayingChange)
+  playingCb.current = onPlayingChange
+  const durationCb = useRef(onDuration)
+  durationCb.current = onDuration
   const frame = useRef<HTMLIFrameElement>(null)
   const time = useRef(startAt ?? 0)
   const playing = useRef(false)
@@ -54,10 +62,12 @@ export const EmbedPlayer = forwardRef<PlayerHandle, Props>(function EmbedPlayer(
       try { d = typeof e.data === 'string' ? JSON.parse(e.data) : e.data } catch { return }
       const info = d?.info
       if (d?.event === 'infoDelivery' && info) {
-        if (typeof info.currentTime === 'number') { time.current = info.currentTime; onTime?.(info.currentTime) }
+        if (typeof info.currentTime === 'number') { time.current = info.currentTime; timeCb.current?.(info.currentTime) }
+        if (typeof info.duration === 'number' && info.duration > 0) durationCb.current?.(info.duration)
         if (typeof info.playerState === 'number') {
           const was = playing.current
           playing.current = info.playerState === 1
+          if (was !== playing.current) playingCb.current?.(playing.current)
           if (was && !playing.current) save()
           if (was && info.playerState === 0) endedCb.current?.()
         }
@@ -97,14 +107,10 @@ export const EmbedPlayer = forwardRef<PlayerHandle, Props>(function EmbedPlayer(
   const src = yt
     ? `${YT}/embed/${encodeURIComponent(embed.id)}?enablejsapi=1&playsinline=1&rel=0&origin=${encodeURIComponent(location.origin)}${startAt ? `&start=${Math.floor(startAt)}` : ''}${autoPlay ? '&autoplay=1' : ''}`
     : `https://player.bilibili.com/player.html?bvid=${encodeURIComponent(bv)}&page=${page || 1}&t=${biliStart}&autoplay=${biliAuto ? 1 : 0}&high_quality=1&danmaku=0`
+  // only the frame: it lives in the app-wide player layer, which follows the video box on the page (NowPlaying.tsx)
   return (
-    <div className="player video embed">
-      <div className="embed-box">
-        <iframe key={yt ? 'yt' : `bili-${biliStart}`} ref={frame} src={src} title="视频播放器" onLoad={yt ? listen : undefined}
-          allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowFullScreen
-          referrerPolicy="strict-origin-when-cross-origin" sandbox="allow-scripts allow-same-origin allow-presentation allow-popups" />
-      </div>
-      {!yt && <p className="faint mt-2">B 站的嵌入播放器不告诉网页当前播放到哪，记想法时请填一下时间（暂停后看播放器上的时间）。</p>}
-    </div>
+    <iframe key={yt ? 'yt' : `bili-${biliStart}`} ref={frame} src={src} title="视频播放器" onLoad={yt ? listen : undefined}
+      allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowFullScreen
+      referrerPolicy="strict-origin-when-cross-origin" sandbox="allow-scripts allow-same-origin allow-presentation allow-popups" />
   )
 })

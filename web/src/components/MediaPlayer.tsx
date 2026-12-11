@@ -27,6 +27,10 @@ interface Props {
   onEnded?: () => void
   /** start playing as soon as it can (the next episode of a playlist); a refused autoplay just waits for a tap */
   autoPlay?: boolean
+  /** started or stopped (the mini player's button) */
+  onPlayingChange?: (playing: boolean) => void
+  /** the real length, once known */
+  onDuration?: (sec: number) => void
 }
 
 const RATES = [1, 1.25, 1.5, 1.75, 2]
@@ -42,9 +46,13 @@ const SAVE_EVERY_MS = 10_000
  * - After a network change the element is reloaded and returns to the last position.
  */
 export const MediaPlayer = forwardRef<PlayerHandle, Props>(function MediaPlayer(
-  { episodeId, src, kind, title, artist, startAt, durationHint, onTime, onEnded, autoPlay }, ref) {
+  { episodeId, src, kind, title, artist, startAt, durationHint, onTime, onEnded, autoPlay, onPlayingChange, onDuration }, ref) {
   const endedCb = useRef(onEnded)
   endedCb.current = onEnded
+  const playingCb = useRef(onPlayingChange)
+  playingCb.current = onPlayingChange
+  const durationCb = useRef(onDuration)
+  durationCb.current = onDuration
   const el = useRef<HTMLMediaElement | null>(null)
   const [playing, setPlaying] = useState(false)
   const [time, setTime] = useState(startAt ?? 0)
@@ -81,14 +89,28 @@ export const MediaPlayer = forwardRef<PlayerHandle, Props>(function MediaPlayer(
     setTime(a.currentTime); lastPos.current = a.currentTime; touched.current = true
     if (play) a.play().catch(() => {})
   }, [])
+  /** Play from where it was. A stream that failed or that refuses to start again after a long pause in the background
+   *  (iOS can drop it; the lock-screen Play button then does nothing) is reloaded and continues from the last position. */
+  const resume = useCallback(() => {
+    const a = el.current
+    if (!a) return
+    const reload = () => { resumeAfterReload.current = { t: lastPos.current, play: true }; a.load() }
+    if (a.error || a.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) { reload(); return }
+    touched.current = true
+    a.play().catch((e: DOMException) => {
+      // refused (no tap) or interrupted by a pause: nothing to repair; anything else means the stream is gone
+      if (e?.name !== 'NotAllowedError' && e?.name !== 'AbortError') reload()
+    })
+  }, [])
+
   useImperativeHandle(ref, () => ({
     seek,
     time: () => el.current?.currentTime ?? lastPos.current,
     timeKnown: true,
     playing: () => !!el.current && !el.current.paused,
     pause: () => el.current?.pause(),
-    resume: () => { el.current?.play().catch(() => {}) },
-  }), [seek])
+    resume,
+  }), [seek, resume])
 
   // start position once the metadata is known
   useEffect(() => {
@@ -115,7 +137,7 @@ export const MediaPlayer = forwardRef<PlayerHandle, Props>(function MediaPlayer(
       ms.metadata = new MediaMetadata({ title, artist, album: '明辨',
         artwork: [{ src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' }] })
       const handlers: [MediaSessionAction, MediaSessionActionHandler][] = [
-        ['play', () => el.current?.play()],
+        ['play', () => resume()],
         ['pause', () => el.current?.pause()],
         ['seekbackward', d => seek((el.current?.currentTime ?? 0) - (d.seekOffset || 15))],
         ['seekforward', d => seek((el.current?.currentTime ?? 0) + (d.seekOffset || 30))],
@@ -124,8 +146,11 @@ export const MediaPlayer = forwardRef<PlayerHandle, Props>(function MediaPlayer(
       for (const [a, h] of handlers) { try { ms.setActionHandler(a, h) } catch { /* not supported here */ } }
       return () => { for (const [a] of handlers) { try { ms.setActionHandler(a, null) } catch { /* ignore */ } } }
     } catch { return }
-  }, [title, artist, seek])
+  }, [title, artist, seek, resume])
+  // closing the player takes its card off the lock screen
+  useEffect(() => () => { try { if (navigator.mediaSession) { navigator.mediaSession.metadata = null; navigator.mediaSession.playbackState = 'none' } } catch { /* ignore */ } }, [])
 
+  const setSessionState = (st: MediaSessionPlaybackState) => { try { if (navigator.mediaSession) navigator.mediaSession.playbackState = st } catch { /* ignore */ } }
   const syncPositionState = () => {
     const a = el.current
     if (!a || !navigator.mediaSession?.setPositionState || !isFinite(a.duration)) return
@@ -164,6 +189,7 @@ export const MediaPlayer = forwardRef<PlayerHandle, Props>(function MediaPlayer(
     setError(null); retries.current = 0
     if (a.paused) {
       if (a.error) { resumeAfterReload.current = { t: lastPos.current, play: true }; a.load(); return }
+      touched.current = true
       a.play().catch(e => setError(`无法播放：${e.message || e}`))
     } else a.pause()
   }
@@ -172,11 +198,11 @@ export const MediaPlayer = forwardRef<PlayerHandle, Props>(function MediaPlayer(
   const common = {
     ref: (n: HTMLMediaElement | null) => { el.current = n },
     src, preload: 'metadata' as const,
-    onPlay: () => { setPlaying(true); syncPositionState() },
-    onPause: () => { setPlaying(false); save(); syncPositionState() },
-    onEnded: () => { setPlaying(false); save(false, true); endedCb.current?.() },
+    onPlay: () => { setPlaying(true); playingCb.current?.(true); setSessionState('playing'); syncPositionState() },
+    onPause: () => { setPlaying(false); playingCb.current?.(false); setSessionState('paused'); save(); syncPositionState() },
+    onEnded: () => { setPlaying(false); playingCb.current?.(false); setSessionState('paused'); save(false, true); endedCb.current?.() },
     onTimeUpdate, onError, onRateChange: syncPositionState, onSeeked: syncPositionState,
-    onDurationChange: () => { const d = el.current?.duration; if (d && isFinite(d)) { setDuration(d); knownDuration.current = d } },
+    onDurationChange: () => { const d = el.current?.duration; if (d && isFinite(d)) { setDuration(d); knownDuration.current = d; durationCb.current?.(d) } },
   }
   return (
     <div className={`player ${kind}`}>
