@@ -1,1 +1,0 @@
-import{j as e,L as i}from"./index-BT3iVr1G.js";function c({bookId:t,pages:n,prefix:a="p."}){return n.length?e.jsxs("span",{className:"page-links",children:[a,n.map((s,r)=>e.jsxs("span",{children:[r>0&&", ",e.jsx(i,{to:`/read/${t}?page=${s}`,state:{back:!0},title:`在原文第 ${s} 页打开`,children:s})]},s))]}):null}export{c as P};

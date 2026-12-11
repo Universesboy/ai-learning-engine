@@ -65,6 +65,7 @@ function Transcript({ cues, current, simplified, onPick, force, marks, holdWindo
       b.scrollTo({ top: node.offsetTop - b.clientHeight / 3, behavior: 'smooth' })
       return
     }
+    if (b.closest('.episode.beside')) return   // beside the video: a short transcript fits its panel, nothing to scroll
     // phones: the transcript is part of the page; follow only while the reader is looking at it, and not while the
     // page is on its way back up to the video (a jump from a note or the 学习 tab)
     if (Date.now() - holdWindow.current < 1500) return
@@ -461,7 +462,7 @@ export default function Episode({ type }: { type: SourceType }) {
     <div className={`fade-in episode${isVideo ? ' is-video' : ''}${side ? ' beside' : ''}`}>
       {error && <ErrorBox message={error} retry={reload} />}
       <div className="ep-main">
-      {!side && head}
+      {head}
       <div ref={stage} className={`player-sticky${isVideo ? ' video' : ''}${isVideo && pinned && !side ? ' pinned' : ''}${composer && !side ? ' writing' : ''}`}>
         {!ep.embed && !ep.media_url
           ? <div className="empty">这一集没有登记媒体文件。</div>
@@ -497,8 +498,8 @@ export default function Episode({ type }: { type: SourceType }) {
               </div>
               {d.notes.length > 0 && <button className="link-btn note-count" onClick={showNotes}>已记 {d.notes.length} 条</button>}
               <span className="spacer" />
-              {isVideo && desk && <button className="btn note-layout" onClick={toggleWide} aria-pressed={!side} disabled={!!composer}
-                title={side ? '视频占满宽度，字幕和想法放到下面' : '视频放左边，字幕和想法放右边'}>{side ? '⤢ 宽屏' : '◧ 边看边记'}</button>}
+              {isVideo && desk && <button className="btn note-layout" onClick={toggleWide} aria-pressed={!side} disabled={!!composer || editing}
+                title={side ? '视频占满宽度，字幕和想法放到下面' : '再点一下：视频放左边，字幕和想法放右边'}>⤢ 宽屏</button>}
               {isVideo && !side && <button className={`btn note-pin${pinned ? ' on' : ''}`} onClick={togglePin} aria-pressed={pinned} aria-label="固定视频"
                 title={pinned ? '视频固定在上方，往下翻也能看到；再点一下取消' : '往下翻时让视频（缩小）留在上方'}>📌<span className="note-pin-label">固定视频</span></button>}
               {voiceMode && voiceMode !== 'none' && <button className="btn note-mic" onClick={() => openNote(true)} aria-label="说一段想法">🎙</button>}
@@ -506,7 +507,6 @@ export default function Episode({ type }: { type: SourceType }) {
             </div>
           )}
       </div>
-      {side && head}
       {up && <NextUp up={up} autoNext={autoNext} setAutoNext={setAutoNext} />}
       </div>
       <div className="ep-grid" data-tab={tab}>
