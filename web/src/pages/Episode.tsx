@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { patch, post } from '../api'
 import { useApi } from '../hooks'
 import { Dot, ErrorBox, Skeleton } from '../components/ui'
 import { JobPanel } from '../components/JobPanel'
-import { MediaPlayer, PlayerHandle } from '../components/MediaPlayer'
-import { EmbedPlayer } from '../components/EmbedPlayer'
+import type { PlayerHandle } from '../components/MediaPlayer'
+import { Track, useNowPlaying } from '../components/NowPlaying'
 import { TopicPicker } from '../components/Topics'
 import { CategoryPicker, NextUp, PlaylistMenu, playlistLink, useNextUp } from '../components/Organize'
 import { ComposerHandle, NoteComposer, NoteContext, NoteItem } from '../components/Notes'
@@ -217,7 +217,14 @@ export default function Episode({ type }: { type: SourceType }) {
   const { id } = useParams()
   const [params, setParams] = useSearchParams()
   const { data: d, error, reload } = useApi<EpisodeDetail>(`/media/${id}`)
-  const player = useRef<PlayerHandle>(null)
+  // the player is app-wide (it keeps playing after you leave this page); this page drives it while it plays this episode
+  const np = useNowPlaying()
+  const mine = !!d && np.track?.episodeId === d.episode.id
+  const mineRef = useRef(mine)
+  mineRef.current = mine
+  const handle = np.handle
+  const player = useMemo(() => ({ get current(): PlayerHandle | null { return mineRef.current ? handle.current : null } }), [handle])
+  const location = useLocation()
   const [current, setCurrent] = useState(-1)   // index of the cue playing; changes a few times a minute, not 4x a second
   const [follow, setFollow] = useState(0)   // bumped by a jump: the transcript scrolls to the new line once
   const [simplified, setSimplified] = useState(() => { try { return localStorage.getItem('cue-script') !== 'orig' } catch { return true } })
@@ -271,8 +278,53 @@ export default function Episode({ type }: { type: SourceType }) {
     if (pb && pb.position_sec > 5 && pb.position_sec < end - 15) return pb.position_sec
     return null
   }, [d?.episode.id, tParam]) // eslint-disable-line react-hooks/exhaustive-deps
-  // a citation link while already on this page (?t= changes) seeks without reloading
-  useEffect(() => { if (d && tParam != null) { player.current?.seek(Number(tParam), false); revealPlayer(stage.current) } }, [tParam]) // eslint-disable-line
+
+  const trackFor = (play: boolean): Track | null => {
+    if (!d) return null
+    const ep = d.episode
+    const media: Track['media'] | null = ep.embed ? { kind: 'embed', embed: ep.embed }
+      : ep.media_url ? { kind: type === 'video' ? 'video' : 'audio', src: ep.media_url, durationHint: ep.duration_sec } : null
+    if (!media) return null
+    const back = new URLSearchParams(location.search); back.delete('t'); back.delete('autoplay')
+    return { episodeId: ep.id, link: `${location.pathname}${back.toString() ? `?${back}` : ''}`, title: ep.title, artist: ep.series || SOURCE_LABEL[type],
+      media, startAt, autoPlay: play }
+  }
+  // open this episode in the player, unless it is there already (back from the mini player) or another one is playing:
+  // looking at an episode must not stop what you are listening to. A playlist's next episode or a ?t= link does switch.
+  // Runs again when the mini player is closed (this page then gets its own player) and when ?t= changes on this page.
+  const justLoaded = useRef<number | null>(null)   // the rerun after this effect's own load must not seek again
+  useEffect(() => {
+    if (!d) return
+    if (np.track?.episodeId === d.episode.id) {
+      if (justLoaded.current === d.episode.id) { justLoaded.current = null; return }
+      // already in the player: a citation link seeks, a playlist link starts it
+      if (tParam != null) { np.handle.current?.seek(Number(tParam), autoPlay); revealPlayer(stage.current) }
+      else if (autoPlay) np.handle.current?.resume()
+      return
+    }
+    const other = np.track
+    // Bilibili's embed never says whether it plays: count it as playing, so it is not cut off
+    const busy = !!other && (np.playing || (other.media.kind === 'embed' && other.media.embed.kind === 'bilibili'))
+    if (busy && !autoPlay && tParam == null) return
+    const t = trackFor(autoPlay || tParam != null)
+    // only a load into an empty player flips !!np.track and so runs this effect again
+    if (t) { justLoaded.current = other ? null : d.episode.id; np.load(t) }
+  }, [d?.episode.id, tParam, !!np.track]) // eslint-disable-line react-hooks/exhaustive-deps
+  const cuesRef = useRef(d?.cues ?? [])
+  cuesRef.current = d?.cues ?? []
+  const endedRef = useRef<() => void>(() => {})
+  endedRef.current = onEnded
+  useEffect(() => {
+    if (!d) return
+    return np.listen(d.episode.id, { onTime: t => setCurrent(cueAt(cuesRef.current, t)), onEnded: () => endedRef.current() })
+  }, [d?.episode.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  // the boxes the player goes into, as state: whenever React replaces or drops them the player follows
+  const [slot, setSlot] = useState<HTMLDivElement | null>(null)
+  const [frame, setFrame] = useState<HTMLDivElement | null>(null)
+  useLayoutEffect(() => {
+    if (!d || !mine || (!slot && !frame)) return
+    return np.attach(d.episode.id, slot, frame)
+  }, [d?.episode.id, mine, slot, frame]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const openNote = useCallback((speak = false) => {
     if (!d) return
@@ -324,7 +376,8 @@ export default function Episode({ type }: { type: SourceType }) {
   }, [openNote])
   const marks = useMemo(() => new Set((d?.notes ?? []).filter(n => n.t_start != null && d!.cues.length).map(n => cueAt(d!.cues, n.t_start!))), [d])
 
-  if (error) return <ErrorBox message={error} retry={reload} />
+  // the data still on screen may be the previous episode's (a failed move to the next one): never show it under this address
+  if (error && (!d || String(d.episode.id) !== id)) return <ErrorBox message={error} retry={reload} />
   if (!d) return <Skeleton h={420} />
   const ep = d.episode
   const jump = (t: number) => {
@@ -353,6 +406,7 @@ export default function Episode({ type }: { type: SourceType }) {
   const tabs: [Tab, string][] = [['script', '字幕'], ['notes', d.notes.length ? `想法 ${d.notes.length}` : '想法'], ['learn', '学习']]
   return (
     <div className="fade-in episode">
+      {error && <ErrorBox message={error} retry={reload} />}
       <p className="faint crumbs"><Link to={`/media?type=${type}`}>{SOURCE_LABEL[type]}</Link>{ep.series && <>，{ep.series}</>}</p>
       {editing ? <EditTitle id={ep.id} title={ep.title} onDone={() => { setEditing(false); reload() }} />
         : <h1 className="ep-title">{ep.title} <button className="link-btn edit-btn" onClick={() => setEditing(true)}>改标题</button></h1>}
@@ -360,7 +414,14 @@ export default function Episode({ type }: { type: SourceType }) {
         {ep.published_at && <span className="num">{ep.published_at}</span>}
         {ep.tier && <span className="tier">{ep.tier}</span>}
         {ep.duration_sec ? <span>{fmtDuration(ep.duration_sec)}</span> : null}
-        {ep.external_url && <a href={ep.external_url} target="_blank" rel="noreferrer">{ep.embed ? (ep.embed.kind === 'youtube' ? '在 YouTube 打开' : '在 B 站打开') : '原帖'}</a>}
+        {ep.external_url && (ep.embed?.kind === 'youtube'
+          // carries on in YouTube (its app on a phone, which can keep playing in a small window) from the second you are at
+          ? <a href={ep.external_url} target="_blank" rel="noreferrer" onClick={e => {
+              const t = Math.floor(player.current?.time() ?? 0)
+              e.currentTarget.href = `https://www.youtube.com/watch?v=${encodeURIComponent(ep.embed!.id)}${t > 0 ? `&t=${t}s` : ''}`
+              player.current?.pause()
+            }}>到 YouTube 接着看</a>
+          : <a href={ep.external_url} target="_blank" rel="noreferrer">{ep.embed ? '在 B 站打开' : '原帖'}</a>)}
       </p>
       <div className="row ep-organize">
         <TopicPicker id={ep.id} value={ep.topics} suggestion={ep.topic_suggestion} onChanged={reload} />
@@ -369,13 +430,25 @@ export default function Episode({ type }: { type: SourceType }) {
       </div>
       {ep.media_note && <p className="faint warn-note">{ep.media_note}</p>}
       <div ref={stage} className={`player-sticky${isVideo ? ' video' : ''}${isVideo && pinned ? ' pinned' : ''}${composer ? ' writing' : ''}`}>
-        {ep.embed
-          ? <EmbedPlayer key={ep.id} ref={player} episodeId={ep.id} embed={ep.embed} startAt={startAt} onTime={t => setCurrent(cueAt(d.cues, t))} onEnded={onEnded} autoPlay={autoPlay} />
-          : ep.media_url
-          ? <MediaPlayer key={ep.id} ref={player} episodeId={ep.id} src={ep.media_url} kind={type === 'video' ? 'video' : 'audio'} title={ep.title}
-              artist={ep.series || SOURCE_LABEL[type]} startAt={startAt} durationHint={ep.duration_sec} onTime={t => setCurrent(cueAt(d.cues, t))}
-              onEnded={onEnded} autoPlay={autoPlay} />
-          : <div className="empty">这一集没有登记媒体文件。</div>}
+        {!ep.embed && !ep.media_url
+          ? <div className="empty">这一集没有登记媒体文件。</div>
+          : !mine && np.track
+          ? (
+            <div className="player np-switch">
+              <p className="muted grow">正在播放：<b>{np.track.title}</b><br />下方小窗继续播放它；点右边换成这一集。</p>
+              <button className="btn primary" onClick={() => { const t = trackFor(true); if (t) np.load(t) }}>▶ 播放这一集</button>
+            </div>
+          )
+          : !mine
+          ? <div className="np-slot" />
+          : ep.embed
+          ? (
+            <div className="player video embed">
+              <div ref={setFrame} className="embed-box" />
+              {ep.embed.kind === 'bilibili' && <p className="faint mt-2">B 站的嵌入播放器不告诉网页当前播放到哪，记想法时请填一下时间（暂停后看播放器上的时间）。</p>}
+            </div>
+          )
+          : <div ref={setSlot} className="np-slot" />}
         {composer
           ? <NoteComposer ref={composerRef} ctx={composer} speak={composerVoice} voiceMode={voiceMode} onSaved={() => closeNote(true)} onClose={() => closeNote(false)} />
           : (

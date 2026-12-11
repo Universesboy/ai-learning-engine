@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { NowPlayingProvider } from './components/NowPlaying'
 import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom'
 import { BrandMark, Icon, Skeleton } from './components/ui'
 import { ThemePref, useTheme } from './hooks'
@@ -124,7 +125,12 @@ function Side({ pathname }: { pathname: string }) {
   )
 }
 
+/** The player outlives every page (NowPlaying.tsx): a podcast or video goes on in the mini player while you browse. */
 export default function App() {
+  return <NowPlayingProvider><Pages /></NowPlayingProvider>
+}
+
+function Pages() {
   const { pathname } = useLocation()
   // the reader takes the whole screen: no sidebar, no tab bar
   if (pathname.startsWith('/read/')) return (
