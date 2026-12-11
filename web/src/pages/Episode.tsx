@@ -393,8 +393,17 @@ export default function Episode({ type }: { type: SourceType }) {
   const toYouTube = (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (ep.embed?.kind !== 'youtube') return
     const t = Math.floor(player.current?.time() ?? 0)
-    e.currentTarget.href = `https://www.youtube.com/watch?v=${encodeURIComponent(ep.embed.id)}${t > 0 ? `&t=${t}s` : ''}`
+    const path = `www.youtube.com/watch?v=${encodeURIComponent(ep.embed.id)}${t > 0 ? `&t=${t}s` : ''}`
+    e.currentTarget.href = `https://${path}`
     player.current?.pause()
+    // iPhone/iPad: a link opened from a Home Screen app lands in an in-app browser that may not hand it to the YouTube
+    // app, so ask for the app by its scheme; if nothing took over (app not installed) open the web page instead
+    if (/iPhone|iPad|iPod/.test(navigator.userAgent) && !e.metaKey && !e.ctrlKey && e.button === 0) {
+      e.preventDefault()
+      const web = `https://${path}`
+      window.location.href = `youtube://${path}`
+      setTimeout(() => { if (document.visibilityState === 'visible') window.open(web, '_blank', 'noopener') }, 1500)
+    }
   }
   const traditional = d.cues.some(c => c[2] !== c[3])
   const tab: Tab = tabPick ?? (d.cues.length ? 'script' : 'notes')
