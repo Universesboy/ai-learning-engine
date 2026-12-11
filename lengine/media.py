@@ -583,6 +583,7 @@ def keep_post_note(con, book_id: int, before: str | None, after: str | None = No
         return
     post = before.split(NOTE_SEP, 1)[0]
     con.execute("UPDATE books SET media_note=? WHERE id=?", (post + (NOTE_SEP + after if after else ""), book_id))
+    con.commit()
 
 
 def speech_lang(ep: dict) -> str | None:

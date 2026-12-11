@@ -216,9 +216,11 @@ def test_each_request_keeps_its_own_settings_in_a_running_queue(tmp_path, monkey
     assert series[a["id"]] == "A" and series[b["id"]] is None and seen == [a["id"]]
 
 
-def test_declared_language_allow_list_keeps_the_chinese_check():
-    cues = [media.Cue(0, 5, "This is an English line that was labelled as Mandarin.")] * 3
-    assert media.import_episode.__doc__   # same entry point the catalogues use
-    for lang, ok in (("en", True), ("es", True), ("auto", True), ("cmn", False), ("zh_hans", False), ("yue", False)):
-        usable = (__import__("re").split(r"[-_]", lang)[0] in media.SPOKEN_NOT_CHINESE) or media.looks_chinese(cues)
-        assert usable is ok, lang
+def test_declared_language_allow_list_keeps_the_chinese_check(tmp_path, monkeypatch):
+    api, _ = _app(tmp_path, monkeypatch, FakeLLM())
+    cues = [media.Cue(i * 5, i * 5 + 5, "This is an English line that was labelled as Mandarin.") for i in range(3)]
+    for n, (lang, status) in enumerate((("en", "ready"), ("es", "ready"), ("auto", "ready"),
+                                        ("cmn", "pending"), ("zh_hans", "pending"), ("yue", "pending"))):
+        bid = media.import_episode(api.con, {"source_type": "podcast", "external_id": f"l{n}", "title": lang, "lang": lang}, cues)["book_id"]
+        got = api.con.execute("SELECT transcript_status FROM books WHERE id=?", (bid,)).fetchone()[0]
+        assert got == status, lang

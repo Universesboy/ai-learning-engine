@@ -321,7 +321,8 @@ def _work(con) -> None:
             _record({"created": "created", "article": "articles", "exists": "exists", "short": "short"}[r["status"]])
             if r["status"] == "created" and transcriber:
                 try:
-                    if transcriber(con, r["book_id"]) is not None:   # None: already being transcribed
+                    t = transcriber(con, r["book_id"])   # None: already running; skipped: subtitles came meanwhile
+                    if t is not None and t.get("status") != "skipped":
                         _record("transcribed")
                 except Exception as e:  # noqa: BLE001 - recorded on the episode too
                     _record("failed", f"{post_id} 字幕: {str(e)[:200]}")
