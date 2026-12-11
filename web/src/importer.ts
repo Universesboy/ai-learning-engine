@@ -148,11 +148,12 @@ async function importBook(it: BookItem) {
 
 async function importLink(it: LinkItem) {
   set(it, { status: 'uploading' })
-  const r = await post<{ book_id: number; status: string; start: number | null }>('/media/link', { url: it.url })
+  const r = await post<{ book_id: number | null; status: string; start: number | null }>('/media/link', { url: it.url })
   added.forEach(cb => cb('link'))
   if (it.cancelled) return
-  set(it, { status: r.status === 'exists' ? 'exists' : 'done', bookId: r.book_id, start: r.start,
-    note: r.status === 'exists' ? '这个视频已经在列表里了' : undefined })
+  // an X post is downloaded on the server in the background: it shows up in 听看 when it is in (no id yet)
+  set(it, { status: r.status === 'exists' ? 'exists' : 'done', bookId: r.book_id ?? undefined, start: r.start,
+    note: r.status === 'exists' ? '这个视频已经在列表里了' : r.status === 'queued' ? '在后台下载，下好后出现在听看' : undefined })
 }
 
 async function run() {

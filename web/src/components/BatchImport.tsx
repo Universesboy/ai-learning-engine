@@ -97,7 +97,7 @@ export function BatchImport() {
   }
   const addLinkText = () => {
     const urls = extractLinks(links)
-    if (!urls.length) { setLinkMsg({ info: null, error: '没有找到链接：每行贴一个 YouTube 或 B 站链接（App 里的分享文字也可以）' }); return }
+    if (!urls.length) { setLinkMsg({ info: null, error: '没有找到链接：每行贴一个 YouTube、B 站或 X 视频链接（App 里的分享文字也可以）' }); return }
     const n = addLinks(urls)
     setLinks('')
     setLinkMsg({ info: n ? `已加入 ${n} 条链接${n < urls.length ? `（${urls.length - n} 条已经在导入列表里）` : ''}。` : '这些链接已经在导入列表里了。', error: null })
@@ -121,7 +121,7 @@ export function BatchImport() {
       <Msg m={fileMsg} />
       <input ref={input} type="file" multiple accept={ACCEPT} hidden onChange={e => { take(e.target.files); e.target.value = '' }} />
       <form className="batch-links" onSubmit={e => { e.preventDefault(); addLinkText() }}>
-        <label className="faint" htmlFor="import-links">视频链接：每行一个 YouTube 或 B 站链接，一次可以贴很多条</label>
+        <label className="faint" htmlFor="import-links">视频链接：每行一个 YouTube、B 站或 X 链接，一次可以贴很多条（X 视频会下载保存）</label>
         <textarea id="import-links" className="input" rows={3} value={links} onChange={e => setLinks(e.target.value)}
           placeholder={'https://www.bilibili.com/video/BV…\nhttps://youtu.be/…'} />
         <button className="btn" disabled={!links.trim()}>添加链接</button>

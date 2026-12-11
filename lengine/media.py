@@ -230,7 +230,9 @@ def import_episode(con: sqlite3.Connection, entry: dict, cues: list[Cue] | None)
     key = safe_key(entry["media_key"]) if entry.get("media_key") else None
     # a catalogue may say the speech is English ("lang": "en"): then English subtitles are the transcript, not a
     # mislabeled track of Chinese speech
-    usable = bool(cues) and (str(entry.get("lang") or "").lower().split("-")[0] == "en" or looks_chinese(cues))
+    # (X posts are transcribed with the language detected: "auto"). Only Chinese, or no declaration, is checked.
+    lang = str(entry.get("lang") or "").lower().split("-")[0]
+    usable = bool(cues) and ((bool(lang) and lang != "zh") or looks_chinese(cues))
     old = find_episode(con, st, ext)
     warnings: list[str] = []
     if cues and not usable:
@@ -567,11 +569,18 @@ def add_subtitles(con, book_id: int, text: str) -> dict:
     return add_subtitles_cues(con, book_id, cues, ep)
 
 
-def add_subtitles_cues(con, book_id: int, cues: list[Cue], ep: dict | None = None) -> dict:
+def speech_lang(ep: dict) -> str | None:
+    """The language to transcribe an episode in: None for the usual Mandarin podcasts and videos; 'auto' (Whisper
+    detects it) for downloaded X posts, which are mostly English and sometimes Spanish."""
+    return "auto" if str(ep.get("external_id") or "").startswith("x-") else None
+
+
+def add_subtitles_cues(con, book_id: int, cues: list[Cue], ep: dict | None = None, lang: str | None = None) -> dict:
     ep = ep or dict(con.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone())
     entry = {k: ep[k] for k in ("source_type", "external_id", "title", "published_at", "tier", "series",
                                 "duration_sec", "external_url", "media_key", "media_mime")}
     entry["media_path"] = ep.get("media_path")
+    entry["lang"] = lang or speech_lang(ep)
     r = import_episode(con, entry, cues)
     row = con.execute("SELECT transcript_status FROM books WHERE id=?", (book_id,)).fetchone()
     if row["transcript_status"] != "ready":

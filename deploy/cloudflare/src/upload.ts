@@ -37,14 +37,14 @@ function base64(bytes: Uint8Array): string {
   return btoa(s);
 }
 
-/** Whisper on one audio file (WAV/MP3/M4A bytes). Chinese, simplified-leaning prompt, silence skipped. */
-export async function whisper(env: { AI: Ai }, audio: Uint8Array) {
+/** Whisper on one audio file (WAV/MP3/M4A bytes), silence skipped. By default Mandarin with a simplified-leaning
+ * prompt; lang "auto" lets Whisper detect the language (downloaded X posts: English, sometimes Spanish). */
+export async function whisper(env: { AI: Ai }, audio: Uint8Array, lang: "zh" | "auto" = "zh") {
   return env.AI.run(WHISPER, {
     audio: base64(audio),
-    language: "zh",
     vad_filter: true,
     condition_on_previous_text: false, // avoids repetition loops on long pauses
-    initial_prompt: "以下是普通话的内容，使用简体中文和标点。",
+    ...(lang === "zh" ? { language: "zh", initial_prompt: "以下是普通话的内容，使用简体中文和标点。" } : {}),
   });
 }
 
@@ -59,10 +59,11 @@ async function readBody(request: Request, limit: number): Promise<Uint8Array | n
 export async function aiGateway(request: Request, env: { AI: Ai }): Promise<Response> {
   const path = new URL(request.url).pathname;
   if (request.method !== "POST" || path !== "/transcribe") return fail("not found", 404);
+  const lang = new URL(request.url).searchParams.get("lang") === "auto" ? "auto" : "zh";
   const audio = await readBody(request, 25 * 1024 * 1024);
   if (!audio || !audio.byteLength) return fail("audio piece missing or too large", 413);
   try {
-    return json(await whisper(env, audio));
+    return json(await whisper(env, audio, lang));
   } catch (e) {
     return fail(`Workers AI: ${(e as Error).message}`.slice(0, 300), 502);
   }

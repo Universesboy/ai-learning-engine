@@ -1,0 +1,177 @@
+"""X posts as 听看 episodes (xvideo.py): links, choosing the MP4, downloading into the app, posts without a usable
+video becoming articles, idempotent re-runs, the background queue and subtitles in the detected language.
+No network: FxTwitter / vxtwitter, the download, ffmpeg and R2 are faked."""
+import time
+
+import pytest
+
+from lengine import media, transcribe, xvideo
+from tests.fake_llm import FakeLLM
+from tests.test_pipeline import _app
+
+PID = "2131458859420270827"
+FX = {"code": 200, "tweet": {
+    "url": f"https://x.com/alc2022/status/{PID}", "text": "$HIMS is fucked this time, for real\n\nhttps://t.co/abc",
+    "created_at": "Thu Dec 11 18:39:27 +0000 2026", "created_timestamp": 1797014367,
+    "author": {"screen_name": "alc2022", "name": "Antonio Linares"},
+    "media": {"videos": [{"type": "video", "duration": 381.2, "width": 1080, "height": 1920, "variants": [
+        {"url": "https://video.twimg.com/a/pl/x.m3u8?tag=29", "content_type": "application/x-mpegURL", "bitrate": 0},
+        {"url": "https://video.twimg.com/a/vid/avc1/320x568/a.mp4?tag=29", "content_type": "video/mp4", "bitrate": 632000},
+        {"url": "https://video.twimg.com/a/vid/avc1/720x1280/c.mp4?tag=29", "content_type": "video/mp4", "bitrate": 2176000},
+        {"url": "https://video.twimg.com/a/vid/avc1/1080x1920/d.mp4?tag=29", "content_type": "video/mp4", "bitrate": 10368000}]}]}}}
+
+
+def test_links_are_recognised():
+    for url in (f"https://x.com/alc2022/status/{PID}", f"https://twitter.com/alc2022/status/{PID}?s=20",
+                f"https://mobile.twitter.com/alc2022/status/{PID}/video/1", f"看看这个 https://x.com/i/status/{PID}",
+                f"https://fxtwitter.com/alc2022/status/{PID}", f"https://x.com/i/web/status/{PID}"):
+        assert xvideo.parse_link(url)["id"] == PID, url
+    assert xvideo.parse_link(f"https://x.com/alc2022/status/{PID}")["url"] == f"https://x.com/alc2022/status/{PID}"
+    for url in ("https://x.com/alc2022", "https://youtu.be/dQw4w9WgXcQ", "https://example.com/alc2022/status/1234567"):
+        assert not xvideo.is_link(url)
+
+
+def test_the_kept_file_is_at_most_720p_and_mp4():
+    variants = FX["tweet"]["media"]["videos"][0]["variants"]
+    assert xvideo.pick_variant(variants)["url"].endswith("c.mp4?tag=29")             # 720 wide portrait
+    assert xvideo.pick_variant(variants, max_side=480)["url"].endswith("a.mp4?tag=29")
+    landscape = [{"url": "https://v/vid/avc1/1920x1080/x.mp4", "content_type": "video/mp4"},
+                 {"url": "https://v/vid/avc1/1280x720/y.mp4", "content_type": "video/mp4"}]
+    assert xvideo.pick_variant(landscape)["url"].endswith("y.mp4")
+    only_big = [{"url": "https://v/vid/avc1/2160x3840/z.mp4", "content_type": "video/mp4"}]
+    assert xvideo.pick_variant(only_big)["url"].endswith("z.mp4")                    # better than nothing
+    assert xvideo.pick_variant([{"url": "https://v/x.m3u8", "content_type": "application/x-mpegURL"}]) is None
+
+
+def test_post_lookup_falls_back_and_tells_gone_from_outage():
+    calls = []
+
+    def get(url):
+        calls.append(url)
+        return (500, None) if "fxtwitter" in url else (200, {
+            "tweetID": PID, "text": "hola", "user_screen_name": "alc2022", "date_epoch": 1797014367,
+            "media_extended": [{"type": "video", "url": "https://video.twimg.com/b/c.mp4", "duration_millis": 5000,
+                                "size": {"width": 720, "height": 1280}}]})
+    post = xvideo.fetch_post(PID, get)
+    assert post["text"] == "hola" and post["duration"] == 5 and post["date"] == "2026-12-11" and len(calls) == 2
+    with pytest.raises(LookupError):   # a service says it is not there: the post is gone
+        xvideo.fetch_post(PID, lambda u: (404, {"code": 404, "message": "NOT_FOUND"}) if "fx" in u else (404, {"error": "x"}))
+    with pytest.raises(RuntimeError):  # only outages: try again later, do not turn it into an article
+        xvideo.fetch_post(PID, lambda u: (429, None))
+    parsed = xvideo.from_fxtwitter(PID, FX)
+    assert parsed["user"] == "alc2022" and parsed["date"] == "2026-12-11" and parsed["duration"] == 381.2
+
+
+def _fakes(tmp_path, fetched=None):
+    def fetch(pid):
+        if fetched is not None:
+            fetched.append(pid)
+        return xvideo.from_fxtwitter(pid, FX)
+
+    def downloader(url, dest):
+        assert "720x1280" in url
+        dest.write_bytes(b"\0\0\0\x18ftypisom" + b"m" * 1000)
+        return 1012
+
+    def remuxer(src, dst):
+        dst.write_bytes(src.read_bytes())
+    return {"fetch": fetch, "downloader": downloader, "remuxer": remuxer}
+
+
+def test_a_post_becomes_a_kept_video_once(tmp_path, monkeypatch):
+    api, c = _app(tmp_path, monkeypatch, FakeLLM())
+    fetched = []
+    r = xvideo.import_post(api.con, PID, data_dir=api.DATA, uploads=api.UPLOADS, series="AntonioX", **_fakes(tmp_path, fetched))
+    assert r["status"] == "created"
+    ep = c.get(f"/api/media/{r['book_id']}").json()["episode"]
+    assert ep["title"] == "$HIMS is fucked this time, for real" and ep["published_at"] == "2026-12-11"
+    assert ep["series"] == "AntonioX" and ep["duration_sec"] == pytest.approx(381.2)
+    assert ep["media_url"] == f"/media/upload/x/{PID}.mp4" and ep["transcript_status"] == "pending"
+    assert ep["external_url"] == f"https://x.com/alc2022/status/{PID}" and "原帖" in ep["media_note"]
+    assert (api.UPLOADS / "x" / f"{PID}.mp4").is_file()
+    assert c.get(f"/media/upload/x/{PID}.mp4", headers={"Range": "bytes=0-7"}).status_code == 206
+    again = xvideo.import_post(api.con, PID, data_dir=api.DATA, uploads=api.UPLOADS, **_fakes(tmp_path, fetched))
+    assert again == {"status": "exists", "book_id": r["book_id"]} and fetched == [PID]   # no second lookup
+
+
+def test_a_post_without_a_usable_video_becomes_an_article_once(tmp_path, monkeypatch):
+    api, c = _app(tmp_path, monkeypatch, FakeLLM())
+    no_video = {"tweet": {**FX["tweet"], "media": {}}}
+    fx = _fakes(tmp_path)
+    fx["fetch"] = lambda pid: xvideo.from_fxtwitter(pid, no_video)
+    r = xvideo.import_post(api.con, PID, data_dir=api.DATA, uploads=api.UPLOADS, **fx)
+    assert r["status"] == "article"
+    art = c.get(f"/api/articles/{r['book_id']}").json()
+    assert art["url"] == f"https://x.com/alc2022/status/{PID}" and art["author"] == "Antonio Linares (@alc2022)"
+    assert art["title"].startswith("@alc2022：$HIMS")
+    assert xvideo.import_post(api.con, PID, data_dir=api.DATA, uploads=api.UPLOADS, **fx)["status"] == "exists"
+    # a deleted post keeps at least its link; a refused download keeps the text
+    gone = _fakes(tmp_path)
+    gone["fetch"] = lambda pid: (_ for _ in ()).throw(LookupError("NOT_FOUND"))
+    assert xvideo.import_post(api.con, "1234567890123", data_dir=api.DATA, uploads=api.UPLOADS, **gone)["status"] == "article"
+    import httpx
+    refused = _fakes(tmp_path)
+
+    def denied(url, dest):
+        raise httpx.HTTPStatusError("403", request=httpx.Request("GET", url), response=httpx.Response(403))
+    refused["downloader"] = denied
+    assert xvideo.import_post(api.con, "2222222222222", data_dir=api.DATA, uploads=api.UPLOADS, **refused)["status"] == "article"
+    assert media.find_episode(api.con, "video", "x-2222222222222") is None
+
+
+def test_outages_are_retried_not_filed_as_articles(tmp_path, monkeypatch):
+    api, _ = _app(tmp_path, monkeypatch, FakeLLM())
+    fx = _fakes(tmp_path)
+    fx["fetch"] = lambda pid: (_ for _ in ()).throw(RuntimeError("fxtwitter 429"))
+    with pytest.raises(RuntimeError):
+        xvideo.import_post(api.con, PID, data_dir=api.DATA, uploads=api.UPLOADS, **fx)
+    assert api.con.execute("SELECT count(*) FROM books").fetchone()[0] == 0
+
+
+def test_the_queue_imports_a_list_in_the_background_and_subtitles_in_the_spoken_language(tmp_path, monkeypatch):
+    api, c = _app(tmp_path, monkeypatch, FakeLLM())
+    monkeypatch.setattr(xvideo, "PAUSE", 0)
+    fx = _fakes(tmp_path)
+    monkeypatch.setattr(xvideo, "fetch_post", fx["fetch"])
+    monkeypatch.setattr(xvideo, "download", fx["downloader"])
+    monkeypatch.setattr(xvideo, "remux", fx["remuxer"])
+    langs = []
+
+    def whisper(_data, lang=None):
+        langs.append(lang)
+        return {"segments": [{"start": 0.0, "end": 4.0, "text": "HIMS is down 80% from the highs."}]}
+
+    def transcriber(con, bid):
+        return transcribe.run_here(con, bid, fetch=lambda ep, d: tmp_path / "a.mp4", splitter=lambda a, d: [tmp_path / "p.mp3"],
+                                   whisper=whisper, duration=lambda p: 381.2)
+    (tmp_path / "p.mp3").write_bytes(b"mp3")
+    xvideo.enqueue(api.con, [PID, PID, "2131447519343251555"], data_dir=api.DATA, uploads=api.UPLOADS,
+                   series="AntonioX", transcriber=transcriber,
+                   fetch=fx["fetch"], downloader=fx["downloader"], remuxer=fx["remuxer"])
+    for _ in range(100):
+        if not xvideo.busy():
+            break
+        time.sleep(0.05)
+    s = xvideo.state()
+    assert s["created"] == 2 and s["transcribed"] == 2 and s["failed"] == 0 and s["queued"] == 0
+    assert langs == ["auto", "auto"]
+    bid = media.find_episode(api.con, "video", f"x-{PID}")["id"]
+    ep = c.get(f"/api/media/{bid}").json()
+    assert ep["episode"]["transcript_status"] == "ready" and ep["cues"][0][3] == "HIMS is down 80% from the highs."
+    # Chinese podcasts keep the Mandarin default and the check against mislabeled foreign subtitles
+    assert media.speech_lang({"external_id": "upload-abc"}) is None and media.speech_lang({"external_id": f"x-{PID}"}) == "auto"
+
+
+def test_routes_queue_links_and_answer_exists(tmp_path, monkeypatch):
+    api, c = _app(tmp_path, monkeypatch, FakeLLM())
+    queued = []
+    monkeypatch.setattr(xvideo, "enqueue", lambda con, ids, **kw: queued.extend(ids) or {"queued": len(ids)})
+    r = c.post("/api/media/link", json={"url": f"https://x.com/alc2022/status/{PID}"}).json()
+    assert r["status"] == "queued" and queued == [PID]
+    r = c.post("/api/xvideo", json={"urls": [f"https://twitter.com/alc2022/status/{PID}", "2131447519343251555", "nonsense"],
+                                    "series": "AntonioX"}).json()
+    assert queued[1:] == [PID, "2131447519343251555"] and r["invalid"] == ["nonsense"]
+    assert c.post("/api/xvideo", json={"urls": ["nonsense"]}).status_code == 422
+    assert c.get("/api/xvideo").json()["running"] in (False, True)
+    media.import_episode(api.con, {"source_type": "video", "external_id": f"x-{PID}", "title": "t"}, None)
+    assert c.post("/api/media/link", json={"url": f"https://x.com/alc2022/status/{PID}"}).json()["status"] == "exists"
