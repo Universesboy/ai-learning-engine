@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { flushSync } from 'react-dom'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { patch, post } from '../api'
-import { useApi } from '../hooks'
+import { useApi, useMedia } from '../hooks'
 import { Dot, ErrorBox, Skeleton } from '../components/ui'
 import { JobPanel } from '../components/JobPanel'
 import type { PlayerHandle } from '../components/MediaPlayer'
@@ -37,7 +37,9 @@ function revealPlayer(el: HTMLElement | null) {
   if (!el) return false
   const top = el.getBoundingClientRect().top
   if (top >= -1 && top <= window.innerHeight * 0.6) return false   // in view (pinned, audio, or near the top)
-  const before = el.previousElementSibling?.getBoundingClientRect().bottom ?? 0
+  // side by side the title block is drawn under the video (CSS order), so the video itself is the top to go back to
+  const prev = el.closest('.episode.beside') ? null : el.previousElementSibling
+  const before = prev?.getBoundingClientRect().bottom ?? top
   window.scrollTo({ top: Math.max(0, before + window.scrollY - 8), behavior: 'smooth' })
   return true
 }
@@ -65,6 +67,7 @@ function Transcript({ cues, current, simplified, onPick, force, marks, holdWindo
       b.scrollTo({ top: node.offsetTop - b.clientHeight / 3, behavior: 'smooth' })
       return
     }
+    if (b.closest('.episode.beside')) return   // beside the video: a short transcript fits its panel, nothing to scroll
     // phones: the transcript is part of the page; follow only while the reader is looking at it, and not while the
     // page is on its way back up to the video (a jump from a note or the 学习 tab)
     if (Date.now() - holdWindow.current < 1500) return
@@ -211,6 +214,10 @@ function EditTitle({ id, title, onDone }: { id: number; title: string; onDone: (
 const PAUSE_KEY = 'note-pause'
 /** 固定视频: a video scrolls with the page unless the reader pins it (remembered on this device). */
 const PIN_KEY = 'player-pinned'
+/** 宽屏: on a wide screen a video sits beside a panel (字幕 / 想法 / 学习) unless the reader picks the wide layout,
+ *  where it takes the whole width and the panels go under it (remembered on this device) */
+const LAYOUT_KEY = 'ep-layout'
+const DESK = '(min-width: 1180px)'
 type Tab = 'script' | 'notes' | 'learn'
 
 export default function Episode({ type }: { type: SourceType }) {
@@ -246,6 +253,9 @@ export default function Episode({ type }: { type: SourceType }) {
   const nav = useNavigate()
   const [autoNext, setAutoNext] = useState(() => { try { return localStorage.getItem('auto-next') !== 'no' } catch { return true } })
   const [pinned, setPinned] = useState(() => { try { return localStorage.getItem(PIN_KEY) === 'yes' } catch { return false } })
+  const [wide, setWide] = useState(() => { try { return localStorage.getItem(LAYOUT_KEY) === 'wide' } catch { return false } })
+  const desk = useMedia(DESK)
+  const toggleWide = () => { const next = !wide; setWide(next); try { localStorage.setItem(LAYOUT_KEY, next ? 'wide' : 'side') } catch { /* private mode: this visit only */ } }
   const stage = useRef<HTMLDivElement>(null)
   const holdWindow = useRef(0)   // when jump() scrolled up to the video: the subtitles must not pull the page back down
   // the distance from the block's top to the 记一下 bar: an unpinned video sticks at minus that, so it scrolls away
@@ -374,6 +384,12 @@ export default function Episode({ type }: { type: SourceType }) {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [openNote])
+  // side by side (video left, panel right) on a wide screen; kept while a thought is being written, so a resize does
+  // not move (and so empty) the box
+  const sideNow = desk && !wide && !!d && (!!d.episode.embed || (type === 'video' && !!d.episode.media_url))
+  const sideRef = useRef(sideNow)
+  if (!composer) sideRef.current = sideNow
+  const side = sideRef.current
   const marks = useMemo(() => new Set((d?.notes ?? []).filter(n => n.t_start != null && d!.cues.length).map(n => cueAt(d!.cues, n.t_start!))), [d])
 
   // the data still on screen may be the previous episode's (a failed move to the next one): never show it under this address
@@ -410,20 +426,19 @@ export default function Episode({ type }: { type: SourceType }) {
   const goTab = (t: Tab) => {
     setTab(t)
     if (t === 'script') setFollow(f => f + 1)   // back on the subtitles: show the line playing now
+    if (side) return   // the panel beside the video scrolls on its own
     // the new tab starts right under the sticky player, not wherever the old one was scrolled to
     const g = document.querySelector<HTMLElement>('.ep-grid')
     const top = g ? g.getBoundingClientRect().top - stickyOffset() - 8 : 0
     if (top < 0) window.scrollBy({ top })
   }
   const showNotes = () => {
-    if (window.matchMedia('(max-width: 760px)').matches) { goTab('notes'); return }
+    if (side || window.matchMedia('(max-width: 760px)').matches) { goTab('notes'); return }
     const el = document.querySelector<HTMLElement>('.ep-notes')
     if (el) window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY - stickyOffset() - 8, behavior: 'smooth' })
   }
-  const tabs: [Tab, string][] = [['script', '字幕'], ['notes', d.notes.length ? `想法 ${d.notes.length}` : '想法'], ['learn', '学习']]
-  return (
-    <div className="fade-in episode">
-      {error && <ErrorBox message={error} retry={reload} />}
+  const head = (
+    <div className="ep-head">
       <p className="faint crumbs"><Link to={`/media?type=${type}`}>{SOURCE_LABEL[type]}</Link>{ep.series && <>，{ep.series}</>}</p>
       {editing ? <EditTitle id={ep.id} title={ep.title} onDone={() => { setEditing(false); reload() }} />
         : <h1 className="ep-title">{ep.title} <button className="link-btn edit-btn" onClick={() => setEditing(true)}>改标题</button></h1>}
@@ -441,7 +456,16 @@ export default function Episode({ type }: { type: SourceType }) {
         <PlaylistMenu bookId={ep.id} inLists={ep.playlists} onChanged={reload} />
       </div>
       {ep.media_note && <p className="faint warn-note">{ep.media_note}</p>}
-      <div ref={stage} className={`player-sticky${isVideo ? ' video' : ''}${isVideo && pinned ? ' pinned' : ''}${composer ? ' writing' : ''}`}>
+    </div>
+  )
+  const composerBox = composer && <NoteComposer ref={composerRef} ctx={composer} speak={composerVoice} voiceMode={voiceMode} onSaved={() => closeNote(true)} onClose={() => closeNote(false)} />
+  const tabs: [Tab, string][] = [['script', '字幕'], ['notes', d.notes.length ? `想法 ${d.notes.length}` : '想法'], ['learn', '学习']]
+  return (
+    <div className={`fade-in episode${isVideo ? ' is-video' : ''}${side ? ' beside' : ''}`}>
+      {error && <ErrorBox message={error} retry={reload} />}
+      <div className="ep-main">
+      {head}
+      <div ref={stage} className={`player-sticky${isVideo ? ' video' : ''}${isVideo && pinned && !side ? ' pinned' : ''}${composer && !side ? ' writing' : ''}`}>
         {!ep.embed && !ep.media_url
           ? <div className="empty">这一集没有登记媒体文件。</div>
           : !mine && np.track
@@ -467,8 +491,8 @@ export default function Episode({ type }: { type: SourceType }) {
             </div>
           )
           : <div ref={setSlot} className="np-slot" />}
-        {composer
-          ? <NoteComposer ref={composerRef} ctx={composer} speak={composerVoice} voiceMode={voiceMode} onSaved={() => closeNote(true)} onClose={() => closeNote(false)} />
+        {composer && !side
+          ? composerBox
           : (
             <div className="note-bar">
               <div className="theme-switch ep-tabs" role="group" aria-label="下面显示">
@@ -476,7 +500,9 @@ export default function Episode({ type }: { type: SourceType }) {
               </div>
               {d.notes.length > 0 && <button className="link-btn note-count" onClick={showNotes}>已记 {d.notes.length} 条</button>}
               <span className="spacer" />
-              {isVideo && <button className={`btn note-pin${pinned ? ' on' : ''}`} onClick={togglePin} aria-pressed={pinned} aria-label="固定视频"
+              {isVideo && desk && <button className="btn note-layout" onClick={toggleWide} aria-pressed={!side} disabled={!!composer}
+                title={side ? '视频占满宽度，字幕和想法放到下面' : '再点一下：视频放左边，字幕和想法放右边'}>⤢ 宽屏</button>}
+              {isVideo && !side && <button className={`btn note-pin${pinned ? ' on' : ''}`} onClick={togglePin} aria-pressed={pinned} aria-label="固定视频"
                 title={pinned ? '视频固定在上方，往下翻也能看到；再点一下取消' : '往下翻时让视频（缩小）留在上方'}>📌<span className="note-pin-label">固定视频</span></button>}
               {voiceMode && voiceMode !== 'none' && <button className="btn note-mic" onClick={() => openNote(true)} aria-label="说一段想法">🎙</button>}
               <button className="btn primary note-btn" onClick={() => openNote()} aria-keyshortcuts="N" aria-label="记一下">✎ 记<span className="note-btn-more">一下</span><kbd className="kbd-hint">N</kbd></button>
@@ -484,7 +510,16 @@ export default function Episode({ type }: { type: SourceType }) {
           )}
       </div>
       {up && <NextUp up={up} autoNext={autoNext} setAutoNext={setAutoNext} />}
+      </div>
       <div className="ep-grid" data-tab={tab}>
+        {side && (
+          <div className="side-head">
+            {composerBox}
+            <div className="theme-switch side-tabs" role="group" aria-label="右边显示">
+              {tabs.map(([k, l]) => <button key={k} aria-pressed={tab === k} onClick={() => goTab(k)}>{l}</button>)}
+            </div>
+          </div>
+        )}
         <section className="panel ep-script">
           <div className="row">
             <h2 className="grow">字幕</h2>

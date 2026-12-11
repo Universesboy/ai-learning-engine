@@ -580,9 +580,11 @@ a.ep-row:hover .ep-row-title { color: var(--accent); }
 .nc-quote-clamp { cursor: pointer; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
 .nc-quote-clamp.open { display: block; -webkit-line-clamp: unset; line-clamp: none; }
 @media (min-width: 761px) {
-  /* a sticky video taller than about half the screen leaves no room to read the subtitles under it */
-  .player-sticky .player-video { max-height: 46vh; }
-  .player-sticky .embed-box { max-height: 46vh; width: min(100%, calc(46vh * 16 / 9)); margin-inline: auto; }
+  /* as big as one screen allows: the width, or the height left over for the 记一下 bar (and a file's own controls).
+     It scrolls away with the page (only the bar stays) unless pinned, so it may fill the screen.
+     2026-12-11: capped at 46vh it was 485×273 in a 1280×593 window, with empty space either side. */
+  .player-sticky .player-video { max-height: calc(100vh - 300px); }
+  .player-sticky .embed-box { max-height: none; width: min(100%, calc((100vh - 200px) * 16 / 9)); margin-inline: auto; }
 }
 .nc-head { gap: 8px; }
 .nc-time { display: inline-flex; align-items: center; gap: 8px; }
@@ -998,4 +1000,53 @@ body:has(.np-mini:not(.away)) .main { padding-bottom: 120px; }
   .yt-handoff .faint { font-size: 12px; }
   .yt-handoff .btn { flex: none; }
   .player-sticky.pinned .yt-handoff, .player-sticky.writing .yt-handoff { display: none; }
+}
+
+/* ---- 视频单集在电脑上: video beside a panel (字幕 / 想法 / 学习, and the note box), or 宽屏 ---- */
+/* .ep-main is only a box when side by side: otherwise the page stays the range the sticky player moves in */
+.ep-main { display: contents; }
+.side-tabs { display: flex; }
+.side-tabs button { flex: 1; }
+@media (min-width: 761px) {
+  /* a YouTube / B 站 video fills its box edge to edge: no card around it */
+  .player.video.embed { padding: 0; border: 0; background: none; box-shadow: none; }
+  .episode.is-video { max-width: none; }
+  .main:has(.episode.is-video) { max-width: 1680px; }
+
+  /* side by side (Episode.tsx sets .beside from 1180px wide, unless the reader picked 宽屏) */
+  .episode.beside { display: grid; grid-template-columns: minmax(0, 1fr) clamp(320px, 26vw, 440px); gap: 16px; align-items: start; padding-bottom: 0; }
+  /* the title stays first for screen readers and Tab, but shows under the video */
+  .episode.beside .ep-main { display: flex; flex-direction: column; min-width: 0; }
+  .episode.beside .ep-main > :not(.player-sticky) { order: 1; }
+  /* side by side the title is under the video, so only the 记一下 bar (and a file's own controls) shares the height */
+  .episode.beside .player-sticky .embed-box { width: min(100%, calc((100vh - 92px) * 16 / 9)); }
+  .episode.beside .player-sticky .player-video { max-height: calc(100vh - 238px); }
+  .episode.beside .player-sticky { position: static; margin: 0 0 12px; padding: 0; }
+  .episode.beside .ep-head { padding: 0 4px; }
+  .episode.beside .ep-grid { position: sticky; top: 16px; height: calc(100vh - 32px); display: flex; flex-direction: column; align-items: stretch; gap: 10px; }
+  body:has(.np-mini:not(.away)) .episode.beside .ep-grid { height: calc(100vh - 128px); }   /* clear of the mini player */
+  .episode.beside .ep-grid > .stack { display: contents; }
+  .episode.beside :is(.ep-script, .ep-notes, .ep-learn) { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+  .episode.beside .ep-script { display: flex; flex-direction: column; overflow: hidden; }
+  .episode.beside .ep-script .transcript { flex: 1; min-height: 0; max-height: none; }
+  .episode.beside .ep-learn > .panel { min-height: 100%; }
+  .episode.beside .ep-grid[data-tab="script"] :is(.ep-notes, .ep-learn),
+  .episode.beside .ep-grid[data-tab="notes"] :is(.ep-script, .ep-learn),
+  .episode.beside .ep-grid[data-tab="learn"] :is(.ep-script, .ep-notes) { display: none; }
+  .side-head { display: grid; gap: 10px; flex: none; }
+  .side-head .note-composer { margin: 0; max-height: calc(70vh - 32px); overflow-y: auto; }
+  .side-head .nc-body { min-height: 72px; }
+  .note-layout { height: 40px; padding: 0 12px; border-radius: 99px; font-size: 14px; white-space: nowrap; }
+
+  /* side by side the app's own side bar shrinks to its icons (names stay for screen readers and as tooltips) */
+  .shell:has(.episode.beside) { grid-template-columns: 64px minmax(0, 1fr); }
+  .shell:has(.episode.beside) .side { padding: 16px 8px; }
+  .shell:has(.episode.beside) :is(.brand > span, .nav-group) { display: none; }
+  .shell:has(.episode.beside) .side-foot { padding: 0; }
+  .shell:has(.episode.beside) .side-foot .theme-switch { flex-direction: column; border-radius: 12px; }
+  .shell:has(.episode.beside) .side-foot .theme-switch button { padding: 4px 0; border-radius: 9px; }
+  .shell:has(.episode.beside) .brand { justify-content: center; padding: 4px 0 16px; }
+  .shell:has(.episode.beside) .nav-link { position: relative; justify-content: center; padding: 9px 0; }
+  .shell:has(.episode.beside) .nav-link > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .main:has(.episode.beside) { max-width: none; padding: 16px 24px; }
 }

@@ -116,7 +116,7 @@ function Side({ pathname }: { pathname: string }) {
         <div key={g.group} className="nav-section">
           <p className="nav-group">{g.group}</p>
           {g.items.map(n => (
-            <NavLink key={n.to} to={n.to} className={`nav-link${isOn(n, pathname) ? ' active' : ''}`}>{n.icon}<span>{n.label}</span></NavLink>
+            <NavLink key={n.to} to={n.to} title={n.label} className={`nav-link${isOn(n, pathname) ? ' active' : ''}`}>{n.icon}<span>{n.label}</span></NavLink>
           ))}
         </div>
       ))}
