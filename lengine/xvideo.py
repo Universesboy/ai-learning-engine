@@ -178,31 +178,57 @@ def title_of(text: str, limit: int = 80) -> str:
 
 
 # ---- storing --------------------------------------------------------------------------------------------------
-class NoRoom(RuntimeError):
+class NotRetried(RuntimeError):
+    """A failure that the same attempt would repeat (too big, no room): recorded at once, not tried three times."""
+
+
+class NoRoom(NotRetried):
     """The disk cannot hold this video twice (the download and its remuxed copy) and still keep RESERVE free.
-    Not retried: the same download would fail the same way, and a full disk also breaks database writes."""
+    A full disk also breaks database writes, so the download stops instead."""
 
 
-def room_for(folder: Path) -> int:
-    """The largest video that fits: it is on disk twice (download + faststart copy) until the copy is stored."""
-    return max(0, (shutil.disk_usage(folder).free - RESERVE) // 2)
+def room_for(*folders: Path | None) -> int:
+    """The largest video that fits on every disk named: it is there twice (download + faststart copy) until the
+    copy is stored. The temp folder may be on another disk than the data and uploads folders."""
+    return max(0, (_free(*folders) - RESERVE) // 2)
 
 
-def download(url: str, dest: Path) -> int:
+def _free(*folders: Path | None) -> int:
+    """Free bytes on the fullest of these disks; a folder not made yet counts as the disk of its nearest parent."""
+    def existing(f: Path) -> Path:
+        f = Path(f).absolute()
+        while not f.exists() and f != f.parent:
+            f = f.parent
+        return f
+    return min(shutil.disk_usage(existing(f)).free for f in folders if f is not None)
+
+
+def _length(headers) -> int:
+    v = str(headers.get("content-length") or "").strip()
+    return int(v) if v.isdigit() else 0   # missing or odd ("123, 123"): unknown, the running check still applies
+
+
+def download(url: str, dest: Path, folders: tuple = ()) -> int:
+    """Streams the video into dest. folders: the other disks to keep RESERVE free on (data, uploads). The free space
+    is checked again every 64 MB, since faststart or a book import may be writing to the same disk meanwhile."""
     import httpx
-    n, cap = 0, min(MAX_BYTES, room_for(dest.parent))
+    disks = (dest.parent, *folders)
+    n, cap = 0, min(MAX_BYTES, room_for(*disks))
     with httpx.stream("GET", url, timeout=60, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as r:
         r.raise_for_status()
-        size = int(r.headers.get("content-length") or 0)
+        size = _length(r.headers)
         if size > MAX_BYTES:
-            raise RuntimeError("视频太大")
+            raise NotRetried("视频太大")
         if size > cap:
             raise NoRoom(f"磁盘空间不够：视频 {size >> 20} MB，现在最多能放 {cap >> 20} MB")
         with dest.open("wb") as f:
-            for chunk in r.iter_bytes(1 << 20):
+            for i, chunk in enumerate(r.iter_bytes(1 << 20), 1):
                 n += len(chunk)
                 if n > MAX_BYTES:
-                    raise RuntimeError("视频太大")
+                    raise NotRetried("视频太大")
+                if i % 64 == 0:   # the n bytes written are already used: the rest and the whole copy still need room
+                    f.flush()
+                    cap = min(cap, max(0, _free(*disks) - RESERVE + n) // 2)
                 if n > cap:
                     raise NoRoom(f"磁盘空间不够：下载到 {n >> 20} MB 时停下，最多能放 {cap >> 20} MB")
                 f.write(chunk)
@@ -249,6 +275,9 @@ def import_post(con, post_id: str, *, data_dir: Path, uploads: Path | None = Non
     old = media.find_episode(con, "video", ext)
     if old:
         return {"status": "exists", "book_id": old["id"]}
+    disks = (data_dir, uploads)
+    if room_for(Path(tempfile.gettempdir()), *disks) == 0:   # no lookup and no download while the disk is full
+        raise NoRoom("磁盘空间不够，先不下载")
     try:
         post = fetch(post_id)
     except LookupError as e:
@@ -269,7 +298,7 @@ def import_post(con, post_id: str, *, data_dir: Path, uploads: Path | None = Non
     with tempfile.TemporaryDirectory(prefix="xvideo-") as tmp:
         raw, fs = Path(tmp) / "in.mp4", Path(tmp) / "out.mp4"
         try:
-            downloader(variant["url"], raw)
+            downloader(variant["url"], raw, disks)
         except Exception as e:  # noqa: BLE001
             code = getattr(getattr(e, "response", None), "status_code", None)
             if code in (403, 404, 410):   # gone or refused: keep the text instead
@@ -331,7 +360,7 @@ def _work(con) -> None:
                 break
             except Exception as e:  # noqa: BLE001 - one post must not stop the rest
                 con.rollback()
-                if attempt == 2 or isinstance(e, NoRoom):
+                if attempt == 2 or isinstance(e, NotRetried):
                     msg = e.stderr.decode(errors="ignore")[-200:] if isinstance(e, subprocess.CalledProcessError) and e.stderr else str(e)
                     _record("failed", f"{post_id}: {msg or type(e).__name__}")
                     break

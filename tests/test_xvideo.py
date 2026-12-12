@@ -70,7 +70,7 @@ def _fakes(tmp_path, fetched=None):
             fetched.append(pid)
         return xvideo.from_fxtwitter(pid, FX)
 
-    def downloader(url, dest):
+    def downloader(url, dest, _disks=()):
         assert "720x1280" in url
         dest.write_bytes(b"\0\0\0\x18ftypisom" + b"m" * 1000)
         return 1012
@@ -114,7 +114,7 @@ def test_a_post_without_a_usable_video_becomes_an_article_once(tmp_path, monkeyp
     import httpx
     refused = _fakes(tmp_path)
 
-    def denied(url, dest):
+    def denied(url, dest, _disks=()):
         raise httpx.HTTPStatusError("403", request=httpx.Request("GET", url), response=httpx.Response(403))
     refused["downloader"] = denied
     assert xvideo.import_post(api.con, "2222222222222", data_dir=api.DATA, uploads=api.UPLOADS, **refused)["status"] == "article"
@@ -279,7 +279,7 @@ def test_a_full_disk_is_not_retried(tmp_path, monkeypatch):
     monkeypatch.setattr(xvideo, "PAUSE", 0)
     fx, tries = _fakes(tmp_path), []
 
-    def full(url, dest):
+    def full(url, dest, _disks=()):
         tries.append(url)
         raise xvideo.NoRoom("磁盘空间不够")
     before = xvideo.state()["failed"]
@@ -290,5 +290,28 @@ def test_a_full_disk_is_not_retried(tmp_path, monkeypatch):
             break
         time.sleep(0.05)
     s = xvideo.state()
+    assert not xvideo.busy()
     assert len(tries) == 1 and s["failed"] == before + 1 and "磁盘空间不够" in s["errors"][-1]
     assert api.con.execute("SELECT count(*) FROM books").fetchone()[0] == 0   # not filed as an article either
+
+
+def test_the_room_is_checked_again_while_another_job_fills_the_disk(tmp_path, monkeypatch):
+    import collections
+    import httpx
+    monkeypatch.setattr(xvideo, "RESERVE", 0)
+    usage, calls = collections.namedtuple("usage", "total used free"), []
+
+    def disk_usage(_p):   # 1000 bytes free at first; faststart then takes 700 of them
+        calls.append(1)
+        return usage(8 << 30, 0, 1000 if len(calls) <= 2 else 300 - 64)
+    monkeypatch.setattr(xvideo.shutil, "disk_usage", disk_usage)
+    s = _Stream([b"x"] * 200)   # 200 bytes, no Content-Length: room for 500 at the start
+    monkeypatch.setattr(httpx, "stream", lambda *a, **k: s)
+    with pytest.raises(xvideo.NoRoom):
+        xvideo.download("https://video.twimg.com/a.mp4", tmp_path / "in.mp4", (tmp_path,))
+    assert s.read == 151   # at 64 bytes: (236 free + 64 written) // 2 = a 150-byte video at most (86 more + its copy)
+
+
+def test_an_odd_content_length_is_treated_as_unknown():
+    assert xvideo._length({"content-length": "123, 123"}) == 0 and xvideo._length({}) == 0
+    assert xvideo._length({"content-length": "42"}) == 42
