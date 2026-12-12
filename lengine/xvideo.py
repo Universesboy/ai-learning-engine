@@ -36,6 +36,8 @@ MAX_BYTES = 4 * 1024 ** 3  # one post's video; X allows up to 4 hours at 1080p f
 APIS = ("https://api.fxtwitter.com/i/status/{id}", "https://api.vxtwitter.com/i/status/{id}")
 KEY_PREFIX = media.UPLOAD_PREFIX + "x/"   # media/upload/x/<post id>.mp4 in R2
 PAUSE = 1.0                # seconds between two posts: a polite pace for a free service
+RESERVE = 1024 ** 3        # disk left free for the database, its Litestream copy and the books (the container has
+                           # 8 GB in all: instance_type standard-1 in deploy/cloudflare/wrangler.jsonc)
 
 _X_LINK = re.compile(r"^https?://(?:www\.|mobile\.|m\.)?(?:x|twitter|fxtwitter|fixupx|vxtwitter)\.com/"
                      r"(?:(?P<user>[A-Za-z0-9_]{1,15})|i(?:/web)?)/status(?:es)?/(?P<id>\d{5,25})")
@@ -176,16 +178,62 @@ def title_of(text: str, limit: int = 80) -> str:
 
 
 # ---- storing --------------------------------------------------------------------------------------------------
-def download(url: str, dest: Path) -> int:
+class NotRetried(RuntimeError):
+    """A failure that the same attempt would repeat (too big, no room): recorded at once, not tried three times."""
+
+
+class NoRoom(NotRetried):
+    """The disk cannot hold this video twice (the download and its remuxed copy) and still keep RESERVE free.
+    A full disk also breaks database writes, so the download stops instead."""
+
+
+def room_for(*folders: Path | None) -> int:
+    """The largest video that fits on every disk named: it is there twice (download + faststart copy) until the
+    copy is stored. The temp folder may be on another disk than the data and uploads folders."""
+    return max(0, (_free(*folders) - RESERVE) // 2)
+
+
+def _free(*folders: Path | None) -> int:
+    """Free bytes on the fullest of these disks; a folder not made yet counts as the disk of its nearest parent."""
+    return min(shutil.disk_usage(_existing(f)).free for f in folders if f is not None)
+
+
+def _existing(f: Path) -> Path:
+    f = Path(f).absolute()
+    while not f.exists() and f != f.parent:
+        f = f.parent
+    return f
+
+
+def _length(headers) -> int:
+    v = str(headers.get("content-length") or "").strip()
+    return int(v) if v.isascii() and v.isdigit() else 0   # missing or odd ("123, 123"): unknown, the running check still applies
+
+
+def download(url: str, dest: Path, folders: tuple = ()) -> int:
+    """Streams the video into dest. folders: the other disks to keep RESERVE free on (data, uploads). The free space
+    is checked again every 64 MB, since faststart or a book import may be writing to the same disk meanwhile."""
     import httpx
-    n = 0
+    disks = (dest.parent, *folders)
+    n, cap = 0, min(MAX_BYTES, room_for(*disks))
     with httpx.stream("GET", url, timeout=60, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as r:
         r.raise_for_status()
+        size = _length(r.headers)
+        total = min(shutil.disk_usage(_existing(d)).total for d in disks)
+        if size > MAX_BYTES or size > (total - RESERVE) // 2:   # would not fit even on an empty disk: give up on it
+            raise NotRetried(f"视频太大（{size >> 20} MB），这台机器的磁盘放不下")
+        if size > cap:
+            raise NoRoom(f"磁盘空间不够：视频 {size >> 20} MB，现在最多能放 {cap >> 20} MB")
         with dest.open("wb") as f:
-            for chunk in r.iter_bytes(1 << 20):
+            for i, chunk in enumerate(r.iter_bytes(1 << 20), 1):
                 n += len(chunk)
                 if n > MAX_BYTES:
-                    raise RuntimeError("视频太大")
+                    raise NotRetried("视频太大")
+                if i % 64 == 0:   # the n bytes written are already used: the rest and the whole copy still need room
+                    f.flush()
+                    cap = min(cap, max(0, _free(*disks) - RESERVE + n - len(chunk)) // 2)
+                if n > cap:
+                    raise NoRoom(f"磁盘空间不够：下载到 {n >> 20} MB 时停下，最多能放 {cap >> 20} MB")
                 f.write(chunk)
     return n
 
@@ -230,6 +278,7 @@ def import_post(con, post_id: str, *, data_dir: Path, uploads: Path | None = Non
     old = media.find_episode(con, "video", ext)
     if old:
         return {"status": "exists", "book_id": old["id"]}
+    disks = (data_dir, uploads)
     try:
         post = fetch(post_id)
     except LookupError as e:
@@ -250,7 +299,7 @@ def import_post(con, post_id: str, *, data_dir: Path, uploads: Path | None = Non
     with tempfile.TemporaryDirectory(prefix="xvideo-") as tmp:
         raw, fs = Path(tmp) / "in.mp4", Path(tmp) / "out.mp4"
         try:
-            downloader(variant["url"], raw)
+            downloader(variant["url"], raw, disks)
         except Exception as e:  # noqa: BLE001
             code = getattr(getattr(e, "response", None), "status_code", None)
             if code in (403, 404, 410):   # gone or refused: keep the text instead
@@ -312,11 +361,19 @@ def _work(con) -> None:
                 break
             except Exception as e:  # noqa: BLE001 - one post must not stop the rest
                 con.rollback()
-                if attempt == 2:
+                if isinstance(e, NoRoom):   # a full disk stops the whole queue: this post and the rest wait, and
+                    with _lock:             # the next 导入 of any X link carries on where it stopped
+                        _queue.appendleft((post_id, opts, transcriber))
+                        _queued.add(post_id)
+                        _state["running"], _state["current"] = False, None
+                        _state["errors"].append(f"{post_id}: {e}；暂停，{len(_queue)} 个帖子等腾出空间后再导入任意 X 链接时继续"[:300])
+                        del _state["errors"][:-100]
+                    return
+                if attempt == 2 or isinstance(e, NotRetried):
                     msg = e.stderr.decode(errors="ignore")[-200:] if isinstance(e, subprocess.CalledProcessError) and e.stderr else str(e)
                     _record("failed", f"{post_id}: {msg or type(e).__name__}")
-                else:
-                    time.sleep(5 * (attempt + 1))
+                    break
+                time.sleep(5 * (attempt + 1))
         if r:
             _record({"created": "created", "article": "articles", "exists": "exists", "short": "short"}[r["status"]])
             if r["status"] == "created" and transcriber:

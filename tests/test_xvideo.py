@@ -70,7 +70,7 @@ def _fakes(tmp_path, fetched=None):
             fetched.append(pid)
         return xvideo.from_fxtwitter(pid, FX)
 
-    def downloader(url, dest):
+    def downloader(url, dest, _disks=()):
         assert "720x1280" in url
         dest.write_bytes(b"\0\0\0\x18ftypisom" + b"m" * 1000)
         return 1012
@@ -114,7 +114,7 @@ def test_a_post_without_a_usable_video_becomes_an_article_once(tmp_path, monkeyp
     import httpx
     refused = _fakes(tmp_path)
 
-    def denied(url, dest):
+    def denied(url, dest, _disks=()):
         raise httpx.HTTPStatusError("403", request=httpx.Request("GET", url), response=httpx.Response(403))
     refused["downloader"] = denied
     assert xvideo.import_post(api.con, "2222222222222", data_dir=api.DATA, uploads=api.UPLOADS, **refused)["status"] == "article"
@@ -224,3 +224,116 @@ def test_declared_language_allow_list_keeps_the_chinese_check(tmp_path, monkeypa
         bid = media.import_episode(api.con, {"source_type": "podcast", "external_id": f"l{n}", "title": lang, "lang": lang}, cues)["book_id"]
         got = api.con.execute("SELECT transcript_status FROM books WHERE id=?", (bid,)).fetchone()[0]
         assert got == status, lang
+
+
+class _Stream:
+    """httpx.stream stand-in: chunks of a video, with or without a Content-Length header."""
+    def __init__(self, chunks, length=None):
+        self.chunks, self.headers = chunks, ({"content-length": str(length)} if length is not None else {})
+        self.read = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def raise_for_status(self):
+        pass
+
+    def iter_bytes(self, _size):
+        for c in self.chunks:
+            self.read += 1
+            yield c
+
+
+def _disk(monkeypatch, free, total=8 << 30):
+    import collections
+    usage = collections.namedtuple("usage", "total used free")
+    monkeypatch.setattr(xvideo.shutil, "disk_usage", lambda _p: usage(total, 0, free))
+
+
+def test_a_video_the_disk_cannot_hold_twice_is_refused_before_it_fills_the_disk(tmp_path, monkeypatch):
+    import httpx
+    monkeypatch.setattr(xvideo, "RESERVE", 100)
+    _disk(monkeypatch, 100 + 2 * 50)          # room for a 50-byte video: download + its remuxed copy
+    s = _Stream([b"x" * 30, b"x" * 30], length=60)
+    monkeypatch.setattr(httpx, "stream", lambda *a, **k: s)
+    with pytest.raises(xvideo.NoRoom):        # the size is known up front: nothing is downloaded
+        xvideo.download("https://video.twimg.com/a.mp4", tmp_path / "in.mp4")
+    assert s.read == 0 and not (tmp_path / "in.mp4").exists()
+
+    s = _Stream([b"x" * 30, b"x" * 30, b"x" * 30])   # no Content-Length: stops once past the room
+    monkeypatch.setattr(httpx, "stream", lambda *a, **k: s)
+    with pytest.raises(xvideo.NoRoom):
+        xvideo.download("https://video.twimg.com/a.mp4", tmp_path / "in.mp4")
+    assert s.read == 2 and (tmp_path / "in.mp4").stat().st_size == 30
+
+    s = _Stream([b"x" * 25, b"x" * 25], length=50)
+    monkeypatch.setattr(httpx, "stream", lambda *a, **k: s)
+    assert xvideo.download("https://video.twimg.com/a.mp4", tmp_path / "in.mp4") == 50
+
+
+def test_a_full_disk_pauses_the_queue_and_the_next_import_carries_on(tmp_path, monkeypatch):
+    api, _ = _app(tmp_path, monkeypatch, FakeLLM())
+    monkeypatch.setattr(xvideo, "PAUSE", 0)
+    fx, tries, full = _fakes(tmp_path), [], [True]
+
+    def downloader(url, dest, disks=()):
+        tries.append(url)
+        if full[0]:
+            raise xvideo.NoRoom("磁盘空间不够")
+        return fx["downloader"](url, dest)
+
+    def wait():
+        for _ in range(100):
+            if not xvideo.busy():
+                break
+            time.sleep(0.05)
+        assert not xvideo.busy()
+    before = xvideo.state()
+    ids = ["2131447519343259991", "2131447519343259992"]
+    xvideo.enqueue(api.con, ids, data_dir=api.DATA, uploads=api.UPLOADS,
+                   fetch=fx["fetch"], downloader=downloader, remuxer=fx["remuxer"])
+    wait()
+    s = xvideo.state()
+    assert len(tries) == 1 and s["failed"] == before["failed"] and "磁盘空间不够" in s["errors"][-1]
+    assert s["queued"] == 2   # not retried, not counted as failed, and neither post is dropped or filed as an article
+    assert api.con.execute("SELECT count(*) FROM books").fetchone()[0] == 0
+    full[0] = False   # space freed: the next import carries on (the route needs a link; the queue itself needs none)
+    xvideo.enqueue(api.con, [], data_dir=api.DATA, uploads=api.UPLOADS)
+    wait()
+    s = xvideo.state()
+    assert s["queued"] == 0 and s["created"] == before["created"] + 2 and len(tries) == 3
+
+
+def test_the_room_is_checked_again_while_another_job_fills_the_disk(tmp_path, monkeypatch):
+    import collections
+    import httpx
+    monkeypatch.setattr(xvideo, "RESERVE", 0)
+    usage, calls = collections.namedtuple("usage", "total used free"), []
+
+    def disk_usage(_p):   # 1000 bytes free at first; faststart then takes 700 of them
+        calls.append(1)
+        return usage(8 << 30, 0, 1000 if len(calls) <= 2 else 300 - 64)
+    monkeypatch.setattr(xvideo.shutil, "disk_usage", disk_usage)
+    s = _Stream([b"x"] * 200)   # 200 bytes, no Content-Length: room for 500 at the start
+    monkeypatch.setattr(httpx, "stream", lambda *a, **k: s)
+    with pytest.raises(xvideo.NoRoom):
+        xvideo.download("https://video.twimg.com/a.mp4", tmp_path / "in.mp4", (tmp_path,))
+    assert s.read == 150   # at chunk 64 (63 on disk): (236 free + 63) // 2 = a 149-byte video at most (rest + its copy)
+
+
+def test_an_odd_content_length_is_treated_as_unknown():
+    assert xvideo._length({"content-length": "123, 123"}) == 0 and xvideo._length({}) == 0
+    assert xvideo._length({"content-length": "42"}) == 42
+
+
+def test_a_video_bigger_than_the_whole_disk_is_given_up_not_paused_on(tmp_path, monkeypatch):
+    import httpx
+    monkeypatch.setattr(xvideo, "RESERVE", 100)
+    _disk(monkeypatch, 300, total=300)   # even empty, the disk holds a 100-byte video at most
+    monkeypatch.setattr(httpx, "stream", lambda *a, **k: _Stream([b"x" * 101], length=101))
+    with pytest.raises(xvideo.NotRetried) as e:
+        xvideo.download("https://video.twimg.com/a.mp4", tmp_path / "in.mp4")
+    assert not isinstance(e.value, xvideo.NoRoom)   # dropped from the queue instead of blocking it
