@@ -406,6 +406,7 @@ def source_playlists(con) -> list[dict]:
 
 def source_playlist(con, name: str, order: str = "new") -> dict:
     """The episodes of one 来源 by date: order 'new' (latest first, the default) or 'old'."""
+    sync(con)   # a 来源 written by an import is joined to the list here too, so a direct link finds it
     n = norm(name, limit=False)
     stored = _find(con, n) if n else None
     if not stored:

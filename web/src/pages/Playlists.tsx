@@ -13,7 +13,7 @@ import {
 /** 播放列表: the learner's own ordered lists of podcast and video episodes. */
 export default function Playlists() {
   const { id, source } = useParams()
-  return source ? <SourcePlaylistPage name={source} /> : id ? <PlaylistPage id={Number(id)} /> : <PlaylistIndex />
+  return source ? <SourcePlaylistPage name={source} /> : id && /^\d+$/.test(id) ? <PlaylistPage id={Number(id)} /> : <PlaylistIndex />
 }
 
 function PlaylistIndex() {
