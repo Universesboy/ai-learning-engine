@@ -224,3 +224,71 @@ def test_declared_language_allow_list_keeps_the_chinese_check(tmp_path, monkeypa
         bid = media.import_episode(api.con, {"source_type": "podcast", "external_id": f"l{n}", "title": lang, "lang": lang}, cues)["book_id"]
         got = api.con.execute("SELECT transcript_status FROM books WHERE id=?", (bid,)).fetchone()[0]
         assert got == status, lang
+
+
+class _Stream:
+    """httpx.stream stand-in: chunks of a video, with or without a Content-Length header."""
+    def __init__(self, chunks, length=None):
+        self.chunks, self.headers = chunks, ({"content-length": str(length)} if length is not None else {})
+        self.read = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def raise_for_status(self):
+        pass
+
+    def iter_bytes(self, _size):
+        for c in self.chunks:
+            self.read += 1
+            yield c
+
+
+def _disk(monkeypatch, free):
+    import collections
+    usage = collections.namedtuple("usage", "total used free")
+    monkeypatch.setattr(xvideo.shutil, "disk_usage", lambda _p: usage(8 << 30, 0, free))
+
+
+def test_a_video_the_disk_cannot_hold_twice_is_refused_before_it_fills_the_disk(tmp_path, monkeypatch):
+    import httpx
+    monkeypatch.setattr(xvideo, "RESERVE", 100)
+    _disk(monkeypatch, 100 + 2 * 50)          # room for a 50-byte video: download + its remuxed copy
+    s = _Stream([b"x" * 30, b"x" * 30], length=60)
+    monkeypatch.setattr(httpx, "stream", lambda *a, **k: s)
+    with pytest.raises(xvideo.NoRoom):        # the size is known up front: nothing is downloaded
+        xvideo.download("https://video.twimg.com/a.mp4", tmp_path / "in.mp4")
+    assert s.read == 0 and not (tmp_path / "in.mp4").exists()
+
+    s = _Stream([b"x" * 30, b"x" * 30, b"x" * 30])   # no Content-Length: stops once past the room
+    monkeypatch.setattr(httpx, "stream", lambda *a, **k: s)
+    with pytest.raises(xvideo.NoRoom):
+        xvideo.download("https://video.twimg.com/a.mp4", tmp_path / "in.mp4")
+    assert s.read == 2 and (tmp_path / "in.mp4").stat().st_size == 30
+
+    s = _Stream([b"x" * 25, b"x" * 25], length=50)
+    monkeypatch.setattr(httpx, "stream", lambda *a, **k: s)
+    assert xvideo.download("https://video.twimg.com/a.mp4", tmp_path / "in.mp4") == 50
+
+
+def test_a_full_disk_is_not_retried(tmp_path, monkeypatch):
+    api, _ = _app(tmp_path, monkeypatch, FakeLLM())
+    monkeypatch.setattr(xvideo, "PAUSE", 0)
+    fx, tries = _fakes(tmp_path), []
+
+    def full(url, dest):
+        tries.append(url)
+        raise xvideo.NoRoom("磁盘空间不够")
+    before = xvideo.state()["failed"]
+    xvideo.enqueue(api.con, ["2131447519343259999"], data_dir=api.DATA, uploads=api.UPLOADS,
+                   fetch=fx["fetch"], downloader=full, remuxer=fx["remuxer"])
+    for _ in range(100):
+        if not xvideo.busy():
+            break
+        time.sleep(0.05)
+    s = xvideo.state()
+    assert len(tries) == 1 and s["failed"] == before + 1 and "磁盘空间不够" in s["errors"][-1]
+    assert api.con.execute("SELECT count(*) FROM books").fetchone()[0] == 0   # not filed as an article either

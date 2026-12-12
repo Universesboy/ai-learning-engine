@@ -36,6 +36,8 @@ MAX_BYTES = 4 * 1024 ** 3  # one post's video; X allows up to 4 hours at 1080p f
 APIS = ("https://api.fxtwitter.com/i/status/{id}", "https://api.vxtwitter.com/i/status/{id}")
 KEY_PREFIX = media.UPLOAD_PREFIX + "x/"   # media/upload/x/<post id>.mp4 in R2
 PAUSE = 1.0                # seconds between two posts: a polite pace for a free service
+RESERVE = 1024 ** 3        # disk left free for the database, its Litestream copy and the books (the container has
+                           # 8 GB in all: instance_type standard-1 in deploy/cloudflare/wrangler.jsonc)
 
 _X_LINK = re.compile(r"^https?://(?:www\.|mobile\.|m\.)?(?:x|twitter|fxtwitter|fixupx|vxtwitter)\.com/"
                      r"(?:(?P<user>[A-Za-z0-9_]{1,15})|i(?:/web)?)/status(?:es)?/(?P<id>\d{5,25})")
@@ -176,16 +178,33 @@ def title_of(text: str, limit: int = 80) -> str:
 
 
 # ---- storing --------------------------------------------------------------------------------------------------
+class NoRoom(RuntimeError):
+    """The disk cannot hold this video twice (the download and its remuxed copy) and still keep RESERVE free.
+    Not retried: the same download would fail the same way, and a full disk also breaks database writes."""
+
+
+def room_for(folder: Path) -> int:
+    """The largest video that fits: it is on disk twice (download + faststart copy) until the copy is stored."""
+    return max(0, (shutil.disk_usage(folder).free - RESERVE) // 2)
+
+
 def download(url: str, dest: Path) -> int:
     import httpx
-    n = 0
+    n, cap = 0, min(MAX_BYTES, room_for(dest.parent))
     with httpx.stream("GET", url, timeout=60, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as r:
         r.raise_for_status()
+        size = int(r.headers.get("content-length") or 0)
+        if size > MAX_BYTES:
+            raise RuntimeError("视频太大")
+        if size > cap:
+            raise NoRoom(f"磁盘空间不够：视频 {size >> 20} MB，现在最多能放 {cap >> 20} MB")
         with dest.open("wb") as f:
             for chunk in r.iter_bytes(1 << 20):
                 n += len(chunk)
                 if n > MAX_BYTES:
                     raise RuntimeError("视频太大")
+                if n > cap:
+                    raise NoRoom(f"磁盘空间不够：下载到 {n >> 20} MB 时停下，最多能放 {cap >> 20} MB")
                 f.write(chunk)
     return n
 
@@ -312,11 +331,11 @@ def _work(con) -> None:
                 break
             except Exception as e:  # noqa: BLE001 - one post must not stop the rest
                 con.rollback()
-                if attempt == 2:
+                if attempt == 2 or isinstance(e, NoRoom):
                     msg = e.stderr.decode(errors="ignore")[-200:] if isinstance(e, subprocess.CalledProcessError) and e.stderr else str(e)
                     _record("failed", f"{post_id}: {msg or type(e).__name__}")
-                else:
-                    time.sleep(5 * (attempt + 1))
+                    break
+                time.sleep(5 * (attempt + 1))
         if r:
             _record({"created": "created", "article": "articles", "exists": "exists", "short": "short"}[r["status"]])
             if r["status"] == "created" and transcriber:
