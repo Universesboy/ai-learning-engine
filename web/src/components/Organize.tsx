@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { api, patch, post } from '../api'
 import {
-  Category, CategoryInfo, Playlist, PlaylistSummary, SourceType, SuggestionRow, fmtDuration, sourceLink,
+  Category, CategoryInfo, Playlist, PlaylistSummary, SourceType, SuggestionRow, fmtDuration, playlistPage, sourceLink,
+  sourceListApi, sourceOrder,
 } from '../media'
 
 export const UNSORTED = '__unsorted__'
@@ -308,7 +309,8 @@ export function useNextUp(listId: string | null, bookId: number | undefined) {
   const [list, setList] = useState<Playlist | null>(null)
   useEffect(() => {
     if (!listId) { setList(null); return }
-    api<Playlist>(`/playlists/${listId}`).then(setList).catch(() => setList(null))
+    const path = listId.startsWith('src:') ? sourceListApi(listId.slice(4), sourceOrder()) : `/playlists/${listId}`
+    api<Playlist>(path).then(setList).catch(() => setList(null))
   }, [listId])
   if (!list || bookId == null) return null
   const i = list.items.findIndex(x => x.id === bookId)
@@ -316,8 +318,8 @@ export function useNextUp(listId: string | null, bookId: number | undefined) {
   return { list, index: i, next: list.items[i + 1] ?? null, prev: list.items[i - 1] ?? null }
 }
 
-export function playlistLink(listId: number, item: { id: number; source_type: string }, autoplay = false) {
-  return `${sourceLink(item.source_type, item.id)}${sourceLink(item.source_type, item.id).includes('?') ? '&' : '?'}list=${listId}${autoplay ? '&autoplay=1' : ''}`
+export function playlistLink(listId: number | string, item: { id: number; source_type: string }, autoplay = false) {
+  return `${sourceLink(item.source_type, item.id)}${sourceLink(item.source_type, item.id).includes('?') ? '&' : '?'}list=${encodeURIComponent(String(listId))}${autoplay ? '&autoplay=1' : ''}`
 }
 
 export function NextUp({ up, autoNext, setAutoNext }: {
@@ -327,7 +329,7 @@ export function NextUp({ up, autoNext, setAutoNext }: {
   return (
     <div className="panel pl-nextup">
       <div className="grow">
-        <span className="faint">播放列表 <Link to={`/playlists/${up.list.id}`}>{up.list.name}</Link>　第 {up.index + 1} / {up.list.items.length} 集</span>
+        <span className="faint">播放列表 <Link to={playlistPage(up.list.id)}>{up.list.name}</Link>　第 {up.index + 1} / {up.list.items.length} 集</span>
         {up.next ? <p className="pl-next-title">下一集：{up.next.title} <span className="faint">{fmtDuration(up.next.duration_sec)}</span></p>
           : <p className="faint">这是列表里的最后一集。</p>}
       </div>
