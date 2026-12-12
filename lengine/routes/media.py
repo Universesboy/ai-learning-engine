@@ -273,6 +273,17 @@ def playlists_list():
     return organize.playlists(core.con)
 
 
+@router.get("/api/playlists/sources")
+def source_playlists():
+    """One automatic list per 来源; registered before /api/playlists/{pid} so the path is not read as an id."""
+    return organize.source_playlists(core.con)
+
+
+@router.get("/api/playlists/source")
+def source_playlist(name: str, order: str = "new"):
+    return _organize(organize.source_playlist, core.con, name, order)
+
+
 @router.post("/api/playlists")
 def playlist_create(body: PlaylistIn):
     pid = _organize(organize.create_playlist, core.con, body.name, body.book_ids)

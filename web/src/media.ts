@@ -76,7 +76,19 @@ export interface PlaylistItem {
   id: number; title: string; source_type: SourceType; series: string | null; published_at: string | null
   duration_sec: number | null; transcript_status: string | null; position_sec: number | null; completed_at: string | null; listened: number | null
 }
-export interface Playlist { id: number; name: string; items: PlaylistItem[] }
+/** id is a number for the learner's own lists, 'src:<来源>' for the automatic one of a 来源 */
+export interface Playlist { id: number | string; name: string; items: PlaylistItem[]; source?: string; order?: SourceOrder }
+export interface SourcePlaylistSummary { name: string; count: number; duration_sec: number; done: number; latest: string | null }
+export type SourceOrder = 'new' | 'old'
+const ORDER_KEY = 'source-playlist-order'
+/** latest first unless the learner chose oldest first; the list page and 自动下一集 read the same choice */
+export function sourceOrder(): SourceOrder { try { return localStorage.getItem(ORDER_KEY) === 'old' ? 'old' : 'new' } catch { return 'new' } }
+export function setSourceOrder(o: SourceOrder) { try { localStorage.setItem(ORDER_KEY, o) } catch { /* private mode */ } }
+export const sourceListId = (name: string) => `src:${name}`
+export const sourceListApi = (name: string, order: SourceOrder) => `/playlists/source?name=${encodeURIComponent(name)}&order=${order}`
+/** the page of a list, whichever kind */
+export const playlistPage = (id: number | string) =>
+  typeof id === 'string' && id.startsWith('src:') ? `/playlists/source/${encodeURIComponent(id.slice(4))}` : `/playlists/${id}`
 
 export interface Cite { page: number; t: number | null }
 export type EpisodeConcept = Concept & { cites: Cite[] }

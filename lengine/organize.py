@@ -382,3 +382,43 @@ def playlist(con, pid: int) -> dict:
 
 def memberships(con, book_id: int) -> list[int]:
     return [r[0] for r in con.execute("SELECT playlist_id FROM playlist_items WHERE book_id=?", (book_id,))]
+
+
+# ---- 来源播放列表: one per 来源 (books.series), computed when read ------------------------------------------
+# Not stored as playlist_items: every path that sets a 来源 (imports, X videos, uploads, edits, accepted AI
+# suggestions, rename/merge/delete of a 来源) is reflected at once, with nothing to keep in step.
+def source_playlists(con) -> list[dict]:
+    """Every 来源 that has episodes, in the 来源 order the learner set; one query for all counts."""
+    sync(con)
+    rows = {r["series"]: r for r in con.execute(
+        "SELECT b.series, count(*) n, coalesce(sum(b.duration_sec), 0) duration, "
+        "sum(CASE WHEN pb.completed_at IS NOT NULL THEN 1 ELSE 0 END) done, max(b.published_at) latest "
+        f"FROM books b LEFT JOIN playback pb ON pb.book_id=b.id WHERE b.{EPISODE} AND b.series IS NOT NULL "
+        "GROUP BY b.series")}
+    out = []
+    for c in con.execute("SELECT name FROM media_categories ORDER BY ord, id"):
+        r = rows.get(c["name"])
+        if r:
+            out.append({"name": r["series"], "count": r["n"], "duration_sec": r["duration"], "done": r["done"] or 0,
+                        "latest": r["latest"]})
+    return out
+
+
+def source_playlist(con, name: str, order: str = "new") -> dict:
+    """The episodes of one 来源 by date: order 'new' (latest first, the default) or 'old'."""
+    sync(con)   # a 来源 written by an import is joined to the list here too, so a direct link finds it
+    n = norm(name, limit=False)
+    stored = _find(con, n) if n else None
+    if not stored:
+        raise LookupError("没有这个来源")
+    direction = "ASC" if order == "old" else "DESC"
+    items = [dict(r) for r in con.execute(
+        "SELECT b.id, b.title, b.source_type, b.series, b.published_at, b.duration_sec, b.transcript_status, "
+        f"pb.position_sec, pb.completed_at FROM books b LEFT JOIN playback pb ON pb.book_id=b.id "
+        f"WHERE b.{EPISODE} AND b.series=? "
+        f"ORDER BY b.published_at IS NULL, b.published_at {direction}, b.id {direction}", (stored,))]
+    for e in items:
+        e["listened"] = (1.0 if e["completed_at"] else
+                         round(min(1.0, (e["position_sec"] or 0) / e["duration_sec"]), 3) if e["duration_sec"] else None)
+    return {"id": f"src:{stored}", "name": stored, "source": stored, "order": "old" if order == "old" else "new",
+            "items": items}

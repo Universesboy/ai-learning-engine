@@ -822,6 +822,9 @@ h2 { font-weight: 700; }
 .pl-nextup { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 10px 0; }
 .pl-next-title { margin: 2px 0 0; font-weight: 600; }
 .pl-auto { display: inline-flex; align-items: center; gap: 6px; }
+.pl-group { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; margin: 28px 0 10px; font-size: 18px; }
+.pl-group-note { font-size: 13px; font-weight: 400; }
+.pl-auto-note { margin: 4px 0 10px; }
 @media (max-width: 760px) {
   .pl-grip { display: none; }
   .pl-item { padding: 10px; align-items: flex-start; }

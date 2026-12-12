@@ -160,6 +160,7 @@ function Pages() {
             <Route path="/articles" element={<Articles />} />
             <Route path="/playlists" element={<Playlists />} />
             <Route path="/playlists/:id" element={<Playlists />} />
+            <Route path="/playlists/source/:source" element={<Playlists />} />
             <Route path="/concept/:id" element={<ConceptPage />} />
             <Route path="/review" element={<Review />} />
             <Route path="/graph" element={<GraphPage />} />

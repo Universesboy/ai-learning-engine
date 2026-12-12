@@ -140,3 +140,35 @@ def test_skipped_episodes_retry_with_resort_and_long_names_stay_usable(tmp_path,
     assert c.patch(f"/api/media/{e}", json={"series": long}).status_code == 200    # on the list: accepted as is
     assert c.patch(f"/api/media/{e}", json={"title": "新标题", "series": long + "再长"}).status_code == 422
     assert c.get(f"/api/media/{e}").json()["episode"]["title"] != "新标题"         # nothing half-applied
+
+
+def test_source_playlists_follow_the_source_field(tmp_path, monkeypatch):
+    """每个来源自动是一个播放列表: counts, date order both ways, moving an episode moves it between lists,
+    episodes without a 来源 make no list, and the manual playlists are untouched."""
+    api, c = _app(tmp_path, monkeypatch, FakeLLM())
+    a = _ep(c, "a1.m4a", type_="video")
+    b = _ep(c, "a2.m4a", type_="video")
+    d = _ep(c, "m1.m4a", type_="video")
+    e = _ep(c, "loose.m4a", type_="video")
+    for i, (bid, series, day) in enumerate([(a, "AntonioX", "2025-01-02"), (b, "AntonioX", "2026-03-04"),
+                                            (d, "马斯克访谈", "2024-05-06")]):
+        assert c.patch(f"/api/media/{bid}", json={"series": series, "published_at": day}).status_code == 200
+    manual = c.post("/api/playlists", json={"name": "我的", "book_ids": [d]}).json()["id"]
+
+    lists = c.get("/api/playlists/sources").json()
+    by = {x["name"]: x for x in lists}
+    assert set(by) == {"AntonioX", "马斯克访谈"} and by["AntonioX"]["count"] == 2 and by["AntonioX"]["duration_sec"] == 1200
+    assert e not in [i["id"] for x in lists for i in c.get("/api/playlists/source", params={"name": x["name"]}).json()["items"]]
+
+    new = c.get("/api/playlists/source", params={"name": "antoniox"}).json()   # same name ignoring case
+    assert new["name"] == "AntonioX" and new["id"] == "src:AntonioX" and [x["id"] for x in new["items"]] == [b, a]
+    old = c.get("/api/playlists/source", params={"name": "AntonioX", "order": "old"}).json()
+    assert [x["id"] for x in old["items"]] == [a, b]
+
+    assert c.patch(f"/api/media/{a}", json={"series": "马斯克访谈"}).status_code == 200
+    assert [x["id"] for x in c.get("/api/playlists/source", params={"name": "AntonioX"}).json()["items"]] == [b]
+    assert {x["id"] for x in c.get("/api/playlists/source", params={"name": "马斯克访谈"}).json()["items"]} == {a, d}
+
+    assert c.get("/api/playlists/source", params={"name": "没有"}).status_code == 404
+    assert [x["id"] for x in c.get("/api/playlists").json()] == [manual]        # manual lists stay as they were
+    assert c.get(f"/api/playlists/{manual}").json()["items"][0]["id"] == d
