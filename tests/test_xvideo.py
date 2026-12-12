@@ -247,10 +247,10 @@ class _Stream:
             yield c
 
 
-def _disk(monkeypatch, free):
+def _disk(monkeypatch, free, total=8 << 30):
     import collections
     usage = collections.namedtuple("usage", "total used free")
-    monkeypatch.setattr(xvideo.shutil, "disk_usage", lambda _p: usage(8 << 30, 0, free))
+    monkeypatch.setattr(xvideo.shutil, "disk_usage", lambda _p: usage(total, 0, free))
 
 
 def test_a_video_the_disk_cannot_hold_twice_is_refused_before_it_fills_the_disk(tmp_path, monkeypatch):
@@ -297,10 +297,10 @@ def test_a_full_disk_pauses_the_queue_and_the_next_import_carries_on(tmp_path, m
                    fetch=fx["fetch"], downloader=downloader, remuxer=fx["remuxer"])
     wait()
     s = xvideo.state()
-    assert len(tries) == 1 and s["failed"] == before["failed"] + 1 and "磁盘空间不够" in s["errors"][-1]
-    assert s["queued"] == 2   # not retried, and neither post is dropped or filed as an article
+    assert len(tries) == 1 and s["failed"] == before["failed"] and "磁盘空间不够" in s["errors"][-1]
+    assert s["queued"] == 2   # not retried, not counted as failed, and neither post is dropped or filed as an article
     assert api.con.execute("SELECT count(*) FROM books").fetchone()[0] == 0
-    full[0] = False   # space freed: sending the list again (or an empty one) carries on
+    full[0] = False   # space freed: the next import carries on (the route needs a link; the queue itself needs none)
     xvideo.enqueue(api.con, [], data_dir=api.DATA, uploads=api.UPLOADS)
     wait()
     s = xvideo.state()
@@ -327,3 +327,13 @@ def test_the_room_is_checked_again_while_another_job_fills_the_disk(tmp_path, mo
 def test_an_odd_content_length_is_treated_as_unknown():
     assert xvideo._length({"content-length": "123, 123"}) == 0 and xvideo._length({}) == 0
     assert xvideo._length({"content-length": "42"}) == 42
+
+
+def test_a_video_bigger_than_the_whole_disk_is_given_up_not_paused_on(tmp_path, monkeypatch):
+    import httpx
+    monkeypatch.setattr(xvideo, "RESERVE", 100)
+    _disk(monkeypatch, 300, total=300)   # even empty, the disk holds a 100-byte video at most
+    monkeypatch.setattr(httpx, "stream", lambda *a, **k: _Stream([b"x" * 101], length=101))
+    with pytest.raises(xvideo.NotRetried) as e:
+        xvideo.download("https://video.twimg.com/a.mp4", tmp_path / "in.mp4")
+    assert not isinstance(e.value, xvideo.NoRoom)   # dropped from the queue instead of blocking it

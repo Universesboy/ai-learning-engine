@@ -195,12 +195,14 @@ def room_for(*folders: Path | None) -> int:
 
 def _free(*folders: Path | None) -> int:
     """Free bytes on the fullest of these disks; a folder not made yet counts as the disk of its nearest parent."""
-    def existing(f: Path) -> Path:
-        f = Path(f).absolute()
-        while not f.exists() and f != f.parent:
-            f = f.parent
-        return f
-    return min(shutil.disk_usage(existing(f)).free for f in folders if f is not None)
+    return min(shutil.disk_usage(_existing(f)).free for f in folders if f is not None)
+
+
+def _existing(f: Path) -> Path:
+    f = Path(f).absolute()
+    while not f.exists() and f != f.parent:
+        f = f.parent
+    return f
 
 
 def _length(headers) -> int:
@@ -217,8 +219,9 @@ def download(url: str, dest: Path, folders: tuple = ()) -> int:
     with httpx.stream("GET", url, timeout=60, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as r:
         r.raise_for_status()
         size = _length(r.headers)
-        if size > MAX_BYTES:
-            raise NotRetried("视频太大")
+        total = min(shutil.disk_usage(_existing(d)).total for d in disks)
+        if size > MAX_BYTES or size > (total - RESERVE) // 2:   # would not fit even on an empty disk: give up on it
+            raise NotRetried(f"视频太大（{size >> 20} MB），这台机器的磁盘放不下")
         if size > cap:
             raise NoRoom(f"磁盘空间不够：视频 {size >> 20} MB，现在最多能放 {cap >> 20} MB")
         with dest.open("wb") as f:
@@ -359,12 +362,12 @@ def _work(con) -> None:
             except Exception as e:  # noqa: BLE001 - one post must not stop the rest
                 con.rollback()
                 if isinstance(e, NoRoom):   # a full disk stops the whole queue: this post and the rest wait, and
-                    with _lock:             # the next 导入 (even of an empty list) carries on where it stopped
+                    with _lock:             # the next 导入 of any X link carries on where it stopped
                         _queue.appendleft((post_id, opts, transcriber))
                         _queued.add(post_id)
                         _state["running"], _state["current"] = False, None
-                        left = len(_queue)
-                    _record("failed", f"{post_id}: {e}；暂停，{left} 个帖子等腾出空间后再点导入")
+                        _state["errors"].append(f"{post_id}: {e}；暂停，{len(_queue)} 个帖子等腾出空间后再导入任意 X 链接时继续"[:300])
+                        del _state["errors"][:-100]
                     return
                 if attempt == 2 or isinstance(e, NotRetried):
                     msg = e.stderr.decode(errors="ignore")[-200:] if isinstance(e, subprocess.CalledProcessError) and e.stderr else str(e)
