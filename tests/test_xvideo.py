@@ -274,25 +274,37 @@ def test_a_video_the_disk_cannot_hold_twice_is_refused_before_it_fills_the_disk(
     assert xvideo.download("https://video.twimg.com/a.mp4", tmp_path / "in.mp4") == 50
 
 
-def test_a_full_disk_is_not_retried(tmp_path, monkeypatch):
+def test_a_full_disk_pauses_the_queue_and_the_next_import_carries_on(tmp_path, monkeypatch):
     api, _ = _app(tmp_path, monkeypatch, FakeLLM())
     monkeypatch.setattr(xvideo, "PAUSE", 0)
-    fx, tries = _fakes(tmp_path), []
+    fx, tries, full = _fakes(tmp_path), [], [True]
 
-    def full(url, dest, _disks=()):
+    def downloader(url, dest, disks=()):
         tries.append(url)
-        raise xvideo.NoRoom("磁盘空间不够")
-    before = xvideo.state()["failed"]
-    xvideo.enqueue(api.con, ["2131447519343259999"], data_dir=api.DATA, uploads=api.UPLOADS,
-                   fetch=fx["fetch"], downloader=full, remuxer=fx["remuxer"])
-    for _ in range(100):
-        if not xvideo.busy():
-            break
-        time.sleep(0.05)
+        if full[0]:
+            raise xvideo.NoRoom("磁盘空间不够")
+        return fx["downloader"](url, dest)
+
+    def wait():
+        for _ in range(100):
+            if not xvideo.busy():
+                break
+            time.sleep(0.05)
+        assert not xvideo.busy()
+    before = xvideo.state()
+    ids = ["2131447519343259991", "2131447519343259992"]
+    xvideo.enqueue(api.con, ids, data_dir=api.DATA, uploads=api.UPLOADS,
+                   fetch=fx["fetch"], downloader=downloader, remuxer=fx["remuxer"])
+    wait()
     s = xvideo.state()
-    assert not xvideo.busy()
-    assert len(tries) == 1 and s["failed"] == before + 1 and "磁盘空间不够" in s["errors"][-1]
-    assert api.con.execute("SELECT count(*) FROM books").fetchone()[0] == 0   # not filed as an article either
+    assert len(tries) == 1 and s["failed"] == before["failed"] + 1 and "磁盘空间不够" in s["errors"][-1]
+    assert s["queued"] == 2   # not retried, and neither post is dropped or filed as an article
+    assert api.con.execute("SELECT count(*) FROM books").fetchone()[0] == 0
+    full[0] = False   # space freed: sending the list again (or an empty one) carries on
+    xvideo.enqueue(api.con, [], data_dir=api.DATA, uploads=api.UPLOADS)
+    wait()
+    s = xvideo.state()
+    assert s["queued"] == 0 and s["created"] == before["created"] + 2 and len(tries) == 3
 
 
 def test_the_room_is_checked_again_while_another_job_fills_the_disk(tmp_path, monkeypatch):
@@ -309,7 +321,7 @@ def test_the_room_is_checked_again_while_another_job_fills_the_disk(tmp_path, mo
     monkeypatch.setattr(httpx, "stream", lambda *a, **k: s)
     with pytest.raises(xvideo.NoRoom):
         xvideo.download("https://video.twimg.com/a.mp4", tmp_path / "in.mp4", (tmp_path,))
-    assert s.read == 151   # at 64 bytes: (236 free + 64 written) // 2 = a 150-byte video at most (86 more + its copy)
+    assert s.read == 150   # at chunk 64 (63 on disk): (236 free + 63) // 2 = a 149-byte video at most (rest + its copy)
 
 
 def test_an_odd_content_length_is_treated_as_unknown():

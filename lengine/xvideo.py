@@ -205,7 +205,7 @@ def _free(*folders: Path | None) -> int:
 
 def _length(headers) -> int:
     v = str(headers.get("content-length") or "").strip()
-    return int(v) if v.isdigit() else 0   # missing or odd ("123, 123"): unknown, the running check still applies
+    return int(v) if v.isascii() and v.isdigit() else 0   # missing or odd ("123, 123"): unknown, the running check still applies
 
 
 def download(url: str, dest: Path, folders: tuple = ()) -> int:
@@ -228,7 +228,7 @@ def download(url: str, dest: Path, folders: tuple = ()) -> int:
                     raise NotRetried("视频太大")
                 if i % 64 == 0:   # the n bytes written are already used: the rest and the whole copy still need room
                     f.flush()
-                    cap = min(cap, max(0, _free(*disks) - RESERVE + n) // 2)
+                    cap = min(cap, max(0, _free(*disks) - RESERVE + n - len(chunk)) // 2)
                 if n > cap:
                     raise NoRoom(f"磁盘空间不够：下载到 {n >> 20} MB 时停下，最多能放 {cap >> 20} MB")
                 f.write(chunk)
@@ -276,8 +276,6 @@ def import_post(con, post_id: str, *, data_dir: Path, uploads: Path | None = Non
     if old:
         return {"status": "exists", "book_id": old["id"]}
     disks = (data_dir, uploads)
-    if room_for(Path(tempfile.gettempdir()), *disks) == 0:   # no lookup and no download while the disk is full
-        raise NoRoom("磁盘空间不够，先不下载")
     try:
         post = fetch(post_id)
     except LookupError as e:
@@ -360,6 +358,14 @@ def _work(con) -> None:
                 break
             except Exception as e:  # noqa: BLE001 - one post must not stop the rest
                 con.rollback()
+                if isinstance(e, NoRoom):   # a full disk stops the whole queue: this post and the rest wait, and
+                    with _lock:             # the next 导入 (even of an empty list) carries on where it stopped
+                        _queue.appendleft((post_id, opts, transcriber))
+                        _queued.add(post_id)
+                        _state["running"], _state["current"] = False, None
+                        left = len(_queue)
+                    _record("failed", f"{post_id}: {e}；暂停，{left} 个帖子等腾出空间后再点导入")
+                    return
                 if attempt == 2 or isinstance(e, NotRetried):
                     msg = e.stderr.decode(errors="ignore")[-200:] if isinstance(e, subprocess.CalledProcessError) and e.stderr else str(e)
                     _record("failed", f"{post_id}: {msg or type(e).__name__}")
