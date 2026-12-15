@@ -116,6 +116,7 @@ def test_source_cannot_be_reprocessed_or_deleted_while_its_edition_is_unfinished
     assert c.post(f"/api/books/{src}/reprocess").status_code == 409
     assert c.delete(f"/api/books/{src}").status_code == 409
     assert c.post(f"/api/books/{r['book_id']}/translate").status_code == 409  # an edition is not translated again
+    assert c.post(f"/api/books/{r['book_id']}/reprocess").status_code == 409  # nor reprocessed before it exists
     llm.fail = False
     c.post(f"/api/jobs/{r['job_id']}/retry")
     assert wait_job(c, r["job_id"], until=("done", "failed"))["status"] == "done"

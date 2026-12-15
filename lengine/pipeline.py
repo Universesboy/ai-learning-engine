@@ -167,6 +167,9 @@ class Runner:
             raise ValueError("这本书正在处理中")
         if translating_from(self.con, book_id):
             raise ValueError("这本书的双语版还在生成（或等待重试），完成或删除那本双语书后再重新处理")
+        if self.con.execute("SELECT 1 FROM jobs WHERE kind='translate' AND book_id=? AND status IN ('queued','running','failed')",
+                            (book_id,)).fetchone():
+            raise ValueError("这本双语书还没生成完：请在处理面板里从失败的步骤继续，或删除后重新生成")
         n = learning_history(self.con, book_id)
         if n and not force:
             raise ValueError(f"这本书已有 {n} 条学习记录，重新处理会删除它们")
