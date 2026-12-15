@@ -97,7 +97,10 @@ def _text_paragraphs(text: str) -> list[str]:
 
 def sections(con, book_id: int) -> list[Section]:
     """The book's chapters (without contents/references/index) as paragraphs, in reading order."""
-    book = dict(con.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone())
+    row = con.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone()
+    if not row:
+        return []
+    book = dict(row)
     pdf = reader.book_format(book) == "pdf"
     pages = [r[0] for r in con.execute("SELECT text FROM pages WHERE book_id=? ORDER BY page", (book_id,))]
     if pdf:
@@ -139,7 +142,11 @@ def _tokens(text: str) -> int:
 
 
 def model_name() -> str:
-    return os.environ.get(f"LLM_MODEL_{PURPOSE.upper()}", os.environ.get("LLM_MODEL", "claude-haiku-5-5"))
+    """The model a translate call will use, resolved like llm.make_llm without creating a client."""
+    from .llm import claude_key
+    provider = os.environ.get("LLM_PROVIDER", "anthropic" if claude_key() or not os.environ.get("LLM_API_KEY") else "openai")
+    default = "claude-haiku-5-5" if provider == "anthropic" else "deepseek-flash"
+    return os.environ.get(f"LLM_MODEL_{PURPOSE.upper()}", os.environ.get("LLM_MODEL", default))
 
 
 def estimate(con, book_id: int) -> dict:
@@ -188,10 +195,13 @@ def _ask(llm, title: str, paras: list[str], book_id: int) -> dict:
     return {"title": a["title"] or b["title"], "zh": a["zh"] + b["zh"]}
 
 
-def translate(con, llm, book_id: int, progress=None) -> dict:
+def translate(con, llm, book_id: int, progress=None, usage_book: int | None = None) -> dict:
     """Translates every batch that is not cached yet. Model calls run in parallel; database reads and
-    writes stay on this thread. Returns counts; failed batches are left for a retry."""
+    writes stay on this thread. Returns counts; failed batches are left for a retry. usage_book: the book
+    the cost is recorded on (the bilingual edition), defaulting to the source."""
     secs = sections(con, book_id)
+    if not secs:
+        raise ValueError("原书没有可翻译的正文（可能已被删除或正在重新处理）")
     calls = batches(secs)
     model = getattr(llm, "model_for", lambda _p: model_name())(PURPOSE)
     todo = []
@@ -204,7 +214,7 @@ def translate(con, llm, book_id: int, progress=None) -> dict:
     if progress:
         progress(done, len(calls))
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        futs = {pool.submit(_ask, llm, title, paras, book_id): key for key, title, paras in todo}
+        futs = {pool.submit(_ask, llm, title, paras, usage_book or book_id): key for key, title, paras in todo}
         for f in as_completed(futs):
             try:
                 res = f.result()
@@ -223,6 +233,8 @@ def translate(con, llm, book_id: int, progress=None) -> dict:
 def markdown(con, book_id: int, model: str, title: str) -> str:
     """The bilingual book from cached translations (raises if a batch is missing)."""
     secs = sections(con, book_id)
+    if not secs:
+        raise ValueError("原书没有可翻译的正文（可能已被删除或正在重新处理）")
     by_sec: dict[int, list[str]] = {}
     titles: dict[int, str] = {}
     for si, a, b in batches(secs):
@@ -231,10 +243,12 @@ def markdown(con, book_id: int, model: str, title: str) -> str:
             raise ValueError("还有未翻译的段落，请先完成翻译")
         by_sec.setdefault(si, []).extend(got["zh"])
         titles.setdefault(si, got.get("title") or "")
-    out = [f"{title}\n\n英文原文与中文译文逐段对照；中文由 AI（{model}）翻译，仅供个人学习。\n"]
+    out = []
     for si, s in enumerate(secs):
         en_t, zh_t = _heading(s.title), _heading(titles.get(si) or "")
         out.append(f"# {en_t}｜{zh_t}\n" if zh_t not in ("正文", en_t) else f"# {en_t}\n")
+        if si == 0:  # inside the first chapter: text before the first heading would become a chapter of its own
+            out.append(f"> 《{title}》：英文原文与中文译文逐段对照；中文由 AI（{model}）翻译，仅供个人学习。\n")
         for en, zh in zip(s.paragraphs, by_sec[si]):
             if _is_heading(en) and zh and zh != en:  # a section heading of the book: "## English｜中文"
                 out.append(f"## {en}｜{zh}\n")

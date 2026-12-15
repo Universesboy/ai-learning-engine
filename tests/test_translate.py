@@ -105,3 +105,20 @@ def test_pdf_paragraphs_rejoin_lines_and_keep_headings_and_bullets():
         "The scientific literatures are voluminous and we illustrate three decisions.",
         "• First, we focus on human learning.",
         "• Second, schools."]
+
+
+def test_source_cannot_be_reprocessed_or_deleted_while_its_edition_is_unfinished(tmp_path, monkeypatch):
+    llm = TranslatingLLM(fail=True)
+    api, c = _app(tmp_path, monkeypatch, llm)
+    src = _imported(c)
+    r = c.post(f"/api/books/{src}/translate").json()
+    assert wait_job(c, r["job_id"], until=("done", "failed"))["status"] == "failed"
+    assert c.post(f"/api/books/{src}/reprocess").status_code == 409
+    assert c.delete(f"/api/books/{src}").status_code == 409
+    assert c.post(f"/api/books/{r['book_id']}/translate").status_code == 409  # an edition is not translated again
+    llm.fail = False
+    c.post(f"/api/jobs/{r['job_id']}/retry")
+    assert wait_job(c, r["job_id"], until=("done", "failed"))["status"] == "done"
+    text = Path(api.con.execute("SELECT source_path FROM books WHERE id=?", (r["book_id"],)).fetchone()[0]).read_text("utf-8")
+    assert text.startswith("# ") and "仅供个人学习" in text  # no stray text before the first chapter
+    assert c.delete(f"/api/books/{src}").status_code == 200

@@ -17,7 +17,8 @@ interface Chapter {
 interface Detail {
   book: { id: number; title: string; author: string | null; category: string | null; domain: string; created_at: string; license: string | null; source_kind?: "pdf" | "text"
     format?: 'pdf' | 'epub' | 'md' | 'txt' | null; reading?: { progression: number; finished_at: string | null } | null
-    kind?: 'book' | 'collection' | null; collection_prefix?: string | null; category_suggestion?: CategorySuggestion | null }
+    kind?: 'book' | 'collection' | null; collection_prefix?: string | null; category_suggestion?: CategorySuggestion | null
+    source_type?: string | null }
   summary: BookSummary
   chapters: Chapter[]
   concepts: Concept[]
@@ -293,7 +294,8 @@ export default function BookDetail() {
             </div>
           )}
           <div className="row"><Legend /><span className="spacer" /><ManageDialog d={d} onDone={() => { reload(); setJobKey(k => k + 1) }} />
-            {d.book.kind !== 'collection' && !d.book.title.endsWith('（中英双语）') && d.chapters.length > 0 && <BilingualDialog d={d} />}
+            {d.book.kind !== 'collection' && (d.book.source_type ?? 'book') === 'book' && !d.book.title.endsWith('（中英双语）')
+              && d.chapters.length > 0 && <BilingualDialog d={d} />}
             <EditDialog d={d} onSaved={reload} /></div>
           <p className="faint">这本书累计花费 ${d.usage.usd.toFixed(2)}（{d.usage.items.map(u => `${PURPOSE[u.purpose] ?? u.purpose} ${u.calls} 次`).join('，') || '暂无调用记录'}）。2.0 之前的调用没有按书记录。</p>
         </div>

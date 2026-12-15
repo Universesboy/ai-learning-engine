@@ -176,6 +176,8 @@ def delete_book(book_id: int, force: bool = False):
         raise HTTPException(409, "这是文章库里的一篇文章，不能在这里删除：请在「文章」里把它移出列表")
     if core.con.execute("SELECT 1 FROM jobs WHERE book_id=? AND status IN ('queued','running')", (book_id,)).fetchone():
         raise HTTPException(409, "这本书正在处理中，等处理停下后再删除")
+    if pipeline.translating_from(core.con, book_id):
+        raise HTTPException(409, "这本书的双语版还在生成（或等待重试），完成或删除那本双语书后再删除")
     # learning history and the learner's highlights/notes (a reprocess keeps those, a delete would orphan them)
     n = pipeline.learning_history(core.con, book_id) + len(annotations.for_source(core.con, book_id=book_id))
     # 个人成长 阅读复盘 keep their own title and notes when the source goes (the link to it becomes empty)
