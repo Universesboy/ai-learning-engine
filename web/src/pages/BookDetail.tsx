@@ -28,7 +28,7 @@ interface Detail {
 
 const TABS = ['章节结构', '知识点', '学习路径', '错题本', '个人笔记', '章节联系'] as const
 type Tab = typeof TABS[number]
-const PURPOSE: Record<string, string> = { knowledge: '知识地图', teach: '讲解', practice: '出题', grading: '判分', visual: '交互演示', chapter: '章节要点', relations: '关系判断', crossbook: '跨书问答', category: '分类建议' }
+const PURPOSE: Record<string, string> = { knowledge: '知识地图', teach: '讲解', practice: '出题', grading: '判分', visual: '交互演示', chapter: '章节要点', relations: '关系判断', crossbook: '跨书问答', category: '分类建议', translate: '双语翻译' }
 
 function EditDialog({ d, onSaved }: { d: Detail; onSaved: () => void }) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -65,6 +65,48 @@ function EditDialog({ d, onSaved }: { d: Detail; onSaved: () => void }) {
             <button className="btn primary" disabled={busy}>保存</button>
           </div>
         </form>
+      </dialog>
+    </>
+  )
+}
+
+interface TranslateEstimate { chapters: number; paragraphs: number; words: number; calls: number; model: string; usd: number | null }
+
+/** "生成中英双语版": shows the cost first; the bilingual edition is a new book that opens when it starts. */
+function BilingualDialog({ d }: { d: Detail }) {
+  const ref = useRef<HTMLDialogElement>(null)
+  const nav = useNavigate()
+  const [est, setEst] = useState<TranslateEstimate | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const open = async () => {
+    setErr(null); setEst(null); ref.current?.showModal()
+    try { setEst(await api<TranslateEstimate>(`/books/${d.book.id}/translate/estimate`)) } catch (e: any) { setErr(e.message) }
+  }
+  const start = async () => {
+    setBusy(true); setErr(null)
+    try {
+      const r = await post<{ book_id: number }>(`/books/${d.book.id}/translate`)
+      ref.current?.close(); nav(`/library/${r.book_id}`)
+    } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
+  }
+  return (
+    <>
+      <button className="btn small" onClick={open}>生成中英双语版</button>
+      <dialog ref={ref}>
+        <h2>生成中英双语版</h2>
+        <p className="muted mt-2">
+          逐段翻译成中文，英文原文一字不改，每段英文下面紧跟中文。会生成一本新书「{d.book.title}（中英双语）」，原书不受影响。目录、参考文献和索引不翻译。
+        </p>
+        {est ? <p className="mt-2">共 {est.chapters} 章、{est.paragraphs} 段、约 {est.words.toLocaleString()} 个英文词，分 {est.calls} 次调用 {est.model}，
+          预计 {est.usd == null ? '费用未知（没有这个模型的价格）' : `$${est.usd.toFixed(2)}`}。译完会像上传的书一样识别章节，整理知识点仍要你另外确认。</p>
+          : !err && <p className="faint mt-2">正在估算费用……</p>}
+        {err && <p className="error mt-2">{err}</p>}
+        <div className="row" style={{ marginTop: 18, justifyContent: 'flex-end' }}>
+          <button className="btn ghost" onClick={() => ref.current?.close()}>取消</button>
+          <button className="btn primary" disabled={!est || busy || !est.paragraphs} onClick={start}>
+            {busy ? '正在开始……' : est?.usd != null ? `开始翻译，预计 $${est.usd.toFixed(2)}` : '开始翻译'}</button>
+        </div>
       </dialog>
     </>
   )
@@ -250,7 +292,9 @@ export default function BookDetail() {
               <span className="faint">{d.book.format === 'pdf' ? '原版页面，也可切换文字版' : d.book.format === 'epub' ? 'EPUB 重排阅读' : '排版后的全文'}</span>
             </div>
           )}
-          <div className="row"><Legend /><span className="spacer" /><ManageDialog d={d} onDone={() => { reload(); setJobKey(k => k + 1) }} /><EditDialog d={d} onSaved={reload} /></div>
+          <div className="row"><Legend /><span className="spacer" /><ManageDialog d={d} onDone={() => { reload(); setJobKey(k => k + 1) }} />
+            {d.book.kind !== 'collection' && !d.book.title.endsWith('（中英双语）') && d.chapters.length > 0 && <BilingualDialog d={d} />}
+            <EditDialog d={d} onSaved={reload} /></div>
           <p className="faint">这本书累计花费 ${d.usage.usd.toFixed(2)}（{d.usage.items.map(u => `${PURPOSE[u.purpose] ?? u.purpose} ${u.calls} 次`).join('，') || '暂无调用记录'}）。2.0 之前的调用没有按书记录。</p>
         </div>
       </section>

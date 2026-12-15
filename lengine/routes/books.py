@@ -119,6 +119,28 @@ def estimate(book_id: int, chapter_ids: str | None = None):
     return pipeline.estimate_map_cost(core.con, book_id, ids)
 
 
+@router.get("/api/books/{book_id}/translate/estimate")
+def translate_estimate(book_id: int):
+    """Cost of a Chinese-English bilingual edition of this book (nothing is called yet)."""
+    from .. import translate
+    if not core.con.execute("SELECT 1 FROM books WHERE id=?", (book_id,)).fetchone():
+        raise HTTPException(404, "book not found")
+    return translate.estimate(core.con, book_id)
+
+
+@router.post("/api/books/{book_id}/translate")
+def translate_book(book_id: int):
+    """Starts the bilingual edition: a new book whose job translates, then imports it like an uploaded file."""
+    core.runner.start()
+    try:
+        new_id, job_id = core.runner.create_translate_job(book_id, core.DATA / "books")
+    except LookupError:
+        raise HTTPException(404, "book not found")
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    return {"book_id": new_id, "job_id": job_id}
+
+
 @router.post("/api/jobs/{job_id}/confirm")
 def confirm(job_id: int, body: Confirm | None = None):
     _job_or_404(job_id)
