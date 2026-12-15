@@ -119,6 +119,28 @@ def estimate(book_id: int, chapter_ids: str | None = None):
     return pipeline.estimate_map_cost(core.con, book_id, ids)
 
 
+@router.get("/api/books/{book_id}/translate/estimate")
+def translate_estimate(book_id: int):
+    """Cost of a Chinese-English bilingual edition of this book (nothing is called yet)."""
+    from .. import translate
+    if not core.con.execute("SELECT 1 FROM books WHERE id=?", (book_id,)).fetchone():
+        raise HTTPException(404, "book not found")
+    return translate.estimate(core.con, book_id)
+
+
+@router.post("/api/books/{book_id}/translate")
+def translate_book(book_id: int):
+    """Starts the bilingual edition: a new book whose job translates, then imports it like an uploaded file."""
+    core.runner.start()
+    try:
+        new_id, job_id = core.runner.create_translate_job(book_id, core.DATA / "books")
+    except LookupError:
+        raise HTTPException(404, "book not found")
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    return {"book_id": new_id, "job_id": job_id}
+
+
 @router.post("/api/jobs/{job_id}/confirm")
 def confirm(job_id: int, body: Confirm | None = None):
     _job_or_404(job_id)
@@ -154,6 +176,8 @@ def delete_book(book_id: int, force: bool = False):
         raise HTTPException(409, "这是文章库里的一篇文章，不能在这里删除：请在「文章」里把它移出列表")
     if core.con.execute("SELECT 1 FROM jobs WHERE book_id=? AND status IN ('queued','running')", (book_id,)).fetchone():
         raise HTTPException(409, "这本书正在处理中，等处理停下后再删除")
+    if pipeline.translating_from(core.con, book_id):
+        raise HTTPException(409, "这本书的双语版还在生成（或等待重试），完成或删除那本双语书后再删除")
     # learning history and the learner's highlights/notes (a reprocess keeps those, a delete would orphan them)
     n = pipeline.learning_history(core.con, book_id) + len(annotations.for_source(core.con, book_id=book_id))
     # 个人成长 阅读复盘 keep their own title and notes when the source goes (the link to it becomes empty)

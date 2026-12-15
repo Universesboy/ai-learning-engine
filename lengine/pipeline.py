@@ -37,6 +37,7 @@ STAGES = [
 ]
 LATER = {"materials": "学习时按需生成"}
 LINK_STAGES = [("embed", "向量化"), ("summaries", "章节要点"), ("relations", "关系发现"), ("complete", "完成")]
+TRANSLATE_STAGES = [("translate", "中英双语翻译"), ("build", "生成双语书"), ("complete", "完成")]
 SUMMARY_USD = 0.003       # Haiku 5.5 per chapter summary (measured scale: ~9k tokens in, ~1.2k out)
 PAIRS_PER_CONCEPT = 2.2   # judged candidate pairs per new concept (思考，快与慢: 915 pairs / 428 concepts)
 MAP_WORKERS = 5
@@ -164,6 +165,11 @@ class Runner:
         """Rebuilds a book from its PDF with the current import code (old imports, fixed structure rules)."""
         if self.con.execute("SELECT 1 FROM jobs WHERE book_id=? AND status IN ('queued','running')", (book_id,)).fetchone():
             raise ValueError("这本书正在处理中")
+        if translating_from(self.con, book_id):
+            raise ValueError("这本书的双语版还在生成（或等待重试），完成或删除那本双语书后再重新处理")
+        if self.con.execute("SELECT 1 FROM jobs WHERE kind='translate' AND book_id=? AND status IN ('queued','running','failed')",
+                            (book_id,)).fetchone():
+            raise ValueError("这本双语书还没生成完：请在处理面板里从失败的步骤继续，或删除后重新生成")
         n = learning_history(self.con, book_id)
         if n and not force:
             raise ValueError(f"这本书已有 {n} 条学习记录，重新处理会删除它们")
@@ -240,6 +246,8 @@ class Runner:
     def _run(self, job: dict) -> None:
         if job["kind"] == "link":
             return self._run_link(job)
+        if job["kind"] == "translate":
+            return self._run_translate(job)
         jid, book_id = job["id"], job["book_id"]
         opts = json.loads(job["options"] or "{}")
         self.con.execute("UPDATE jobs SET status='running', updated_at=datetime('now') WHERE id=?", (jid,))
@@ -528,6 +536,89 @@ class Runner:
                              (f"建立关联失败：{e}"[:500], jid))
             self.con.commit()
 
+    # ---- bilingual edition ------------------------------------------------------------------------
+    def create_translate_job(self, source_id: int, books_dir: Path) -> tuple[int, int]:
+        """A new book "<title>（中英双语）" whose job translates the source paragraph by paragraph, writes the
+        Markdown file and then hands the new book to the normal import job. Returns (book_id, job_id)."""
+        from . import translate
+        src = self.con.execute("SELECT * FROM books WHERE id=?", (source_id,)).fetchone()
+        if not src:
+            raise LookupError("book not found")
+        src = dict(src)
+        if (src.get("kind") or "book") != "book" or (src.get("source_type") or "book") != "book":
+            raise ValueError("只有单本书可以生成双语版")
+        if self.con.execute("SELECT 1 FROM jobs WHERE kind='translate' AND book_id=?", (source_id,)).fetchone():
+            raise ValueError("这本书本身就是双语版")
+        if self.con.execute("SELECT 1 FROM jobs WHERE book_id=? AND status IN ('queued','running')", (source_id,)).fetchone():
+            raise ValueError("这本书还在导入，导入完成后再生成双语版")
+        busy = translating_from(self.con, source_id)
+        if busy:
+            raise ValueError(f"这本书的双语版已经在生成中（书 {busy}）")
+        if not translate.sections(self.con, source_id):
+            raise ValueError("这本书没有可翻译的正文")
+        stem = re.sub(r"[^\w\-]+", "-", Path(src.get("source_path") or f"book-{source_id}").stem).strip("-")[:80] or f"book-{source_id}"
+        dest = books_dir / f"{stem}-bilingual.md"
+        n = 2
+        while dest.exists() or self.con.execute("SELECT 1 FROM books WHERE source_path=?", (str(dest),)).fetchone():
+            dest, n = books_dir / f"{stem}-bilingual-{n}.md", n + 1
+        model = translate.model_name()
+        book_id = self.con.execute(
+            "INSERT INTO books(title, source_path, domain, license, author, category, status, format) VALUES (?,?,?,?,?,?,?,?)",
+            (f"{src['title']}（中英双语）", str(dest), src.get("domain") or "general", src.get("license"),
+             src.get("author"), src.get("category"), "processing", "md")).lastrowid
+        jid = self.con.execute("INSERT INTO jobs(book_id, kind, status, stage, options, estimate_usd) VALUES (?,?,?,?,?,?)",
+                               (book_id, "translate", "queued", "translate",
+                                j({"source": source_id, "model": model}), translate.estimate(self.con, source_id)["usd"])).lastrowid
+        self.con.executemany("INSERT INTO job_stages(job_id, stage, ord, status) VALUES (?,?,?,?)",
+                             [(jid, st, i, "pending") for i, (st, _) in enumerate(TRANSLATE_STAGES)])
+        self.con.commit()
+        self.kick()
+        return book_id, jid
+
+    def _run_translate(self, job: dict) -> None:
+        from . import translate
+        jid, book_id = job["id"], job["book_id"]
+        opts = json.loads(job["options"] or "{}")
+        src = opts["source"]
+        self.con.execute("UPDATE jobs SET status='running', updated_at=datetime('now') WHERE id=?", (jid,))
+        self.con.commit()
+        try:
+            if self._status(jid, "translate") != "done":
+                self._stage(jid, "translate", status="running", error=None, note=None)
+                llm = self.llm_factory()
+                res = translate.translate(self.con, llm, src, progress=lambda d, t: self._stage(jid, "translate", done=d, total=t),
+                                          usage_book=book_id)
+                if res["failed"]:
+                    raise RuntimeError(f"{res['failed']} / {res['batches']} 批翻译失败，可以从失败的步骤继续，已译的不会重译")
+                opts["model"] = res["model"]
+                self.con.execute("UPDATE jobs SET options=? WHERE id=?", (j(opts), jid))
+                self._stage(jid, "translate", status="done", note=f"{res['batches']} 批，模型 {res['model']}")
+            if self._status(jid, "build") != "done":
+                self._stage(jid, "build", status="running", error=None, note=None)
+                book = dict(self.con.execute("SELECT title, source_path FROM books WHERE id=?", (book_id,)).fetchone())
+                text = translate.markdown(self.con, src, opts.get("model") or translate.model_name(), book["title"])
+                dest = Path(book["source_path"])
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(text, encoding="utf-8")
+                import hashlib
+                self.con.execute("UPDATE books SET file_sha256=? WHERE id=?",
+                                 (hashlib.sha256(dest.read_bytes()).hexdigest(), book_id))
+                self._stage(jid, "build", status="done", note=f"{len(text):,} 字符的双语 Markdown")
+            # chapters, search and the reader, like any uploaded Markdown book. The import job is created before
+            # this one is marked done, and only once, so a restart in between neither loses nor doubles it.
+            if not self.con.execute("SELECT 1 FROM jobs WHERE book_id=? AND kind='ingest' AND id>?", (book_id, jid)).fetchone():
+                self.create_job(book_id, {})
+            self._stage(jid, "complete", status="done", note="已交给导入流程识别章节")
+            self.con.execute("UPDATE jobs SET status='done', finished_at=datetime('now'), updated_at=datetime('now') WHERE id=?", (jid,))
+            self.con.commit()
+        except Exception as e:
+            log.exception("translate job %s", jid)
+            self.con.execute("UPDATE job_stages SET status='failed', error=? WHERE job_id=? AND status='running'",
+                             (f"{type(e).__name__}: {e}"[:500], jid))
+            self.con.execute("UPDATE jobs SET status='failed', error=?, updated_at=datetime('now') WHERE id=?",
+                             (f"生成双语版失败：{e}"[:500], jid))
+            self.con.commit()
+
     def _classify(self, book_id: int) -> str:
         dups = duplicate_concepts(self.con, book_id)
         return f"知识点类型已校验；发现 {len(dups)} 组可能重复的知识点" if dups else "知识点类型已校验，未发现重复"
@@ -604,11 +695,18 @@ def quality_report(con, book_id: int) -> dict:
             "ocr_pages": con.execute("SELECT count(*) FROM pages WHERE book_id=? AND method='ocr'", (book_id,)).fetchone()[0]}
 
 
+def translating_from(con, source_id: int) -> int | None:
+    """The bilingual book still being made from this book (its job queued, running or failed), if any."""
+    r = con.execute("SELECT book_id FROM jobs WHERE kind='translate' AND status IN ('queued','running','failed') "
+                    "AND json_extract(options, '$.source')=?", (source_id,)).fetchone()
+    return r[0] if r else None
+
+
 def job_view(con, job_id: int) -> dict:
     job = dict(con.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
     stages = rows(con.execute("SELECT stage, ord, status, done, total, note, error, started_at, finished_at FROM job_stages "
                               "WHERE job_id=? ORDER BY ord", (job_id,)))
-    labels = {**dict(STAGES), **dict(LINK_STAGES)}
+    labels = {**dict(STAGES), **dict(LINK_STAGES), **dict(TRANSLATE_STAGES)}
     for s in stages:
         s["label"] = labels.get(s["stage"], s["stage"])
     chapters = rows(con.execute("SELECT id, title, kind, map_status, map_error, page_start, page_end FROM chapters "
@@ -616,7 +714,7 @@ def job_view(con, job_id: int) -> dict:
     planned = [c for c in chapters if c["map_status"] not in ("not_planned", None)]
     weights = {"done": 1, "skipped": 1}
     progress = 0.0
-    heavy = "relations" if job["kind"] == "link" else "knowledge"
+    heavy = {"link": "relations", "translate": "translate"}.get(job["kind"], "knowledge")
     for s in stages:  # the model stage dominates the wall time, so it carries most of the bar
         w = 0.7 if s["stage"] == heavy else 0.3 / (len(stages) - 1)
         if s["stage"] == heavy and s["total"] and s["status"] != "done":

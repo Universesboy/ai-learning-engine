@@ -71,7 +71,7 @@ export interface JobStage {
 }
 export interface JobChapter { id: number; title: string; kind: string; map_status: string; map_error: string | null; page_start: number; page_end: number }
 export interface Job {
-  id: number; book_id: number; status: JobStatus; stage: string; error: string | null; estimate_usd: number | null
+  id: number; book_id: number; kind?: 'ingest' | 'link' | 'translate'; status: JobStatus; stage: string; error: string | null; estimate_usd: number | null
   created_at: string; finished_at: string | null; progress: number; concepts: number; chapters_total: number; chapters_done: number
   chapters_failed: JobChapter[]; chapters: JobChapter[]; stages: JobStage[]
   report: { issues?: { level: 'info' | 'warn' | 'error'; text: string; items?: string[][] }[]; ocr_pages?: number; pages?: number }

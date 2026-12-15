@@ -61,6 +61,7 @@ export function JobPanel({ bookId, onChange }: { bookId: number; onChange: () =>
   const retry = () => act(() => post<Job>(`/jobs/${job.id}/retry`))
   const issues = job.report.issues ?? []
   const pending = job.chapters.filter(c => c.map_status === 'pending').length
+  const translated = job.stages.find(s => s.stage === 'translate')
 
   if (job.status === 'done' || job.status === 'partial') {
     if (!issues.length && job.status === 'done') return null
@@ -93,10 +94,13 @@ export function JobPanel({ bookId, onChange }: { bookId: number; onChange: () =>
     <section className={`panel job${job.status === 'failed' ? ' job-warn' : ''}`} aria-live="polite">
       <div className="row">
         <div className="grow">
-          <h2>{job.status === 'waiting' ? '结构已识别，等你确认' : job.status === 'failed' ? '处理中断' : '正在处理这本书'}</h2>
+          <h2>{job.status === 'waiting' ? '结构已识别，等你确认' : job.status === 'failed' ? '处理中断'
+            : job.kind === 'translate' ? '正在生成中英双语版' : '正在处理这本书'}</h2>
           <p className="faint mt-1">
             {job.status === 'waiting' && `已经切分出 ${pending} 章待整理的内容。整理知识点需要调用模型，确认后开始。`}
-            {JOB_ACTIVE.includes(job.status) && (job.stage === 'knowledge'
+            {JOB_ACTIVE.includes(job.status) && (job.kind === 'translate'
+              ? `逐段翻译：${translated?.done ?? 0} / ${translated?.total || '…'} 批。译完会自动生成双语书并识别章节，可以离开这个页面，处理会在后台继续。`
+              : job.stage === 'knowledge'
               ? `正在整理知识点：${job.chapters_done} / ${job.chapters_total} 章，已提取 ${job.concepts} 个。完成的章节可以先学。可以离开这个页面，处理会在后台继续。`
               : '读取文本和章节结构，通常不到一分钟，不调用模型。')}
             {job.status === 'failed' && (job.error || '未知错误')}
