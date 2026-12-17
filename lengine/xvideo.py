@@ -81,7 +81,7 @@ def _side(v: dict) -> int | None:
 
 def video_url_ok(url: str) -> bool:
     """An https URL on X's video host (no credentials, no other port)."""
-    import httpx
+    import httpx   # lazy like the rest of the module: the app imports xvideo at start-up
     try:
         u = httpx.URL(url or "")
     except Exception:  # noqa: BLE001
@@ -197,6 +197,10 @@ class NotRetried(RuntimeError):
     """A failure that the same attempt would repeat (too big, no room): recorded at once, not tried three times."""
 
 
+class Refused(NotRetried):
+    """The video URL (or a redirect) leads off X's video host: nothing is fetched, the post becomes an article."""
+
+
 class NoRoom(NotRetried):
     """The disk cannot hold this video twice (the download and its remuxed copy) and still keep RESERVE free.
     A full disk also breaks database writes, so the download stops instead."""
@@ -232,13 +236,13 @@ def download(url: str, dest: Path, folders: tuple = ()) -> int:
     disks = (dest.parent, *folders)
     for _ in range(MAX_REDIRECTS + 1):   # redirects followed by hand, so each target is checked before it is fetched
         if not video_url_ok(url):
-            raise NotRetried("视频地址不在 X 的视频服务器上，不下载")
+            raise Refused("视频地址不在 X 的视频服务器上，没有下载")
         with httpx.stream("GET", url, timeout=60, follow_redirects=False, headers={"User-Agent": "Mozilla/5.0"}) as r:
             if r.is_redirect:
                 url = str(r.url.join(r.headers["location"]))
                 continue
             return _save(r, dest, disks)
-    raise NotRetried("视频地址跳转次数太多")
+    raise Refused("视频地址跳转次数太多，没有下载")
 
 
 def _save(r, dest: Path, disks: tuple) -> int:
@@ -327,6 +331,8 @@ def import_post(con, post_id: str, *, data_dir: Path, uploads: Path | None = Non
         raw, fs = Path(tmp) / "in.mp4", Path(tmp) / "out.mp4"
         try:
             downloader(variant["url"], raw, disks)
+        except Refused as e:   # led off X's video host: keep the text instead
+            return _fallback_article(con, data_dir, post, str(e), link)
         except Exception as e:  # noqa: BLE001
             code = getattr(getattr(e, "response", None), "status_code", None)
             if code in (403, 404, 410):   # gone or refused: keep the text instead

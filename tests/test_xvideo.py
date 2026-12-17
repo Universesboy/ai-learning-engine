@@ -119,6 +119,14 @@ def test_a_post_without_a_usable_video_becomes_an_article_once(tmp_path, monkeyp
     refused["downloader"] = denied
     assert xvideo.import_post(api.con, "2222222222222", data_dir=api.DATA, uploads=api.UPLOADS, **refused)["status"] == "article"
     assert media.find_episode(api.con, "video", "x-2222222222222") is None
+    # a redirect off X's video host is not followed: the post keeps its text as an article, not a failure
+    off_host = _fakes(tmp_path)
+
+    def redirected(url, dest, _disks=()):
+        raise xvideo.Refused("视频地址不在 X 的视频服务器上，没有下载")
+    off_host["downloader"] = redirected
+    r = xvideo.import_post(api.con, "3333333333333", data_dir=api.DATA, uploads=api.UPLOADS, **off_host)
+    assert r["status"] == "article" and media.find_episode(api.con, "video", "x-3333333333333") is None
 
 
 def test_videos_under_the_minimum_are_skipped(tmp_path, monkeypatch):
@@ -356,7 +364,9 @@ def test_only_x_video_host_is_downloaded_even_after_a_redirect(tmp_path, monkeyp
     assert xvideo.pick_variant([{"url": "http://169.254.169.254/latest.mp4", "content_type": "video/mp4"},
                                 {"url": "https://video.twimg.com.evil.example/a.mp4", "content_type": "video/mp4"},
                                 {"url": "https://video.twimg.com:8443/a.mp4", "content_type": "video/mp4"},
-                                {"url": "https://u:p@video.twimg.com/a.mp4", "content_type": "video/mp4"}]) is None
+                                {"url": "https://u:p@video.twimg.com/a.mp4", "content_type": "video/mp4"},
+                                {"url": "https://video.twimg.com./a.mp4", "content_type": "video/mp4"}]) is None
+    assert xvideo.video_url_ok("https://VIDEO.twimg.com/a.mp4")   # host names are compared lower-cased
     fetched = []
 
     def stream(_m, url, **kw):
@@ -371,13 +381,13 @@ def test_only_x_video_host_is_downloaded_even_after_a_redirect(tmp_path, monkeyp
         return _Stream([b"x" * 10], length=10)
     monkeypatch.setattr(httpx, "stream", stream)
     for bad in ("http://video.twimg.com/a.mp4", "https://127.0.0.1/a.mp4", "file:///etc/passwd"):
-        with pytest.raises(xvideo.NotRetried):
+        with pytest.raises(xvideo.Refused):
             xvideo.download(bad, tmp_path / "in.mp4")
     assert fetched == []
     assert xvideo.download("https://video.twimg.com/a/hop.mp4", tmp_path / "in.mp4") == 10
     assert fetched[-1] == "https://video.twimg.com/vid/ok.mp4"
-    with pytest.raises(xvideo.NotRetried):
+    with pytest.raises(xvideo.Refused):
         xvideo.download("https://video.twimg.com/a/away.mp4", tmp_path / "in.mp4")
     assert not any("10.0.0.5" in u for u in fetched)
-    with pytest.raises(xvideo.NotRetried):
+    with pytest.raises(xvideo.Refused):
         xvideo.download("https://video.twimg.com/a/loop.mp4", tmp_path / "in.mp4")
