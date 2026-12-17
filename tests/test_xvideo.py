@@ -389,5 +389,6 @@ def test_only_x_video_host_is_downloaded_even_after_a_redirect(tmp_path, monkeyp
     with pytest.raises(xvideo.Refused):
         xvideo.download("https://video.twimg.com/a/away.mp4", tmp_path / "in.mp4")
     assert not any("10.0.0.5" in u for u in fetched)
-    with pytest.raises(xvideo.Refused):
+    with pytest.raises(RuntimeError) as loop:   # a loop on X's own host is a failure to retry, not an article
         xvideo.download("https://video.twimg.com/a/loop.mp4", tmp_path / "in.mp4")
+    assert not isinstance(loop.value, xvideo.NotRetried)

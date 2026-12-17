@@ -242,7 +242,7 @@ def download(url: str, dest: Path, folders: tuple = ()) -> int:
                 url = str(r.url.join(r.headers["location"]))
                 continue
             return _save(r, dest, disks)
-    raise Refused("视频地址跳转次数太多，没有下载")
+    raise RuntimeError("视频地址跳转次数太多")   # on X's own host: a failure that a later try may not repeat
 
 
 def _save(r, dest: Path, disks: tuple) -> int:
