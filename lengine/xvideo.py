@@ -34,6 +34,9 @@ from . import articles, media
 MAX_SIDE = 720             # 720p: charts and slides stay readable, about 1 GB per hour of video
 MAX_BYTES = 4 * 1024 ** 3  # one post's video; X allows up to 4 hours at 1080p for Premium accounts
 APIS = ("https://api.fxtwitter.com/i/status/{id}", "https://api.vxtwitter.com/i/status/{id}")
+VIDEO_HOSTS = {"video.twimg.com"}   # where X serves post videos (FxTwitter and vxtwitter both point there); the download
+                                    # URL comes from a third-party JSON answer, so nothing else is fetched (redirects too)
+MAX_REDIRECTS = 5
 KEY_PREFIX = media.UPLOAD_PREFIX + "x/"   # media/upload/x/<post id>.mp4 in R2
 PAUSE = 1.0                # seconds between two posts: a polite pace for a free service
 RESERVE = 1024 ** 3        # disk left free for the database, its Litestream copy and the books (the container has
@@ -76,11 +79,23 @@ def _side(v: dict) -> int | None:
     return min(int(m.group(1)), int(m.group(2))) if m else None
 
 
+def video_url_ok(url: str) -> bool:
+    """An https URL on X's video host (no credentials, no other port)."""
+    import httpx   # lazy like the rest of the module: the app imports xvideo at start-up
+    try:
+        u = httpx.URL(url or "")
+    except Exception:  # noqa: BLE001
+        return False
+    return u.scheme == "https" and u.host in VIDEO_HOSTS and u.port in (None, 443) and not u.userinfo
+
+
 def pick_variant(variants: list[dict], max_side: int = MAX_SIDE) -> dict | None:
     """The MP4 to keep: the best one whose shorter side is at most max_side, else the smallest MP4 there is.
-    HLS playlists (.m3u8) are left out: an MP4 is one file to store and range-request."""
-    mp4 = [v for v in variants or [] if (v.get("content_type") or v.get("type") or "").endswith("mp4")
-           or (v.get("url") or "").split("?")[0].endswith(".mp4")]
+    HLS playlists (.m3u8) are left out: an MP4 is one file to store and range-request. A variant on any other
+    host than X's video host is left out too (see VIDEO_HOSTS)."""
+    mp4 = [v for v in variants or [] if video_url_ok(v.get("url") or "") and (
+           (v.get("content_type") or v.get("type") or "").endswith("mp4")
+           or (v.get("url") or "").split("?")[0].endswith(".mp4"))]
     if not mp4:
         return None
     def rank(v):
@@ -182,6 +197,10 @@ class NotRetried(RuntimeError):
     """A failure that the same attempt would repeat (too big, no room): recorded at once, not tried three times."""
 
 
+class Refused(NotRetried):
+    """The video URL (or a redirect) leads off X's video host: nothing is fetched, the post becomes an article."""
+
+
 class NoRoom(NotRetried):
     """The disk cannot hold this video twice (the download and its remuxed copy) and still keep RESERVE free.
     A full disk also breaks database writes, so the download stops instead."""
@@ -215,26 +234,38 @@ def download(url: str, dest: Path, folders: tuple = ()) -> int:
     is checked again every 64 MB, since faststart or a book import may be writing to the same disk meanwhile."""
     import httpx
     disks = (dest.parent, *folders)
+    for _ in range(MAX_REDIRECTS + 1):   # redirects followed by hand, so each target is checked before it is fetched
+        if not video_url_ok(url):
+            raise Refused("视频地址不在 X 的视频服务器上，没有下载")
+        with httpx.stream("GET", url, timeout=60, follow_redirects=False, headers={"User-Agent": "Mozilla/5.0"}) as r:
+            if r.is_redirect:
+                url = str(r.url.join(r.headers["location"]))
+                continue
+            return _save(r, dest, disks)
+    raise RuntimeError("视频地址跳转次数太多")   # on X's own host: a failure that a later try may not repeat
+
+
+def _save(r, dest: Path, disks: tuple) -> int:
+    """Writes the answer's body into dest, keeping RESERVE free on every disk (see download)."""
     n, cap = 0, min(MAX_BYTES, room_for(*disks))
-    with httpx.stream("GET", url, timeout=60, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as r:
-        r.raise_for_status()
-        size = _length(r.headers)
-        total = min(shutil.disk_usage(_existing(d)).total for d in disks)
-        if size > MAX_BYTES or size > (total - RESERVE) // 2:   # would not fit even on an empty disk: give up on it
-            raise NotRetried(f"视频太大（{size >> 20} MB），这台机器的磁盘放不下")
-        if size > cap:
-            raise NoRoom(f"磁盘空间不够：视频 {size >> 20} MB，现在最多能放 {cap >> 20} MB")
-        with dest.open("wb") as f:
-            for i, chunk in enumerate(r.iter_bytes(1 << 20), 1):
-                n += len(chunk)
-                if n > MAX_BYTES:
-                    raise NotRetried("视频太大")
-                if i % 64 == 0:   # the n bytes written are already used: the rest and the whole copy still need room
-                    f.flush()
-                    cap = min(cap, max(0, _free(*disks) - RESERVE + n - len(chunk)) // 2)
-                if n > cap:
-                    raise NoRoom(f"磁盘空间不够：下载到 {n >> 20} MB 时停下，最多能放 {cap >> 20} MB")
-                f.write(chunk)
+    r.raise_for_status()
+    size = _length(r.headers)
+    total = min(shutil.disk_usage(_existing(d)).total for d in disks)
+    if size > MAX_BYTES or size > (total - RESERVE) // 2:   # would not fit even on an empty disk: give up on it
+        raise NotRetried(f"视频太大（{size >> 20} MB），这台机器的磁盘放不下")
+    if size > cap:
+        raise NoRoom(f"磁盘空间不够：视频 {size >> 20} MB，现在最多能放 {cap >> 20} MB")
+    with dest.open("wb") as f:
+        for i, chunk in enumerate(r.iter_bytes(1 << 20), 1):
+            n += len(chunk)
+            if n > MAX_BYTES:
+                raise NotRetried("视频太大")
+            if i % 64 == 0:   # the n bytes written are already used: the rest and the whole copy still need room
+                f.flush()
+                cap = min(cap, max(0, _free(*disks) - RESERVE + n - len(chunk)) // 2)
+            if n > cap:
+                raise NoRoom(f"磁盘空间不够：下载到 {n >> 20} MB 时停下，最多能放 {cap >> 20} MB")
+            f.write(chunk)
     return n
 
 
@@ -300,6 +331,8 @@ def import_post(con, post_id: str, *, data_dir: Path, uploads: Path | None = Non
         raw, fs = Path(tmp) / "in.mp4", Path(tmp) / "out.mp4"
         try:
             downloader(variant["url"], raw, disks)
+        except Refused as e:   # led off X's video host: keep the text instead
+            return _fallback_article(con, data_dir, post, str(e), link)
         except Exception as e:  # noqa: BLE001
             code = getattr(getattr(e, "response", None), "status_code", None)
             if code in (403, 404, 410):   # gone or refused: keep the text instead

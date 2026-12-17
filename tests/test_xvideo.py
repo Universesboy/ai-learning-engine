@@ -35,12 +35,12 @@ def test_the_kept_file_is_at_most_720p_and_mp4():
     variants = FX["tweet"]["media"]["videos"][0]["variants"]
     assert xvideo.pick_variant(variants)["url"].endswith("c.mp4?tag=29")             # 720 wide portrait
     assert xvideo.pick_variant(variants, max_side=480)["url"].endswith("a.mp4?tag=29")
-    landscape = [{"url": "https://v/vid/avc1/1920x1080/x.mp4", "content_type": "video/mp4"},
-                 {"url": "https://v/vid/avc1/1280x720/y.mp4", "content_type": "video/mp4"}]
+    landscape = [{"url": "https://video.twimg.com/vid/avc1/1920x1080/x.mp4", "content_type": "video/mp4"},
+                 {"url": "https://video.twimg.com/vid/avc1/1280x720/y.mp4", "content_type": "video/mp4"}]
     assert xvideo.pick_variant(landscape)["url"].endswith("y.mp4")
-    only_big = [{"url": "https://v/vid/avc1/2160x3840/z.mp4", "content_type": "video/mp4"}]
+    only_big = [{"url": "https://video.twimg.com/vid/avc1/2160x3840/z.mp4", "content_type": "video/mp4"}]
     assert xvideo.pick_variant(only_big)["url"].endswith("z.mp4")                    # better than nothing
-    assert xvideo.pick_variant([{"url": "https://v/x.m3u8", "content_type": "application/x-mpegURL"}]) is None
+    assert xvideo.pick_variant([{"url": "https://video.twimg.com/x.m3u8", "content_type": "application/x-mpegURL"}]) is None
 
 
 def test_post_lookup_falls_back_and_tells_gone_from_outage():
@@ -119,6 +119,14 @@ def test_a_post_without_a_usable_video_becomes_an_article_once(tmp_path, monkeyp
     refused["downloader"] = denied
     assert xvideo.import_post(api.con, "2222222222222", data_dir=api.DATA, uploads=api.UPLOADS, **refused)["status"] == "article"
     assert media.find_episode(api.con, "video", "x-2222222222222") is None
+    # a redirect off X's video host is not followed: the post keeps its text as an article, not a failure
+    off_host = _fakes(tmp_path)
+
+    def redirected(url, dest, _disks=()):
+        raise xvideo.Refused("视频地址不在 X 的视频服务器上，没有下载")
+    off_host["downloader"] = redirected
+    r = xvideo.import_post(api.con, "3333333333333", data_dir=api.DATA, uploads=api.UPLOADS, **off_host)
+    assert r["status"] == "article" and media.find_episode(api.con, "video", "x-3333333333333") is None
 
 
 def test_videos_under_the_minimum_are_skipped(tmp_path, monkeypatch):
@@ -228,6 +236,8 @@ def test_declared_language_allow_list_keeps_the_chinese_check(tmp_path, monkeypa
 
 class _Stream:
     """httpx.stream stand-in: chunks of a video, with or without a Content-Length header."""
+    is_redirect = False
+
     def __init__(self, chunks, length=None):
         self.chunks, self.headers = chunks, ({"content-length": str(length)} if length is not None else {})
         self.read = 0
@@ -337,3 +347,48 @@ def test_a_video_bigger_than_the_whole_disk_is_given_up_not_paused_on(tmp_path, 
     with pytest.raises(xvideo.NotRetried) as e:
         xvideo.download("https://video.twimg.com/a.mp4", tmp_path / "in.mp4")
     assert not isinstance(e.value, xvideo.NoRoom)   # dropped from the queue instead of blocking it
+
+
+class _Redirect(_Stream):
+    def __init__(self, url, location):
+        import httpx
+        super().__init__([])
+        self.is_redirect, self.url, self.headers = True, httpx.URL(url), {"location": location}
+
+
+def test_only_x_video_host_is_downloaded_even_after_a_redirect(tmp_path, monkeypatch):
+    """The video URL comes from FxTwitter's / vxtwitter's JSON: a variant or a redirect anywhere else than
+    https://video.twimg.com (an internal address, plain http, another port) is never fetched."""
+    import httpx
+    _disk(monkeypatch, 8 << 30)
+    assert xvideo.pick_variant([{"url": "http://169.254.169.254/latest.mp4", "content_type": "video/mp4"},
+                                {"url": "https://video.twimg.com.evil.example/a.mp4", "content_type": "video/mp4"},
+                                {"url": "https://video.twimg.com:8443/a.mp4", "content_type": "video/mp4"},
+                                {"url": "https://u:p@video.twimg.com/a.mp4", "content_type": "video/mp4"},
+                                {"url": "https://video.twimg.com./a.mp4", "content_type": "video/mp4"}]) is None
+    assert xvideo.video_url_ok("https://VIDEO.twimg.com/a.mp4")   # host names are compared lower-cased
+    fetched = []
+
+    def stream(_m, url, **kw):
+        fetched.append(url)
+        assert kw.get("follow_redirects") is False
+        if url.endswith("/hop.mp4"):
+            return _Redirect(url, "/vid/ok.mp4")                        # same host, relative: followed
+        if url.endswith("/away.mp4"):
+            return _Redirect(url, "http://10.0.0.5/x.mp4")              # elsewhere: refused before it is fetched
+        if url.endswith("/loop.mp4"):
+            return _Redirect(url, url)
+        return _Stream([b"x" * 10], length=10)
+    monkeypatch.setattr(httpx, "stream", stream)
+    for bad in ("http://video.twimg.com/a.mp4", "https://127.0.0.1/a.mp4", "file:///etc/passwd"):
+        with pytest.raises(xvideo.Refused):
+            xvideo.download(bad, tmp_path / "in.mp4")
+    assert fetched == []
+    assert xvideo.download("https://video.twimg.com/a/hop.mp4", tmp_path / "in.mp4") == 10
+    assert fetched[-1] == "https://video.twimg.com/vid/ok.mp4"
+    with pytest.raises(xvideo.Refused):
+        xvideo.download("https://video.twimg.com/a/away.mp4", tmp_path / "in.mp4")
+    assert not any("10.0.0.5" in u for u in fetched)
+    with pytest.raises(RuntimeError) as loop:   # a loop on X's own host is a failure to retry, not an article
+        xvideo.download("https://video.twimg.com/a/loop.mp4", tmp_path / "in.mp4")
+    assert not isinstance(loop.value, xvideo.NotRetried)
