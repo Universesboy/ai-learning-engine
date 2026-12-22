@@ -28,8 +28,9 @@ _claims: list["_Claim"] = []
 
 
 class _Claim:
-    """nbytes promised to a job that writes into `folder` (its own temp folder): bytes it has written there since
-    the claim was made are already out of the disk's free space, so they no longer count."""
+    """nbytes promised to a job that writes into `folder`, a folder only this job writes to (its own temp folder):
+    bytes it has written there since the claim was made are already out of the disk's free space, so they no longer
+    count. Another writer in the same folder would shrink this claim, so the folder must be private to the job."""
 
     def __init__(self, nbytes: int, folder: Path):
         self.nbytes, self.folder = nbytes, folder
@@ -46,7 +47,10 @@ def _size(folder: Path) -> int:
         for p in Path(folder).rglob("*"):
             try:
                 if p.is_file():
-                    total += p.stat().st_size
+                    st = p.stat()
+                    # blocks the file holds on the disk, what disk_usage counts: rclone preallocates the whole
+                    # destination (fallocate) before the data arrives, so st_size would lag behind `free`
+                    total += max(st.st_size, getattr(st, "st_blocks", 0) * 512)
             except OSError:
                 pass   # removed meanwhile
     except OSError:
@@ -74,14 +78,18 @@ def claimed() -> int:
 
 @contextmanager
 def claim(nbytes: int, folder: Path, *others: Path):
-    """Holds nbytes of room for work that writes into `folder` for as long as the block runs; raises NoRoom first
+    """Holds nbytes of room for work that writes into `folder` (private to it, see _Claim) for as long as the block
+    runs; raises NoRoom first
     when the disks of folder and `others` cannot spare it (counting what other running work has yet to write)."""
     usages = [shutil.disk_usage(existing(f)) for f in (folder, *others)]
     if nbytes > min(u.total for u in usages) - RESERVE:
         raise NoRoom(f"文件太大（需要 {nbytes >> 20} MB 临时空间），这台机器的磁盘放不下")
     with _lock:
+        # outstanding first, free second: bytes written in between then count twice (refuses a little early)
+        # instead of not at all
+        pending = sum(c.outstanding() for c in _claims)
         usages = [shutil.disk_usage(existing(f)) for f in (folder, *others)]
-        room = min(u.free for u in usages) - RESERVE - sum(c.outstanding() for c in _claims)
+        room = min(u.free for u in usages) - RESERVE - pending
         if nbytes > room:
             raise NoRoom(f"磁盘空间不够：需要 {nbytes >> 20} MB，现在最多能用 {max(0, room) >> 20} MB，稍后再试")
         mine = _Claim(nbytes, folder)

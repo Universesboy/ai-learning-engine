@@ -53,18 +53,19 @@ def test_bytes_a_job_has_written_are_not_counted_twice(monkeypatch, tmp_path):
     """Review 12-22: the written part of a claim is already out of `free`; counting the claim too refused work
     that fits (a 2000 MB faststart blocked a 1500 MB 自动字幕 with almost 2 GB to spare)."""
     monkeypatch.setattr(disk, "RESERVE", 0)
-    free = {"b": 1000}
-    monkeypatch.setattr(disk.shutil, "disk_usage", lambda _p: Usage(2000, 2000 - free["b"], free["b"]))
+    B = 4096   # whole disk blocks: the claim counts blocks the files hold
+    free = {"b": 1000 * B}
+    monkeypatch.setattr(disk.shutil, "disk_usage", lambda _p: Usage(2000 * B, 2000 * B - free["b"], free["b"]))
     job = tmp_path / "job"
     job.mkdir()
-    with disk.claim(600, job):
-        (job / "download").write_bytes(b"x" * 400)   # the job writes 400 of its 600
-        free["b"] -= 400
-        assert disk.claimed() == 200
-        with disk.claim(400, tmp_path / "other"):   # 600 free - 200 still to come = 400: fits
+    with disk.claim(600 * B, job):
+        (job / "download").write_bytes(b"x" * 400 * B)   # the job writes 400 of its 600
+        free["b"] -= 400 * B
+        assert disk.claimed() == 200 * B
+        with disk.claim(400 * B, tmp_path / "other"):   # 600 free - 200 still to come = 400: fits
             pass
         with pytest.raises(disk.NoRoom):
-            with disk.claim(401, tmp_path / "other"):
+            with disk.claim(400 * B + 1, tmp_path / "other"):
                 pass
 
 

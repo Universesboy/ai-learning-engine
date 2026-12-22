@@ -111,8 +111,8 @@ def run(con, book_id: int, *, fetch=fetch_audio, splitter=split, whisper=whisper
             tmp_p = Path(tmp)
             with fetch(ep, tmp_p) as audio:
                 pieces = splitter(audio, tmp_p)
-                if audio.parent == tmp_p:
-                    audio.unlink(missing_ok=True)   # only the small pieces stay on disk from here on
+            if audio.parent == tmp_p:
+                audio.unlink(missing_ok=True)   # only the small pieces stay on disk from here on
             if not pieces:
                 raise RuntimeError("音频里没有可转写的内容")
             results, offset = [], 0.0

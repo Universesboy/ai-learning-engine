@@ -215,7 +215,8 @@ def room_for(*folders: Path | None) -> int:
 def _free(*folders: Path | None) -> int:
     """Free bytes on the fullest of these disks, less what faststart or 自动字幕 have claimed for files they are
     fetching right now (disk.claim); a folder not made yet counts as the disk of its nearest parent."""
-    return min(shutil.disk_usage(_existing(f)).free for f in folders if f is not None) - disk.claimed()
+    pending = disk.claimed()   # first: a byte written meanwhile then counts twice rather than not at all
+    return min(shutil.disk_usage(_existing(f)).free for f in folders if f is not None) - pending
 
 
 def _existing(f: Path) -> Path:
