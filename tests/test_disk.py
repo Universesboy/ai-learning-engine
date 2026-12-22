@@ -49,6 +49,25 @@ def test_claim_counts_what_running_work_has_claimed(small_disk, tmp_path):
         pass
 
 
+def test_bytes_a_job_has_written_are_not_counted_twice(monkeypatch, tmp_path):
+    """Review 12-22: the written part of a claim is already out of `free`; counting the claim too refused work
+    that fits (a 2000 MB faststart blocked a 1500 MB 自动字幕 with almost 2 GB to spare)."""
+    monkeypatch.setattr(disk, "RESERVE", 0)
+    free = {"b": 1000}
+    monkeypatch.setattr(disk.shutil, "disk_usage", lambda _p: Usage(2000, 2000 - free["b"], free["b"]))
+    job = tmp_path / "job"
+    job.mkdir()
+    with disk.claim(600, job):
+        (job / "download").write_bytes(b"x" * 400)   # the job writes 400 of its 600
+        free["b"] -= 400
+        assert disk.claimed() == 200
+        with disk.claim(400, tmp_path / "other"):   # 600 free - 200 still to come = 400: fits
+            pass
+        with pytest.raises(disk.NoRoom):
+            with disk.claim(401, tmp_path / "other"):
+                pass
+
+
 def test_a_file_too_big_for_the_empty_disk_says_so(small_disk, tmp_path):
     with pytest.raises(disk.NoRoom, match="磁盘放不下"):
         with disk.claim(950 * MB, tmp_path):
@@ -141,12 +160,17 @@ def test_every_r2_download_goes_through_disk():
     """`rclone copyto r2:… <local>` copies a whole object onto the disk: only disk.r2_download may do that, after
     claiming the room. (Uploads, copyto <local> r2:…, are fine anywhere.)"""
     root = Path(disk.__file__).parent
-    offenders = [f"{p.relative_to(root.parent)}:{n}" for p in sorted(root.rglob("*.py")) if p.name != "disk.py"
-                 for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1) if R2_DOWNLOAD.search(line)]
+    offenders = []
+    for p in sorted(root.rglob("*.py")):
+        if p.name != "disk.py":
+            text = p.read_text(encoding="utf-8")   # whole text: a call split over lines is caught too
+            offenders += [f"{p.relative_to(root.parent)}:{text.count(chr(10), 0, m.start()) + 1}"
+                          for m in R2_DOWNLOAD.finditer(text)]
     assert offenders == [], "download from R2 with disk.r2_download so the disk keeps room: " + ", ".join(offenders)
     # and the pattern does catch the old way
     assert R2_DOWNLOAD.search('rclone("copyto", _remote(bucket, key), str(src))')
     assert R2_DOWNLOAD.search('["rclone", "copyto", f"r2:{bucket}/{key}", str(out)]')
+    assert R2_DOWNLOAD.search('rclone(\n    "copyto",\n    _remote(bucket, key), str(src))')
     assert not R2_DOWNLOAD.search('rclone("copyto", str(dst), _remote(bucket, key))')
 
 

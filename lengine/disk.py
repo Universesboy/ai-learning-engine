@@ -8,7 +8,9 @@ or faststart and 自动字幕 at the same time, could fill the disk; a full disk
 Every whole-file download from R2 goes through r2_download() (tests/test_disk.py checks that no other module runs
 `rclone copyto r2:… <local>`). It asks R2 for the size first and claims the room before writing a byte. Claims made
 by work still running in this process count as used, so two jobs that each fit alone cannot both start when
-together they would not. A refused job raises NoRoom with a message the learner can read; nothing is written.
+together they would not. Only the part of a claim not written yet counts: what a job has already written to its own
+folder is gone from the disk's free space, and counting it in the claim too would refuse work that fits.
+A refused job raises NoRoom with a message the learner can read; nothing is written.
 """
 from __future__ import annotations
 
@@ -22,7 +24,34 @@ from pathlib import Path
 RESERVE = 1024 ** 3   # left free for the database, its Litestream copy and the books
 
 _lock = threading.Lock()
-_claimed = 0
+_claims: list["_Claim"] = []
+
+
+class _Claim:
+    """nbytes promised to a job that writes into `folder` (its own temp folder): bytes it has written there since
+    the claim was made are already out of the disk's free space, so they no longer count."""
+
+    def __init__(self, nbytes: int, folder: Path):
+        self.nbytes, self.folder = nbytes, folder
+        self.start = _size(folder)
+
+    def outstanding(self) -> int:
+        return max(0, self.nbytes - max(0, _size(self.folder) - self.start))
+
+
+def _size(folder: Path) -> int:
+    """Bytes in the files under folder (0 when it does not exist yet)."""
+    total = 0
+    try:
+        for p in Path(folder).rglob("*"):
+            try:
+                if p.is_file():
+                    total += p.stat().st_size
+            except OSError:
+                pass   # removed meanwhile
+    except OSError:
+        pass
+    return total
 
 
 class NoRoom(RuntimeError):
@@ -38,28 +67,30 @@ def existing(f: Path) -> Path:
 
 
 def claimed() -> int:
-    """Bytes promised to downloads that are running in this process."""
-    return _claimed
+    """Bytes promised to downloads running in this process and not written yet."""
+    with _lock:
+        return sum(c.outstanding() for c in _claims)
 
 
 @contextmanager
-def claim(nbytes: int, *folders: Path):
-    """Holds nbytes of room on the disks of these folders for as long as the block runs; raises NoRoom first when
-    they cannot spare it (counting what other running work has claimed)."""
-    global _claimed
-    usages = [shutil.disk_usage(existing(f)) for f in folders]
+def claim(nbytes: int, folder: Path, *others: Path):
+    """Holds nbytes of room for work that writes into `folder` for as long as the block runs; raises NoRoom first
+    when the disks of folder and `others` cannot spare it (counting what other running work has yet to write)."""
+    usages = [shutil.disk_usage(existing(f)) for f in (folder, *others)]
     if nbytes > min(u.total for u in usages) - RESERVE:
         raise NoRoom(f"文件太大（需要 {nbytes >> 20} MB 临时空间），这台机器的磁盘放不下")
     with _lock:
-        room = min(u.free for u in usages) - RESERVE - _claimed
+        usages = [shutil.disk_usage(existing(f)) for f in (folder, *others)]
+        room = min(u.free for u in usages) - RESERVE - sum(c.outstanding() for c in _claims)
         if nbytes > room:
             raise NoRoom(f"磁盘空间不够：需要 {nbytes >> 20} MB，现在最多能用 {max(0, room) >> 20} MB，稍后再试")
-        _claimed += nbytes
+        mine = _Claim(nbytes, folder)
+        _claims.append(mine)
     try:
         yield
     finally:
         with _lock:
-            _claimed -= nbytes
+            _claims.remove(mine)
 
 
 def _rclone(*args: str, timeout: int = 1800) -> bytes:
