@@ -20,9 +20,10 @@ import os
 import subprocess
 import tempfile
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 
-from . import media
+from . import disk, media
 from .llm import WHISPER_MODEL, cost_usd
 
 PIECE_SECONDS = 300
@@ -44,16 +45,19 @@ def is_running(book_id: int) -> bool:
     return book_id in _running
 
 
-def fetch_audio(ep: dict, dest: Path) -> Path:
+@contextmanager
+def fetch_audio(ep: dict, dest: Path):
+    """The episode's audio as a local file, for as long as the block runs. Online the whole object is copied from R2
+    into dest, once the disk has room for it (disk.r2_download; a video upload can be gigabytes)."""
     if ep.get("media_path") and Path(ep["media_path"]).is_file():
-        return Path(ep["media_path"])
+        yield Path(ep["media_path"])
+        return
     bucket = os.environ.get("R2_BUCKET")
     if not (bucket and ep.get("media_key")):
         raise RuntimeError("找不到这一集的音频文件")
     out = dest / ("audio" + Path(ep["media_key"]).suffix)
-    subprocess.run(["rclone", "copyto", f"r2:{bucket}/{media.MEDIA_PREFIX}{ep['media_key']}", str(out)],
-                   check=True, capture_output=True, timeout=1800)
-    return out
+    with disk.r2_download(f"r2:{bucket}/{media.MEDIA_PREFIX}{ep['media_key']}", out):
+        yield out
 
 
 def split(audio: Path, dest: Path, piece: int = PIECE_SECONDS) -> list[Path]:
@@ -105,8 +109,10 @@ def run(con, book_id: int, *, fetch=fetch_audio, splitter=split, whisper=whisper
     try:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_p = Path(tmp)
-            audio = fetch(ep, tmp_p)
-            pieces = splitter(audio, tmp_p)
+            with fetch(ep, tmp_p) as audio:
+                pieces = splitter(audio, tmp_p)
+                if audio.parent == tmp_p:
+                    audio.unlink(missing_ok=True)   # only the small pieces stay on disk from here on
             if not pieces:
                 raise RuntimeError("音频里没有可转写的内容")
             results, offset = [], 0.0

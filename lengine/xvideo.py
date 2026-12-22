@@ -29,7 +29,7 @@ from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import articles, media
+from . import articles, disk, media
 
 MAX_SIDE = 720             # 720p: charts and slides stay readable, about 1 GB per hour of video
 MAX_BYTES = 4 * 1024 ** 3  # one post's video; X allows up to 4 hours at 1080p for Premium accounts
@@ -213,8 +213,9 @@ def room_for(*folders: Path | None) -> int:
 
 
 def _free(*folders: Path | None) -> int:
-    """Free bytes on the fullest of these disks; a folder not made yet counts as the disk of its nearest parent."""
-    return min(shutil.disk_usage(_existing(f)).free for f in folders if f is not None)
+    """Free bytes on the fullest of these disks, less what faststart or 自动字幕 have claimed for files they are
+    fetching right now (disk.claim); a folder not made yet counts as the disk of its nearest parent."""
+    return min(shutil.disk_usage(_existing(f)).free for f in folders if f is not None) - disk.claimed()
 
 
 def _existing(f: Path) -> Path:

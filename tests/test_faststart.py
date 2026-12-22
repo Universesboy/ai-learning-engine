@@ -1,4 +1,5 @@
 """Faststart: uploaded MP4/M4A files with the index (moov) at the end get it moved to the front, losslessly."""
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -47,6 +48,8 @@ def test_fix_writes_a_faststart_copy_under_a_new_key_and_keeps_the_original(tmp_
         return remote / path.split("/", 1)[1] if path.startswith("r2:") else Path(path)
 
     def fake_rclone(cmd, a, b, timeout=0):
+        if cmd == "size":   # disk.r2_size: `rclone size --json r2:…`
+            return json.dumps({"count": 1, "bytes": local(b).stat().st_size}).encode()
         assert cmd == "copyto"
         dst = local(b)
         dst.parent.mkdir(parents=True, exist_ok=True)
