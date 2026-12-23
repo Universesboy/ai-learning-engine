@@ -22,7 +22,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-from . import media
+from . import disk, media
 
 EXTENSIONS = {".m4a", ".mp4", ".m4v", ".mov"}
 HEAD_BYTES = 256 * 1024
@@ -110,19 +110,20 @@ def fix(key: str, *, bucket: str | None = None, head=read_head, rclone=_rclone, 
     target = new_key(key)
     with tempfile.TemporaryDirectory(prefix="faststart-") as tmp:
         src, dst = Path(tmp) / f"in{Path(key).suffix}", Path(tmp) / f"out{Path(key).suffix}"
-        rclone("copyto", _remote(bucket, media.MEDIA_PREFIX + key), str(src))
-        remuxer(src, dst)
-        with dst.open("rb") as f:
-            remuxed_head = f.read(HEAD_BYTES)
-        if moov_first(remuxed_head) is not True:
-            raise RuntimeError("重新封装后索引仍不在文件开头")
-        a, b = duration(src), duration(dst)
-        if a and abs(a - b) > 1.0:
-            raise RuntimeError(f"重新封装后时长不一致（{a:.1f}s → {b:.1f}s）")
-        # moving the index (and dropping padding) changes the size a little; a big change means the copy lost data
-        if abs(dst.stat().st_size - src.stat().st_size) > max(1024 * 1024, src.stat().st_size // 50):
-            raise RuntimeError(f"重新封装后大小变化过大（{src.stat().st_size} → {dst.stat().st_size} 字节）")
-        rclone("copyto", str(dst), _remote(bucket, media.MEDIA_PREFIX + target))
+        # the file is on disk twice (download + remuxed copy) until the copy is stored: room for both, or NoRoom
+        with disk.r2_download(_remote(bucket, media.MEDIA_PREFIX + key), src, copies=2, rclone=rclone):
+            remuxer(src, dst)
+            with dst.open("rb") as f:
+                remuxed_head = f.read(HEAD_BYTES)
+            if moov_first(remuxed_head) is not True:
+                raise RuntimeError("重新封装后索引仍不在文件开头")
+            a, b = duration(src), duration(dst)
+            if a and abs(a - b) > 1.0:
+                raise RuntimeError(f"重新封装后时长不一致（{a:.1f}s → {b:.1f}s）")
+            # moving the index (and dropping padding) changes the size a little; a big change means the copy lost data
+            if abs(dst.stat().st_size - src.stat().st_size) > max(1024 * 1024, src.stat().st_size // 50):
+                raise RuntimeError(f"重新封装后大小变化过大（{src.stat().st_size} → {dst.stat().st_size} 字节）")
+            rclone("copyto", str(dst), _remote(bucket, media.MEDIA_PREFIX + target))
     return target
 
 

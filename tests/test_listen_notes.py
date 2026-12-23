@@ -2,6 +2,8 @@
 automatic subtitles. No network, no model: the sites and the speech-to-text endpoint are faked."""
 import sqlite3
 
+from contextlib import nullcontext
+
 import pytest
 
 from lengine import db, media, notes, transcribe
@@ -160,7 +162,7 @@ def test_auto_subtitles_from_speech_to_text_pieces(tmp_path, monkeypatch):
         if isinstance(a, Exception):
             raise a
         return a
-    transcribe.run(api.con, bid, fetch=lambda ep, d: tmp_path / "a.m4a", splitter=lambda a, d: pieces,
+    transcribe.run(api.con, bid, fetch=lambda ep, d: nullcontext(tmp_path / "a.m4a"), splitter=lambda a, d: pieces,
                    whisper=whisper, duration=lambda p: 300.0)
     ep = c.get(f"/api/media/{bid}").json()
     assert ep["episode"]["transcript_status"] == "ready" and "AI 语音识别" in ep["episode"]["media_note"]
@@ -170,7 +172,7 @@ def test_auto_subtitles_from_speech_to_text_pieces(tmp_path, monkeypatch):
     # a failure is recorded on the episode
     bid2 = media.import_episode(api.con, {"source_type": "podcast", "external_id": "t2", "title": "坏", "media_key": "upload/t2.m4a"}, None)["book_id"]
     with pytest.raises(RuntimeError):
-        transcribe.run(api.con, bid2, fetch=lambda ep, d: tmp_path / "a.m4a", splitter=lambda a, d: [],
+        transcribe.run(api.con, bid2, fetch=lambda ep, d: nullcontext(tmp_path / "a.m4a"), splitter=lambda a, d: [],
                        whisper=whisper, duration=lambda p: 1.0)
     tr = c.get(f"/api/media/{bid2}").json()["transcribe"]
     assert tr["status"] == "failed" and "没有可转写" in tr["error"]

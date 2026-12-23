@@ -3,6 +3,8 @@ video becoming articles, idempotent re-runs, the background queue and subtitles 
 No network: FxTwitter / vxtwitter, the download, ffmpeg and R2 are faked."""
 import time
 
+from contextlib import nullcontext
+
 import pytest
 
 from lengine import media, transcribe, xvideo
@@ -159,7 +161,7 @@ def test_the_queue_imports_a_list_in_the_background_and_subtitles_in_the_spoken_
         return {"segments": [{"start": 0.0, "end": 4.0, "text": "HIMS is down 80% from the highs."}]}
 
     def transcriber(con, bid):
-        return transcribe.run_here(con, bid, fetch=lambda ep, d: tmp_path / "a.mp4", splitter=lambda a, d: [tmp_path / "p.mp3"],
+        return transcribe.run_here(con, bid, fetch=lambda ep, d: nullcontext(tmp_path / "a.mp4"), splitter=lambda a, d: [tmp_path / "p.mp3"],
                                    whisper=whisper, duration=lambda p: 381.2)
     (tmp_path / "p.mp3").write_bytes(b"mp3")
     xvideo.enqueue(api.con, [PID, PID, "2131447519343251555"], data_dir=api.DATA, uploads=api.UPLOADS,
