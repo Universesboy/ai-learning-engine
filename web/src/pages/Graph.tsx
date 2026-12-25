@@ -41,7 +41,7 @@ function buildGraph(d: GraphData, view: View, types: Set<string>, books: Set<num
       const cx = Math.cos((2 * Math.PI * bi) / nb) * 60, cy = Math.sin((2 * Math.PI * bi) / nb) * 60
       list.forEach((c, i) => g.addNode(`ch${c.id}`, {
         x: cx + Math.cos((2 * Math.PI * i) / list.length) * 20, y: cy + Math.sin((2 * Math.PI * i) / list.length) * 20,
-        size: 4 + Math.sqrt(c.concepts) * 1.6, label: short(bookTitle(c.title), 18),
+        size: 4 + Math.sqrt(c.concepts) * 1.6, label: short(c.title, 18),
         color: bookColor(bid), kind: 'chapter', ref: c.id,
       }))
       bi++

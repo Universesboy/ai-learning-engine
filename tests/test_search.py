@@ -26,7 +26,7 @@ def test_names_puts_the_closest_name_first_and_reads_traditional():
     assert r["concepts"]["items"][0]["book_title"] == "安全边际"
     assert [b["id"] for b in search.names(con, "卡拉曼 边际")["books"]["items"]] == [exact]   # words may be in author and title
     assert search.names(con, "%")["books"]["total"] == 1                                       # not a wildcard
-    assert all(g == {"items": [], "total": 0} for g in search.names(con, "   ").values())
+    assert all(v == {"items": [], "total": 0} for k, v in search.names(con, "   ").items() if k != "q")
 
 
 def test_names_finds_episodes_and_own_words_once(short_pages):  # noqa: F811
@@ -63,8 +63,11 @@ def test_removed_articles_are_not_found():
     con.execute("INSERT INTO article_meta(book_id) VALUES (?)", (a,))
     _chunk(con, a, 1, "复利思维讲的是时间")
     assert search.names(con, "复利")["articles"]["total"] == 1 and search.text(con, "复利思维")["passages"]
+    con.execute("INSERT INTO concepts(book_id, key, name, kind, form) VALUES (?,'k','复利','concept','text')", (a,))
+    assert search.names(con, "复利")["concepts"]["total"] == 1
     con.execute("UPDATE article_meta SET deleted_at=datetime('now') WHERE book_id=?", (a,))
-    assert search.names(con, "复利")["articles"]["total"] == 0 and not search.text(con, "复利思维")["passages"]
+    gone = search.names(con, "复利")
+    assert gone["articles"]["total"] == gone["concepts"]["total"] == 0 and not search.text(con, "复利思维")["passages"]
 
 
 def test_routes_answer_and_records_can_be_searched_by_words_alone(tmp_path, monkeypatch):

@@ -281,6 +281,9 @@ export default function Episode({ type }: { type: SourceType }) {
   useEffect(() => { try { localStorage.setItem('cue-script', simplified ? 'simp' : 'orig') } catch { /* private mode */ } }, [simplified])
   useEffect(() => { try { localStorage.setItem(PAUSE_KEY, pauseOnNote ? 'yes' : 'no') } catch { /* private mode */ } }, [pauseOnNote])
   const tParam = params.get('t')
+  const chosen = (location.state as { find?: number } | null)?.find
+  const find = useRef(chosen)      // a search hit was chosen, maybe the same ?t= again: seek again (kept when other replaces drop the state)
+  if (chosen != null) find.current = chosen
   const startAt = useMemo(() => {
     if (!d) return null
     if (tParam != null && !isNaN(Number(tParam))) return Number(tParam)
@@ -321,7 +324,7 @@ export default function Episode({ type }: { type: SourceType }) {
     const t = trackFor(autoPlay || tParam != null)
     // only a load into an empty player flips !!np.track and so runs this effect again
     if (t) { justLoaded.current = other ? null : d.episode.id; np.load(t) }
-  }, [d?.episode.id, tParam, !!np.track]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [d?.episode.id, tParam, find.current, !!np.track]) // eslint-disable-line react-hooks/exhaustive-deps
   const cuesRef = useRef(d?.cues ?? [])
   cuesRef.current = d?.cues ?? []
   const endedRef = useRef<() => void>(() => {})

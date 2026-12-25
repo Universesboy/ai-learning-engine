@@ -57,7 +57,8 @@ def _best(found: list[dict], variants: list[str], limit: int, key: str = "title"
 def names(con, q: str, limit: int = 6) -> dict:
     variants = _variants(q)
     empty = {"items": [], "total": 0}
-    out = {k: dict(empty) for k in ("books", "articles", "episodes", "concepts", "notes", "records")}
+    out: dict = {k: dict(empty) for k in ("books", "articles", "episodes", "concepts", "notes", "records")}
+    out["q"] = variants[-1] if variants else ""     # simplified: what the lists' own search boxes find
     if not variants:
         return out
     where, args = _where(["b.title", "b.author"], variants)
@@ -74,7 +75,7 @@ def names(con, q: str, limit: int = 6) -> dict:
     where, args = _where(["c.name"], variants)
     out["concepts"] = _best(rows(con.execute(
         "SELECT c.id, c.name, c.summary, b.title AS book_title FROM concepts c JOIN books b ON b.id=c.book_id "
-        f"WHERE {where} ORDER BY c.importance DESC, c.id", args)), variants, limit, "name")
+        f"LEFT JOIN article_meta m ON m.book_id=b.id WHERE m.deleted_at IS NULL AND {where} ORDER BY c.importance DESC, c.id", args)), variants, limit, "name")
     # own words: what was marked while reading, then what was written down elsewhere
     marks, own = {}, {}
     for v in variants:
@@ -125,15 +126,15 @@ def text(con, q: str, limit: int = 8) -> dict:
     if not variants or len(variants[0].replace(" ", "")) < 2:
         return out
     terms = [t for v in variants for t in _terms(v)]
-    seen: set[int] = set()
+    seen: set[tuple[int, int]] = set()           # one hit per page: another on it would open the same place
     per: dict[int, int] = {}
     for v in variants:
         for r in _passages(con, v):
             spoken = r["source_type"] in ("podcast", "video")
             group = out["moments" if spoken else "passages"]
-            if r["id"] in seen or len(group) >= limit or per.get(r["book_id"], 0) >= PER_SOURCE or (spoken and r["t_start"] is None):
+            if (r["book_id"], r["page"]) in seen or len(group) >= limit or per.get(r["book_id"], 0) >= PER_SOURCE or (spoken and r["t_start"] is None):
                 continue
-            seen.add(r["id"])
+            seen.add((r["book_id"], r["page"]))
             per[r["book_id"]] = per.get(r["book_id"], 0) + 1
             snippet, hit = _snippet(con.execute("SELECT text FROM chunks WHERE id=?", (r["id"],)).fetchone()[0], terms)
             group.append({"book_id": r["book_id"], "title": r["title"], "source_type": r["source_type"], "snippet": snippet}

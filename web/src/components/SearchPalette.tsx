@@ -1,11 +1,12 @@
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { api, ApiError } from '../api'
 import { SourceType, fmtDuration, fmtTime, sourceLink } from '../media'
 import { AnnKind, KIND_LABEL } from '../reader/annotations'
 import { isSearchKey, registerSearch } from '../search'
 import { bookTitle } from '../title'
 import { AWAKE_EVENT } from '../wake'
+import WakeBanner from './WakeBanner'
 import { recordHref } from './Records'
 import { Icon } from './ui'
 
@@ -18,6 +19,8 @@ interface Group<T> { items: T[]; total: number }
 interface Names {
   books: Group<{ id: number; title: string; author: string | null }>
   articles: Group<{ id: number; title: string; author: string | null }>
+  /** the query in the spelling most things are stored in (simplified), for links to the lists */
+  q: string
   episodes: Group<{ id: number; title: string; series: string | null; source_type: SourceType; published_at: string | null; duration_sec: number | null }>
   concepts: Group<{ id: number; name: string; summary: string | null; book_title: string }>
   records: Group<{ id: number; book_id: number | null; doc_path: string | null; source_title: string | null; kind: AnnKind; quote: string; page: number | null; text: string | null }>
@@ -27,7 +30,7 @@ interface Texts {
   moments: { book_id: number; title: string; source_type: SourceType; snippet: string; t_start: number }[]
   passages: { book_id: number; title: string; source_type: string | null; snippet: string; page: number; hit: string; format: string | null }[]
 }
-interface Hit { id: string; to: string; icon: JSX.Element; title: string; sub?: string; time?: string; reader?: boolean }
+interface Hit { id: string; to: string; icon: JSX.Element; title: string; sub?: string; time?: string; reader?: boolean; again?: boolean }
 interface Section { key: string; label: string; hits: Hit[]; all?: { to: string; label: string } }
 interface Page { to: string; label: string; icon: JSX.Element }
 
@@ -63,13 +66,13 @@ function Marked({ text, words }: { text: string; words: string[] }) {
 const join = (...parts: (string | null | undefined | false)[]) => parts.filter(Boolean).join(' · ')
 
 function sections(q: string, pages: Page[], names: Names | undefined, texts: Texts | undefined): Section[] {
-  const e = encodeURIComponent(q)
+  const e = encodeURIComponent(names?.q || q)
   const out: Section[] = []
   const add = (key: string, label: string, hits: Hit[], all?: Section['all']) => { if (hits.length) out.push({ key, label, hits, all }) }
   add('pages', '页面', pages.filter(p => !q || p.label.toLowerCase().includes(q.toLowerCase()))
     .map(p => ({ id: `p${p.to}`, to: p.to, icon: p.icon, title: p.label })))
   if (names) {
-    const more = <T,>(g: Group<T>, to: string, unit: string) => g.total > g.items.length ? { to, label: `全部 ${g.total} ${unit}` } : undefined
+    const more = <T,>(g: Group<T>, to: string, unit: string) => g.total > g.items.length ? { to, label: `全部 ${g.total >= 200 ? '200+' : g.total} ${unit}` } : undefined
     add('books', '书', names.books.items.map(b => ({ id: `b${b.id}`, to: `/library/${b.id}`, icon: Icon.library, title: bookTitle(b.title), sub: b.author ?? undefined })))
     add('concepts', '知识点', names.concepts.items.map(c => ({ id: `c${c.id}`, to: `/concept/${c.id}`, icon: Icon.graph, title: c.name, sub: join(bookTitle(c.book_title), c.summary) })))
     add('articles', '文章', names.articles.items.map(a => ({ id: `a${a.id}`, to: `/read/${a.id}`, reader: true, icon: Icon.article, title: a.title, sub: a.author ?? undefined })),
@@ -83,8 +86,8 @@ function sections(q: string, pages: Page[], names: Names | undefined, texts: Tex
       sub: join(KIND_LABEL[r.kind], bookTitle(r.source_title), r.text && r.quote) })), more(names.records, `/knowledge?q=${e}`, '条'))
   }
   if (texts) {
-    add('moments', '节目里说到', texts.moments.map((m, i) => ({ id: `m${i}`, to: sourceLink(m.source_type, m.book_id, m.t_start), icon: Icon.media, title: m.title, sub: m.snippet, time: fmtTime(m.t_start) })))
-    add('passages', '书和文章里写到', texts.passages.map((p, i) => ({ id: `t${i}`, reader: !!p.format, icon: p.source_type === 'article' ? Icon.article : Icon.library, title: bookTitle(p.title), sub: p.snippet,
+    add('moments', '节目里说到', texts.moments.map(m => ({ id: `m${m.book_id}-${m.t_start}`, again: true, to: sourceLink(m.source_type, m.book_id, m.t_start), icon: Icon.media, title: m.title, sub: m.snippet, time: fmtTime(m.t_start) })))
+    add('passages', '书和文章里写到', texts.passages.map(p => ({ id: `t${p.book_id}-${p.page}`, reader: !!p.format, icon: p.source_type === 'article' ? Icon.article : Icon.library, title: bookTitle(p.title), sub: p.snippet,
       to: p.format ? `/read/${p.book_id}?page=${p.page}${p.hit ? `&q=${encodeURIComponent(p.hit)}` : ''}` : `/library/${p.book_id}` })))
   }
   return out
@@ -92,6 +95,7 @@ function sections(q: string, pages: Page[], names: Names | undefined, texts: Tex
 
 export default function SearchPalette({ pages }: { pages: Page[] }) {
   const nav = useNavigate()
+  const { pathname } = useLocation()
   const uid = useId()
   const dialog = useRef<HTMLDialogElement>(null)
   const input = useRef<HTMLInputElement>(null)
@@ -102,7 +106,8 @@ export default function SearchPalette({ pages }: { pages: Page[] }) {
   const [tick, setTick] = useState(0)
   const q = open ? text.trim().replace(/\s+/g, ' ').slice(0, 100) : ''
   const names = useAnswer<Names>('/search', q, 120, tick)
-  const texts = useAnswer<Texts>('/search/text', [...q].length >= 2 ? q : '', 300, tick)
+  // a word of one or two characters is looked for by reading every passage: wait for a real pause in the typing
+  const texts = useAnswer<Texts>('/search/text', [...q].length >= 2 ? q : '', q.split(' ').some(w => [...w].length < 3) ? 450 : 300, tick)
 
   const show = useCallback(() => {
     if (!dialog.current?.open) dialog.current?.showModal()
@@ -122,12 +127,16 @@ export default function SearchPalette({ pages }: { pages: Page[] }) {
   }, [show])
 
   const words = useMemo(() => q.split(' ').filter(Boolean), [q])
-  const shown = useMemo(() => sections(q, pages, q ? names.got?.data : undefined, q ? texts.got?.data : undefined), [q, pages, names.got, texts.got])
+  // rows of one query only: the last one's stay up until the first answer to this one, then all of them go
+  const of = names.got?.q === q || texts.got?.q === q ? q : names.got?.q
+  const old = !!q && of !== q
+  const shown = useMemo(() => sections(q, pages, q && names.got?.q === of ? names.got?.data : undefined, q && texts.got?.q === of ? texts.got?.data : undefined),
+    [q, of, pages, names.got, texts.got])
   const hits = shown.flatMap(s => s.hits)
   const current = hits.find(h => h.id === at) ?? hits[0]
   useEffect(() => { setAt(null); list.current?.scrollTo(0, 0) }, [q])
 
-  const stateFor = (h: Hit) => (h.reader ? { back: true, find: Date.now() } : undefined)
+  const stateFor = (h: Hit) => (h.reader ? { back: true, find: Date.now() } : h.again ? { find: Date.now() } : undefined)
   const go = (h: Hit) => { close(); nav(h.to, { state: stateFor(h) }) }
   const move = (by: number) => {
     if (!hits.length) return
@@ -140,8 +149,7 @@ export default function SearchPalette({ pages }: { pages: Page[] }) {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return // Enter and arrows belong to the Chinese input method
     if (e.key === 'ArrowDown') { e.preventDefault(); move(1) }
     else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1) }
-    // the rows of an older query are still up while the new ones load: Enter must not open one of them
-    else if (e.key === 'Enter' && e.target === input.current) { e.preventDefault(); if (current && !names.busy) go(current) }
+    else if (e.key === 'Enter' && e.target === input.current) { e.preventDefault(); if (current && (!old || current.id.startsWith('p/'))) go(current) }   // not a row of the query before
   }
   const error = names.error ?? texts.error
   const busy = names.busy || texts.busy
@@ -158,7 +166,7 @@ export default function SearchPalette({ pages }: { pages: Page[] }) {
           <button className="btn small ghost" onClick={close}>关闭</button>
         </div>
         <div ref={list} className="sb-list">
-          <div id={`${uid}list`} role="listbox" aria-label="搜索结果" className={names.busy && names.got ? 'sb-old' : undefined}>
+          <div id={`${uid}list`} role="listbox" aria-label="搜索结果" className={old && names.got ? 'sb-old' : undefined}>
             {shown.map(s => (
               <div key={s.key} role="group" aria-labelledby={`${uid}${s.key}`}>
                 <div className="sb-group"><span id={`${uid}${s.key}`}>{q || s.key !== 'pages' ? s.label : '去哪里'}</span>
@@ -175,6 +183,7 @@ export default function SearchPalette({ pages }: { pages: Page[] }) {
               </div>
             ))}
           </div>
+          {error?.waking && pathname.startsWith('/read/') && <WakeBanner />}   {/* the reader has none of its own, and it is what notices the app is up */}
           <p className="sb-status faint" role="status">
             {error ? (error.waking ? '服务器正在唤醒，好了会自动接着搜。' : <>{error.message} <button className="btn small ghost" onClick={() => setTick(t => t + 1)}>再试一次</button></>)
               : busy ? (names.busy ? '正在找……' : '正在正文和字幕里找……')
