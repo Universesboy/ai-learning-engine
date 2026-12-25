@@ -170,6 +170,29 @@ def _mastery_trend(con, days: int = 30) -> list[dict]:
     return out
 
 
+def _feed(con: sqlite3.Connection) -> dict:
+    """What 今天 offers to pick up again: episodes in progress, what came in lately, the text being read and the
+    articles not read yet. Small on purpose: the page used to load every episode to find these few."""
+    ep = ("SELECT b.id, b.title, b.series, b.source_type kind, b.duration_sec, b.published_at, b.created_at, p.position_sec, p.updated_at listened_at "
+          "FROM books b LEFT JOIN playback p ON p.book_id=b.id WHERE b.source_type IN ('podcast','video') ")
+    listening = rows(con.execute(ep + "AND p.completed_at IS NULL AND p.position_sec > 5 ORDER BY p.updated_at DESC LIMIT 3"))
+    for e in listening:
+        e["listened"] = round(min(1.0, e["position_sec"] / e["duration_sec"]), 3) if e["duration_sec"] else None
+    # an import can bring in years of old episodes at once: within one day of arrival the latest published come first
+    fresh = rows(con.execute(ep + "AND p.book_id IS NULL ORDER BY date(b.created_at) DESC, b.published_at DESC, b.id DESC LIMIT 5"))
+    reading = con.execute(
+        "SELECT b.id, b.title, b.source_type kind, r.progression, r.updated_at FROM reading_state r JOIN books b ON b.id=r.book_id "
+        "LEFT JOIN article_meta m ON m.book_id=b.id WHERE r.finished_at IS NULL AND r.progression > 0 AND m.deleted_at IS NULL "
+        "AND coalesce(m.status, 'reading') NOT IN ('read', 'practiced') ORDER BY r.updated_at DESC LIMIT 1").fetchone()
+    unread = ("FROM article_meta m JOIN books b ON b.id=m.book_id WHERE b.source_type='article' AND m.status='unread' AND m.deleted_at IS NULL")
+    return {
+        "listening": listening, "fresh": fresh, "reading": dict(reading) if reading else None,
+        "unread_count": con.execute("SELECT count(*) " + unread).fetchone()[0],
+        "unread": rows(con.execute("SELECT b.id, b.title, b.author, b.created_at, substr(m.conclusion, 1, 160) conclusion " + unread +
+                                   " ORDER BY coalesce(m.collected_on, date(b.created_at)) DESC, b.id DESC LIMIT 4")),
+    }
+
+
 def overview(con: sqlite3.Connection, now: datetime | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
     due_cut = _end_of_today(now).isoformat()
@@ -207,6 +230,7 @@ def overview(con: sqlite3.Connection, now: datetime | None = None) -> dict:
         "weak": [{**{k: c[k] for k in ("id", "name", "book_id", "status", "mastery", "can_apply")},
                   "book": titles.get(c["book_id"])} for c in weak],
         "recent": recent, "learning": learning[:4], "books": lib[:4], "trend": trend, "usage": _usage(con),
+        "feed": _feed(con),
         "needs_repair": sum(b["needs_repair"] for b in lib),   # the repair banner works on the bookshelf
     }
 

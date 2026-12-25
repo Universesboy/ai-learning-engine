@@ -6,6 +6,7 @@ import { ThemePref, useTheme } from './hooks'
 import Overview from './pages/Overview'
 import Library from './pages/Library'
 import WakeBanner from './components/WakeBanner'
+import { ScrollManager, usePageTitle } from './nav'
 
 const BookDetail = lazy(() => import('./pages/BookDetail'))
 const ConceptPage = lazy(() => import('./pages/ConceptPage'))
@@ -127,11 +128,14 @@ function Side({ pathname }: { pathname: string }) {
 
 /** The player outlives every page (NowPlaying.tsx): a podcast or video goes on in the mini player while you browse. */
 export default function App() {
-  return <NowPlayingProvider><Pages /></NowPlayingProvider>
+  return <NowPlayingProvider><ScrollManager /><Pages /></NowPlayingProvider>
 }
 
 function Pages() {
   const { pathname } = useLocation()
+  // pages about one thing (a book, an episode, a concept) then put its own name there once it has loaded
+  usePageTitle(pathname.startsWith('/playlists') ? '播放列表' : pathname.startsWith('/archive') ? '阅读档案'
+    : pathname === '/' ? null : NAV.flatMap(g => g.items).find(n => isOn(n, pathname))?.label)
   // the reader takes the whole screen: no sidebar, no tab bar
   if (pathname.startsWith('/read/')) return (
     <Suspense fallback={<div className="rd-boot" />}>

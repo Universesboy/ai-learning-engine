@@ -3,7 +3,7 @@ import { Icon } from './ui'
 import { Ep, SOURCE_LABEL, fmtTime, seriesTone, sourceLink } from '../media'
 
 /** Square tile standing in for cover art: the category's first two characters on its colour. */
-export function EpTile({ e, size = 48 }: { e: Ep; size?: number }) {
+export function EpTile({ e, size = 48 }: { e: Pick<Ep, 'series' | 'kind'>; size?: number }) {
   const label = (e.series ?? SOURCE_LABEL[e.kind]).replace(/^(会员|核心会员)/, '').slice(0, 2) || SOURCE_LABEL[e.kind]
   return (
     <span className="ep-tile" style={{ ['--tone' as string]: seriesTone(e.series), width: size, height: size }} aria-hidden="true">

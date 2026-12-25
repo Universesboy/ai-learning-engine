@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { patch, post } from '../api'
 import { useApi, useMedia } from '../hooks'
+import { useTitle } from '../nav'
 import { Dot, ErrorBox, Skeleton } from '../components/ui'
 import { JobPanel } from '../components/JobPanel'
 import type { PlayerHandle } from '../components/MediaPlayer'
@@ -224,6 +225,7 @@ export default function Episode({ type }: { type: SourceType }) {
   const { id } = useParams()
   const [params, setParams] = useSearchParams()
   const { data: d, error, reload } = useApi<EpisodeDetail>(`/media/${id}`)
+  useTitle(d?.episode.title)
   // the player is app-wide (it keeps playing after you leave this page); this page drives it while it plays this episode
   const np = useNowPlaying()
   const mine = !!d && np.track?.episodeId === d.episode.id

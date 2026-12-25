@@ -1,3 +1,4 @@
+import { useTitle } from '../nav'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
@@ -50,7 +51,7 @@ function useMeta(id: number) {
     const load = (attempt: number) => api<ReaderMeta>(`/books/${id}/reader`).then(m => { if (!stop) setMeta(m) }).catch(e => {
       // the cloud app sleeps when idle and takes a minute to wake: retry a few times before giving up
       if (stop) return
-      if (attempt < 4 && /50[23]|Failed to fetch/.test(e.message)) window.setTimeout(() => load(attempt + 1), 4000 * (attempt + 1))
+      if (attempt < 4 && (e.status === 0 || e.status === 502 || e.status === 503)) window.setTimeout(() => load(attempt + 1), 4000 * (attempt + 1))
       else setError(e.message)
     })
     load(0)
@@ -66,6 +67,7 @@ export default function Reader() {
   const nav = useNavigate()
   const loc = useLocation()
   const { meta, error } = useMeta(bookId)
+  useTitle(meta?.book.title)
   const [prefs, setPrefs] = useReaderPrefs()
   const [panel, setPanel] = useState<Panel>(null)
   const [chrome, setChrome] = useState(true)

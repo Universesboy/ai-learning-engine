@@ -1053,3 +1053,22 @@ body:has(.np-mini:not(.away)) .main { padding-bottom: 120px; }
   .shell:has(.episode.beside) .nav-link > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .main:has(.episode.beside) { max-width: none; padding: 16px 24px; }
 }
+
+/* 今天: what to pick up again, then what came in. The grid takes two to five cards without a hole. */
+.today-queue { grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+.q-listen.calm { background: var(--bg-raised); color: var(--ink); border-color: var(--line-strong); }
+.q-listen.calm .faint, .q-listen.calm .queue-label { color: var(--ink-3); }
+.q-listen.calm .queue-icon { background: var(--accent-soft); color: var(--accent); }
+.q-listen.calm .resume-bar { background: var(--bg-sunken); }
+.q-listen.calm .resume-bar i { background: var(--accent); }
+.today-new { grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); margin-bottom: 24px; align-items: start; }
+.today-new .panel { min-width: 0; }
+.new-item .name { display: flex; flex-direction: column; gap: 3px; white-space: normal; min-width: 0; }
+.new-item .name b { font-weight: 600; font-size: 14.5px; line-height: 1.45; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.new-item .name .faint { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.today-usage { margin-top: 8px; }
+/* long lists */
+.more-rows { display: flex; justify-content: center; padding: 14px 0; }
+.hits-head { padding: 8px 0 2px; }
+.ep-search .search-hits + .search-hits { margin-top: 8px; }
+@media (max-width: 760px) { .today-queue { grid-template-columns: minmax(0, 1fr); } }

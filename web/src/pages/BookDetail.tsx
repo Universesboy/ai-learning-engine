@@ -2,6 +2,7 @@ import { Fragment, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, BookSummary, Concept, ERR_LABEL, KIND_LABEL, LEVEL_LABEL, STATUS_LABEL, STATUS_ORDER, Status, CATEGORIES, CategorySuggestion, fmtDate, patch, post, pct } from '../api'
 import { useApi } from '../hooks'
+import { useTitle } from '../nav'
 import { Cover, Dot, ErrorBox, Legend, Pill, RepairBanner, Skeleton, StatusMeter } from '../components/ui'
 import { PageLinks } from '../reader/PageLinks'
 import { JobPanel } from '../components/JobPanel'
@@ -258,6 +259,7 @@ function BookRelations({ bookId }: { bookId: number }) {
 export default function BookDetail() {
   const { id } = useParams()
   const { data: d, error, reload } = useApi<Detail>(`/books/${id}`)
+  useTitle(d?.book.title)
   const [tab, setTab] = useState<Tab>('章节结构')
   const [jobKey, setJobKey] = useState(0)
   if (error) return <ErrorBox message={error} retry={reload} />

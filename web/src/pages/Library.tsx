@@ -86,7 +86,7 @@ const SORTS: SortOption<BookSummary>[] = [
 const NONE: BookSummary[] = []
 
 export default function Library() {
-  const { data, error, reload } = useApi<BookSummary[]>('/library')
+  const { data, error, reload } = useApi<BookSummary[]>('/library', { keep: true })
   const [toast, setToast] = useState<string | null>(null)
   const [filter, setFilter] = useState<string>(() => { try { return localStorage.getItem('library.filter') || '全部' } catch { return '全部' } })
   const [busy, setBusy] = useState(false)

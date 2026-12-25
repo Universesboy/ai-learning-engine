@@ -1,19 +1,32 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, ApiError } from './api'
 import { onAwake, stillWaiting } from './wake'
 
-export function useApi<T>(path: string | null) {
-  const [data, setData] = useState<T | null>(null)
+const kept = new Map<string, unknown>()
+
+/** keep: the last answer is shown at once when the page is opened again, while a fresh one loads quietly behind it.
+ *  For pages that only show the data; a form filled once from it would keep the old values. */
+export function useApi<T>(path: string | null, { keep = false }: { keep?: boolean } = {}) {
+  const [data, setData] = useState<T | null>(() => (keep && path ? kept.get(path) as T | undefined : null) ?? null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
+  const latest = useRef(0)   // an answer that arrives after a newer request was sent is dropped
   const load = useCallback(async (quiet = false) => {
     if (!path) return
+    const mine = ++latest.current
+    if (keep && kept.has(path)) { setData(kept.get(path) as T); quiet = true }
     if (!quiet) setLoading(true)
-    try { setData(await api<T>(path)); setError(null) } catch (e: any) {
+    try {
+      const fresh = await api<T>(path)
+      if (keep) kept.set(path, fresh)
+      if (mine !== latest.current) return
+      setData(fresh); setError(null)
+    } catch (e: any) {
+      if (mine !== latest.current) return
       // while the app wakes (503), keep showing loading: the banner reloads this path once it is up
       if (!quiet && !(e instanceof ApiError && e.waking && stillWaiting())) setError(e.message)
-    } finally { setLoading(false) }
-  }, [path])
+    } finally { if (mine === latest.current) setLoading(false) }
+  }, [path, keep])
   useEffect(() => { load() }, [load])
   // shown from an edge snapshot while the app woke up: swap in the live data without a loading state
   useEffect(() => (path ? onAwake(path, () => load(stillWaiting())) : undefined), [path, load])

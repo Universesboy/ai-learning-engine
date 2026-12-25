@@ -3,6 +3,7 @@ import { PageLinks } from '../reader/PageLinks'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { DimScore, LEVEL_LABEL, Status, fmtDateTime, post, pct } from '../api'
 import { useApi } from '../hooks'
+import { useTitle } from '../nav'
 import { ErrorBox, Pill, Skeleton } from '../components/ui'
 import { Markdown } from '../components/Markdown'
 import { RelationCard, Relation } from '../components/Relations'
@@ -35,6 +36,7 @@ export default function ConceptPage() {
   const { id } = useParams()
   const [params] = useSearchParams()
   const { data: c, error, reload } = useApi<ConceptData>(`/concepts/${id}`)
+  useTitle(c?.name)
   const [session, setSession] = useState<number | null>(null)
   const [turns, setTurns] = useState<Turn[]>([])
   const [tools, setTools] = useState<string[]>([])
