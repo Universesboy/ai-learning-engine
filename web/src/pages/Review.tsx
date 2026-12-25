@@ -75,7 +75,8 @@ function Flow({ onExit, warm }: { onExit: () => void; warm?: number[] }) {
       {cur.question ? <QuestionCard q={cur.question} onGraded={g => { setGraded(g); setCount(count + 1) }} /> : <p className="error">这个知识点没能出题。</p>}
       <div className="row">
         {graded || !cur.question
-          ? <button className="btn primary" disabled={busy} onClick={() => next()}>{busy ? '正在准备下一题……' : '下一题'}</button>
+          ? <button className="btn primary" disabled={busy} onClick={() => {   // one that got no question is left out: asking again would pay again
+              const s = cur.question ? skip : [...skip, it.concept_id]; setSkip(s); next(s) }}>{busy ? '正在准备下一题……' : '下一题'}</button>
           : <button className="btn ghost" disabled={busy} onClick={() => { const s = [...skip, it.concept_id]; setSkip(s); next(s) }}>跳过这个知识点</button>}
         <button className="btn ghost" onClick={onExit}>结束这一轮</button>
       </div>

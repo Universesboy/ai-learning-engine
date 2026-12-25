@@ -91,7 +91,8 @@ def warmup(con: sqlite3.Connection, skip: list[int] | None = None, only: list[in
         chosen = [fresh[i] for i in dict.fromkeys(only) if i in fresh]
     else:
         books: dict[int, list[dict]] = {}
-        same: set[tuple] = set()      # two chapters may each have a concept of the same name: one of them is enough
+        # two chapters may each have a concept of the same name: one of them, offered or practised, is enough
+        same = {(c["book_id"], c["name"]) for c in found if c["id"] in ev or c["id"] in skipped}
         for c in fresh.values():
             if (c["book_id"], c["name"]) not in same:
                 same.add((c["book_id"], c["name"]))

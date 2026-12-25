@@ -162,6 +162,7 @@ def test_warmup_offers_new_concepts_and_an_answer_puts_one_into_review():
     assert other not in [i["concept_id"] for i in daily.warmup(con, skip=[other])]
     con.execute("INSERT INTO concepts(book_id, key, name, kind, form) VALUES (77,'z2','别的书','concept','text')")
     assert [i["name"] for i in daily.warmup(con, n=50)].count("别的书") == 1     # the same name in two chapters
+    assert "别的书" not in [i["name"] for i in daily.warmup(con, skip=[other], n=50)]
     # a round keeps its own concepts and drops the one just answered; the question asks for understanding
     con.execute("INSERT INTO questions(concept_id, qtype, level, dim, difficulty, prompt, answer) VALUES (?,?,?,?,?,?,?)",
                 (ids[1], "fill_in", "understand", "understand", 2, "q", "x"))
