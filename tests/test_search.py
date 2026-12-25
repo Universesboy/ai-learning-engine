@@ -26,7 +26,7 @@ def test_names_puts_the_closest_name_first_and_reads_traditional():
     assert r["concepts"]["items"][0]["book_title"] == "安全边际"
     assert [b["id"] for b in search.names(con, "卡拉曼 边际")["books"]["items"]] == [exact]   # words may be in author and title
     assert search.names(con, "%")["books"]["total"] == 1                                       # not a wildcard
-    assert all(v == {"items": [], "total": 0} for k, v in search.names(con, "   ").items() if k != "q")
+    assert all(v == {"items": [], "total": 0} for v in search.names(con, "   ").values())
 
 
 def test_names_finds_episodes_and_own_words_once(short_pages):  # noqa: F811
@@ -39,6 +39,9 @@ def test_names_finds_episodes_and_own_words_once(short_pages):  # noqa: F811
     assert r["episodes"]["items"][0]["id"] == ep
     assert [n["body"] for n in r["notes"]["items"]] == ["关税其实是谈判筹码"]        # the comment's note is not listed again
     assert r["records"]["items"][0]["text"] == "这和关税谈判一样" and r["records"]["total"] == 1
+    assert search.names(con, "關稅")["notes"]["q"] == "关税"          # what the list's own search can find
+    notes.create(con, "投資筆記")
+    assert search.names(con, "投資")["notes"]["q"] == "投資"
 
 
 def test_text_finds_the_place_in_subtitles_books_and_articles(short_pages):  # noqa: F811

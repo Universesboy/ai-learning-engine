@@ -283,7 +283,7 @@ export default function Episode({ type }: { type: SourceType }) {
   const tParam = params.get('t')
   const chosen = (location.state as { find?: number } | null)?.find
   const find = useRef(chosen)      // a search hit was chosen, maybe the same ?t= again: seek again (kept when other replaces drop the state)
-  if (chosen != null) find.current = chosen
+  if (chosen != null && chosen > (find.current ?? 0)) find.current = chosen      // going back to an older entry is not choosing
   const startAt = useMemo(() => {
     if (!d) return null
     if (tParam != null && !isNaN(Number(tParam))) return Number(tParam)

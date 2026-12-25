@@ -15,7 +15,7 @@ export function bookTitle(title: string | null | undefined): string {
 
 // Only marks that file names leave behind are cut. "三体-死神永生" or "《论语》别裁" look much like them, so when in doubt
 // the title stays as it is: a long name is a smaller harm than two volumes that read the same.
-const SURNAME = /^[王李张刘陈杨黄赵吴周徐孙马朱胡郭何林罗郑梁谢宋唐许韩冯邓曹彭曾萧田董袁潘蒋蔡余杜叶程苏魏吕丁任沈姚卢姜崔钟谭陆汪范石廖贾韦付邹熊孟秦邱侯江尹薛雷史龙段][\u3400-\u9fff]{1,2}$/
+const VOLUME = /\b(?:part|vol(?:ume)?|book|\d+ of \d+)\b/i
 const BILINGUAL = '（中英双语）'
 
 function shorten(title: string): string {
@@ -31,11 +31,10 @@ function shorten(title: string): string {
   if (CJK.test(t)) {
     // a Chinese name followed by its English one, author and publisher: "中文名-English Title-Publisher (2020)"
     const latin = t.match(/^(.*?[\u3400-\u9fff）)])\s*-\s*([[(]?[A-Za-z0-9][^\u3400-\u9fff]*)$/)
-    if (latin && CJK.test(latin[1]) && latin[2].split(/[\s-]+/).length >= 3) t = latin[1]
+    if (latin && CJK.test(latin[1]) && latin[2].split(/[\s-]+/).length >= 3 && !VOLUME.test(latin[2])) t = latin[1]
     t = t.replace(/\s*[[(（]\s*(?:978)?\d{10,13}\s*[\])）]/g, '')                    // ISBN
     t = t.replace(/\s*\(?\[[美英日德法意俄奥加澳荷瑞以印韩]国?\][^()]*\)?\s*$/, '')       // "([日]井上理)", "[美] Steven …"
     t = t.replace(/\s*-\s*[\u3400-\u9fff]{1,8}(?:·[\u3400-\u9fff]{1,8})+.*$/, '')   // "-彼得·蒂尔 & …": a translated name
-    t = t.replace(/\s*-\s*([\u3400-\u9fff]{2,3})$/, (all, name) => (SURNAME.test(name) ? '' : all))   // "-黄铁鹰"
     t = t.replace(/[（(][^（()）]*$/, '')                                            // a bracket the file name cut off
     t = t.replace(/(\d)_(?=\d)/g, '$1/').replace(/_\s*/g, '：')
   }

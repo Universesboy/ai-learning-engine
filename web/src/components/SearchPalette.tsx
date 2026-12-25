@@ -15,12 +15,11 @@ import { Icon } from './ui'
  * search button on every page, or 更多 on a phone. Names answer first; places in the texts follow under them.
  */
 
-interface Group<T> { items: T[]; total: number }
+/** q: the query in the spelling that finds these (simplified or as typed), for the link to the list */
+interface Group<T> { items: T[]; total: number; q?: string }
 interface Names {
   books: Group<{ id: number; title: string; author: string | null }>
   articles: Group<{ id: number; title: string; author: string | null }>
-  /** the query in the spelling most things are stored in (simplified), for links to the lists */
-  q: string
   episodes: Group<{ id: number; title: string; series: string | null; source_type: SourceType; published_at: string | null; duration_sec: number | null }>
   concepts: Group<{ id: number; name: string; summary: string | null; book_title: string }>
   records: Group<{ id: number; book_id: number | null; doc_path: string | null; source_title: string | null; kind: AnnKind; quote: string; page: number | null; text: string | null }>
@@ -66,7 +65,7 @@ function Marked({ text, words }: { text: string; words: string[] }) {
 const join = (...parts: (string | null | undefined | false)[]) => parts.filter(Boolean).join(' · ')
 
 function sections(q: string, pages: Page[], names: Names | undefined, texts: Texts | undefined): Section[] {
-  const e = encodeURIComponent(names?.q || q)
+  const e = (g: Group<unknown>) => encodeURIComponent(g.q || q)
   const out: Section[] = []
   const add = (key: string, label: string, hits: Hit[], all?: Section['all']) => { if (hits.length) out.push({ key, label, hits, all }) }
   add('pages', '页面', pages.filter(p => !q || p.label.toLowerCase().includes(q.toLowerCase()))
@@ -76,14 +75,14 @@ function sections(q: string, pages: Page[], names: Names | undefined, texts: Tex
     add('books', '书', names.books.items.map(b => ({ id: `b${b.id}`, to: `/library/${b.id}`, icon: Icon.library, title: bookTitle(b.title), sub: b.author ?? undefined })))
     add('concepts', '知识点', names.concepts.items.map(c => ({ id: `c${c.id}`, to: `/concept/${c.id}`, icon: Icon.graph, title: c.name, sub: join(bookTitle(c.book_title), c.summary) })))
     add('articles', '文章', names.articles.items.map(a => ({ id: `a${a.id}`, to: `/read/${a.id}`, reader: true, icon: Icon.article, title: a.title, sub: a.author ?? undefined })),
-      more(names.articles, `/articles?q=${e}`, '篇'))
+      more(names.articles, `/articles?q=${e(names.articles)}`, '篇'))
     add('episodes', '节目', names.episodes.items.map(x => ({ id: `e${x.id}`, to: sourceLink(x.source_type, x.id), icon: x.source_type === 'video' ? Icon.video : Icon.podcast,
-      title: x.title, sub: join(x.series, x.published_at, x.duration_sec ? fmtDuration(x.duration_sec) : null) })), more(names.episodes, `/media?q=${e}`, '集'))
+      title: x.title, sub: join(x.series, x.published_at, x.duration_sec ? fmtDuration(x.duration_sec) : null) })), more(names.episodes, `/media?q=${e(names.episodes)}`, '集'))
     add('notes', '我的想法', names.notes.items.map(n => ({ id: `n${n.id}`, icon: Icon.notes, title: n.body,
-      to: n.book_id != null && n.t_start != null ? sourceLink(n.source_type, n.book_id, n.t_start) : `/notes?q=${e}`,
-      sub: bookTitle(n.book_title ?? n.source_title) || undefined })), more(names.notes, `/notes?q=${e}`, '条'))
+      to: n.book_id != null && n.t_start != null ? sourceLink(n.source_type, n.book_id, n.t_start) : `/notes?q=${e(names.notes)}`, again: n.t_start != null,
+      sub: bookTitle(n.book_title ?? n.source_title) || undefined })), more(names.notes, `/notes?q=${e(names.notes)}`, '条'))
     add('records', '阅读记录', names.records.items.map(r => ({ id: `r${r.id}`, to: recordHref(r), reader: !r.doc_path, icon: Icon.records, title: r.text || r.quote,
-      sub: join(KIND_LABEL[r.kind], bookTitle(r.source_title), r.text && r.quote) })), more(names.records, `/knowledge?q=${e}`, '条'))
+      sub: join(KIND_LABEL[r.kind], bookTitle(r.source_title), r.text && r.quote) })), more(names.records, `/knowledge?q=${e(names.records)}`, '条'))
   }
   if (texts) {
     add('moments', '节目里说到', texts.moments.map(m => ({ id: `m${m.book_id}-${m.t_start}`, again: true, to: sourceLink(m.source_type, m.book_id, m.t_start), icon: Icon.media, title: m.title, sub: m.snippet, time: fmtTime(m.t_start) })))

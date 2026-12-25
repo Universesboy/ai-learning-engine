@@ -51,14 +51,13 @@ def _where(columns: list[str], variants: list[str]) -> tuple[str, list[str]]:
 
 def _best(found: list[dict], variants: list[str], limit: int, key: str = "title") -> dict:
     found.sort(key=lambda r: _rank(r[key], variants))      # stable: the query's own order breaks ties
-    return {"items": found[:limit], "total": len(found)}
+    return {"items": found[:limit], "total": len(found), "q": variants[-1]}      # q: simplified, for the list's own box
 
 
 def names(con, q: str, limit: int = 6) -> dict:
     variants = _variants(q)
     empty = {"items": [], "total": 0}
-    out: dict = {k: dict(empty) for k in ("books", "articles", "episodes", "concepts", "notes", "records")}
-    out["q"] = variants[-1] if variants else ""     # simplified: what the lists' own search boxes find
+    out = {k: dict(empty) for k in ("books", "articles", "episodes", "concepts", "notes", "records")}
     if not variants:
         return out
     where, args = _where(["b.title", "b.author"], variants)
@@ -78,15 +77,19 @@ def names(con, q: str, limit: int = 6) -> dict:
         f"LEFT JOIN article_meta m ON m.book_id=b.id WHERE m.deleted_at IS NULL AND {where} ORDER BY c.importance DESC, c.id", args)), variants, limit, "name")
     # own words: what was marked while reading, then what was written down elsewhere
     marks, own = {}, {}
+    spelling = {"records": (-1, ""), "notes": (-1, "")}      # the lists search one spelling: link with the one that finds most
     for v in variants:
-        marks |= {a["id"]: a for a in annotations.search(con, v, limit=200)}
-        own |= {n["id"]: n for n in notes.search(con, v, limit=200)}
+        a, n = annotations.search(con, v, limit=200), notes.search(con, v, limit=200)
+        marks |= {r["id"]: r for r in a}
+        own |= {r["id"]: r for r in n}
+        spelling = {"records": max(spelling["records"], (len(a), v), key=lambda x: x[0]),
+                    "notes": max(spelling["notes"], (len(n), v), key=lambda x: x[0])}
     for a in marks.values():
         own.pop(a["note_id"], None)          # the note of a marked passage is that record, not a second result
-    out["records"] = {"total": len(marks), "items": [
+    out["records"] = {"q": spelling["records"][1], "total": len(marks), "items": [
         {k: a[k] for k in ("id", "book_id", "doc_path", "source_title", "kind", "quote", "page")}
         | {"text": (a["note"] or {}).get("body")} for a in list(marks.values())[:limit]]}
-    out["notes"] = {"total": len(own), "items": [
+    out["notes"] = {"q": spelling["notes"][1], "total": len(own), "items": [
         {k: n[k] for k in ("id", "book_id", "source_type", "book_title", "source_title", "t_start", "body", "quote")}
         for n in list(own.values())[:limit]]}
     return out
