@@ -123,9 +123,9 @@ def repair_start():
 UPLOADS = DATA / "media" / "upload"
 from .routes import (ai as ai_routes, annotations as annotations_routes, articles as article_routes,  # noqa: E402
                      growth as growth_routes, links as links_routes, media as media_routes, notes as notes_routes,
-                     study as study_routes, upload as upload_routes)
+                     search as search_routes, study as study_routes, upload as upload_routes)
 for _part in (study_routes, links_routes, growth_routes, media_routes, upload_routes, article_routes, notes_routes,
-              ai_routes, annotations_routes):          # routes are matched in this order (first match answers)
+              ai_routes, annotations_routes, search_routes):          # routes are matched in this order (first match answers)
     app.include_router(_part.router)
 
 

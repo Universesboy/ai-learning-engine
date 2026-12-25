@@ -22,10 +22,10 @@ function remember(key: string, e: Entry) {
 }
 const persist = () => { try { sessionStorage.setItem(STORE, JSON.stringify([...entries])) } catch { /* private mode */ } }
 
-/** The history entry on screen. The first page of a load always has the key 'default', so its path tells them apart. */
+/** The history entry on screen. The first page of a load always has the key 'default', so its address tells them apart. */
 function useEntryKey() {
-  const { key, pathname } = useLocation()
-  return key === 'default' ? `default:${pathname}` : key
+  const { key, pathname, search } = useLocation()
+  return key === 'default' ? `default:${pathname}${search}` : key
 }
 
 export function ScrollManager() {
@@ -135,12 +135,15 @@ export function useQueryText(q: string, write: (q: string) => void, wait = 300) 
   put.current = write
   useEffect(() => { if (q !== sent.current) { sent.current = q; setText(q) } }, [q])
   useEffect(() => {
-    const t = window.setTimeout(() => {
+    let t = 0
+    const save = () => {
       const next = text.trim()
-      // a tap on a link while the next page's code still loads: writing now would replace that navigation
-      if (window.location.pathname !== pathname) return
+      // a tap on a link while the next page's code still loads: writing now would replace that navigation. Tried
+      // again in case the reader comes back before the page changed
+      if (window.location.pathname !== pathname) { t = window.setTimeout(save, wait); return }
       if (next !== sent.current) { sent.current = next; put.current(next) }
-    }, wait)
+    }
+    t = window.setTimeout(save, wait)
     return () => window.clearTimeout(t)
   }, [text, wait, pathname])
   return [text, setText] as const

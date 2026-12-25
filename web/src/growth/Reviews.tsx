@@ -10,6 +10,7 @@ import { LinkEditor } from './Links'
 import { Related, quoteHref } from './Related'
 import { MyNote, ReviewDetail, ReviewRow, day, today } from './model'
 import type { TabProps } from './Roadmap'
+import { bookTitle } from '../title'
 
 interface BookOption { id: number; title: string; author: string | null; source_type?: string | null }
 const AI_TASK: Record<string, string> = { explain: '深度解读', summarize: '摘要', ask: '问答', analyze: '深度分析', critique: '批判性思考',
@@ -90,7 +91,7 @@ function Detail({ id, back, p }: { id: number; back: () => void; p: TabProps }) 
     <div className="g-review">
       <button className="btn small ghost" onClick={back}>← 全部阅读复盘</button>
       <header className="g-review-head">
-        <h2>{r.source_title}</h2>
+        <h2>{bookTitle(r.source_title)}</h2>
         <p className="faint">{[r.source?.author, r.domain, r.topic, r.read_on && `${day(r.read_on)} 读`, r.status === 'reading' ? '在读' : '读完'].filter(Boolean).join(' · ')}</p>
         <div className="row g-actions">
           <button className="btn small" onClick={() => setMode(m => m === 'edit' ? 'view' : 'edit')}>{mode === 'edit' ? '收起' : '编辑信息'}</button>
@@ -190,7 +191,7 @@ function NewReview({ onCreated, onCancel }: { onCreated: (id: number, msg: strin
             { key: 'author', label: '作者' }, { key: 'text', label: '原文或摘录', type: 'area', hint: '贴上读到的原文，之后可以在上面划线。它作为来源保存，不算你的笔记。' }, ...common]} />
       ) : error ? <p className="error">{error}</p> : !books ? <p className="faint mt-3">正在读取书架……</p> : (
         <EditForm key="shelf" submit="创建阅读复盘" onCancel={onCancel} initial={{ read_on: today(), book_id: books[0]?.id ?? '' }} onSave={create}
-          fields={[{ key: 'book_id', label: '来源', type: 'select', options: books.map(b => [String(b.id), b.title + (b.author ? ` · ${b.author}` : '')] as [string, string]) }, ...common]} />
+          fields={[{ key: 'book_id', label: '来源', type: 'select', options: books.map(b => [String(b.id), bookTitle(b.title) + (b.author ? ` · ${b.author}` : '')] as [string, string]) }, ...common]} />
       )}
     </div>
   )
@@ -235,7 +236,7 @@ export function Reviews({ p, open, setOpen }: { p: TabProps; open: number | null
           {rows.map(r => (
             <li key={r.id}>
               <button className="panel g-review-row" onClick={() => setOpen(r.id)}>
-                <span className="g-list-main">{r.source_title}</span>
+                <span className="g-list-main">{bookTitle(r.source_title)}</span>
                 <span className="faint">{[r.author, r.domain, r.read_on && day(r.read_on)].filter(Boolean).join(' · ')}</span>
                 <span className="faint">{r.notes} 条我的笔记和思考 · {r.highlights} 条划线{r.status === 'reading' && ' · 在读'}</span>
               </button>

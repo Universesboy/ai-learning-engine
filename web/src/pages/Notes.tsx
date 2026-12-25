@@ -1,12 +1,15 @@
 import { useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import { ErrorBox, Skeleton } from '../components/ui'
 import { NoteComposer, NoteItem } from '../components/Notes'
+import { useQueryText } from '../nav'
 import { Note, STANCES, Stance } from '../media'
 
 /** 我的想法: every note, newest first; search, filter by mark, export, deleted ones restorable. */
 export default function NotesPage() {
-  const [q, setQ] = useState('')
+  const [params, setParams] = useSearchParams()
+  const [q, setQ] = useQueryText(params.get('q') ?? '', v => setParams(v ? { q: v } : {}, { replace: true }))
   const [stance, setStance] = useState<Stance | null>(null)
   const [deleted, setDeleted] = useState(false)
   const [items, setItems] = useState<Note[] | null>(null)

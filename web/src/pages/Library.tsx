@@ -7,6 +7,7 @@ import { BatchImport, ImportQueue } from '../components/BatchImport'
 import { UploadQueue } from '../components/AddMedia'
 import { onImported } from '../importer'
 import { Cover, ErrorBox, RepairBanner, Skeleton, StaleNotice, StatusMeter, Toast } from '../components/ui'
+import { bookTitle } from '../title'
 
 function AiState({ b }: { b: BookSummary }) {
   const j = b.job
@@ -39,7 +40,7 @@ function BookCard({ b, onAccept }: { b: BookSummary; onAccept: (b: BookSummary, 
       <div className="book-top">
         <Cover id={b.id} title={b.title} />
         <div className="book-meta">
-          <h3>{b.title}</h3>
+          <h3>{bookTitle(b.title)}</h3>
           <span className="faint">{b.author || (b.kind === 'collection' ? '合集' : '作者未填写')}，{b.chapters} 章，导入于 {fmtDate(b.created_at)}</span>
           {sug && (
             <span className="suggest" onClick={e => e.preventDefault()}>
@@ -79,7 +80,7 @@ const SORTS: SortOption<BookSummary>[] = [
   { key: 'recent', label: '最近读过或学过的在前', cmp: byValue(b => [b.last_studied, b.reading?.updated_at].filter(Boolean).map(t => t!.replace(' ', 'T')).sort().pop(), 'desc') },
   { key: 'added-new', label: '添加日期：新到旧', cmp: byValue(b => b.created_at, 'desc') },
   { key: 'added-old', label: '添加日期：旧到新', cmp: byValue(b => b.created_at, 'asc') },
-  { key: 'title', label: '书名：A 到 Z（中文按拼音）', cmp: byText(b => b.title) },
+  { key: 'title', label: '书名：A 到 Z（中文按拼音）', cmp: byText(b => bookTitle(b.title)) },
   { key: 'author', label: '作者：A 到 Z（中文按拼音）', cmp: byText(b => b.author) },
   { key: 'progress', label: '读到哪：多到少', cmp: byValue(b => b.reading?.progression || null, 'desc') },
 ]

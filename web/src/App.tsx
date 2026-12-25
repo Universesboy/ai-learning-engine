@@ -7,6 +7,8 @@ import Overview from './pages/Overview'
 import Library from './pages/Library'
 import WakeBanner from './components/WakeBanner'
 import { ScrollManager, usePageTitle } from './nav'
+import SearchPalette from './components/SearchPalette'
+import { SEARCH_KEY, openSearch } from './search'
 
 const BookDetail = lazy(() => import('./pages/BookDetail'))
 const ConceptPage = lazy(() => import('./pages/ConceptPage'))
@@ -87,6 +89,7 @@ function TabBar() {
         <div className="sheet-wrap" onClick={() => setOpen(false)}>
           <div className="sheet" role="dialog" aria-label="更多" onClick={e => e.stopPropagation()}>
             <div className="sheet-grip" />
+            <button className="nav-link sheet-search" onClick={() => { setOpen(false); openSearch() }}>{Icon.search}<span>搜索全部内容</span></button>
             {NAV.slice(1).map(g => (
               <div key={g.group} className="sheet-group">
                 <p className="nav-group">{g.group}</p>
@@ -113,6 +116,7 @@ function Side({ pathname }: { pathname: string }) {
   return (
     <nav ref={ref} className="side" aria-label="主导航">
       <div className="brand"><BrandMark /><span>明辨</span></div>
+      <button className="side-search" onClick={openSearch} title={`搜索（${SEARCH_KEY}）`}>{Icon.search}<span>搜索</span><kbd>{SEARCH_KEY}</kbd></button>
       {NAV.map(g => (
         <div key={g.group} className="nav-section">
           <p className="nav-group">{g.group}</p>
@@ -128,7 +132,13 @@ function Side({ pathname }: { pathname: string }) {
 
 /** The player outlives every page (NowPlaying.tsx): a podcast or video goes on in the mini player while you browse. */
 export default function App() {
-  return <NowPlayingProvider><ScrollManager /><Pages /></NowPlayingProvider>
+  return <NowPlayingProvider><ScrollManager /><Pages /><SearchPalette pages={NAV.flatMap(g => g.items)} /></NowPlayingProvider>
+}
+
+/** A search hit in the book that is already open starts the reader again at that place (state.find). */
+function ReaderPage() {
+  const { state, pathname } = useLocation()
+  return <Reader key={`${pathname}#${(state as { find?: number } | null)?.find ?? ''}`} />
 }
 
 function Pages() {
@@ -139,7 +149,7 @@ function Pages() {
   // the reader takes the whole screen: no sidebar, no tab bar
   if (pathname.startsWith('/read/')) return (
     <Suspense fallback={<div className="rd-boot" />}>
-      <Routes><Route path="/read/:id" element={<Reader />} /></Routes>
+      <Routes><Route path="/read/:id" element={<ReaderPage />} /></Routes>
     </Suspense>
   )
   return (
@@ -147,6 +157,7 @@ function Pages() {
       <Side pathname={pathname} />
       <TabBar />
       <main className="main">
+        <button className="page-search" onClick={openSearch} aria-label="搜索全部内容">{Icon.search}</button>
         <WakeBanner />
         <Suspense fallback={<Skeleton h={320} />}>
           <Routes>

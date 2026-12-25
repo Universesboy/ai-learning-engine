@@ -8,6 +8,7 @@ import { nextAction } from '../growth/next'
 import type { Snapshot } from '../growth/model'
 import { Cover, Dot, Icon, ErrorBox, Legend, Pill, RepairBanner, Skeleton, StaleNotice, StatusMeter } from '../components/ui'
 import type { FieldData } from '../components/MasteryField'
+import { bookTitle } from '../title'
 
 const MasteryField = lazy(() => import('../components/MasteryField').then(m => ({ default: m.MasteryField })))
 const TrendChart = lazy(() => import('../components/TrendChart').then(m => ({ default: m.TrendChart })))
@@ -107,7 +108,7 @@ export default function Overview() {
             ? <Link className="queue-card" to={readLink(feed.reading.id)} state={{ back: true }}>
                 <span className="queue-icon">{feed.reading.kind === 'article' ? Icon.article : Icon.library}</span>
                 <span className="queue-label">继续读</span>
-                <b className="clamp2">{feed.reading.title}</b>
+                <b className="clamp2">{bookTitle(feed.reading.title)}</b>
                 <span className="faint">{feed.reading.progression >= .01 ? `读到 ${pct(feed.reading.progression)}` : '刚开头'}，{fmtDate(feed.reading.updated_at)}</span>
               </Link>
             : <Link className="queue-card" to="/library">
@@ -118,7 +119,7 @@ export default function Overview() {
           {book && <Link className="queue-card" to={sourceLink(book.source_type, book.id)}>
             <span className="queue-icon">{Icon.insights}</span>
             <span className="queue-label">继续学</span>
-            <b className="clamp2">{book.title}</b>
+            <b className="clamp2">{bookTitle(book.title)}</b>
             <span className="faint">{book.mastered} / {book.concepts} 已掌握</span>
           </Link>}
           <GrowthCard />
@@ -227,7 +228,7 @@ export default function Overview() {
               <Link key={b.id} to={sourceLink(b.source_type, b.id)} className="list-item">
                 <Cover id={b.id} title={b.title} />
                 <span className="name" style={{ whiteSpace: 'normal' }}>
-                  <b>{b.title}</b>
+                  <b>{bookTitle(b.title)}</b>
                   <span className="faint" style={{ display: 'block' }}>{b.mastered} / {b.concepts} 已掌握，{b.last_studied ? `最近学习 ${fmtDate(b.last_studied)}` : '还没有开始测试'}</span>
                 </span>
               </Link>

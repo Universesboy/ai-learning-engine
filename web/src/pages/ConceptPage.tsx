@@ -10,6 +10,7 @@ import { RelationCard, Relation } from '../components/Relations'
 import { Question, QuestionCard } from '../components/QuestionCard'
 import { DimBars } from '../components/DimBars'
 import { fmtTime, sourceLink } from '../media'
+import { bookTitle } from '../title'
 
 interface ConceptData {
   id: number; book_id: number; chapter_id: number; name: string; summary: string; kind: string; form: string
@@ -84,7 +85,7 @@ export default function ConceptPage() {
   return (
     <div className="fade-in">
       <p className="faint mb-4">
-        <Link to={sourceLink(c.source_type, c.book_id)}>{c.book_title}</Link>，{c.chapter_title}
+        <Link to={sourceLink(c.source_type, c.book_id)}>{bookTitle(c.book_title)}</Link>，{c.chapter_title}
       </p>
       <div className="page-head">
         <div style={{ maxWidth: 760 }}>

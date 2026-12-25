@@ -8,6 +8,7 @@ import { cssVar, useApi, useIsDark } from '../hooks'
 import { Dot, ErrorBox, Skeleton } from '../components/ui'
 import { LinkPanel } from '../components/LinkPanel'
 import { REL_LABEL, REL_VAR, RelationCard, Relation } from '../components/Relations'
+import { bookTitle, short } from '../title'
 
 interface GraphData {
   books: { id: number; title: string; author: string | null }[]
@@ -40,7 +41,7 @@ function buildGraph(d: GraphData, view: View, types: Set<string>, books: Set<num
       const cx = Math.cos((2 * Math.PI * bi) / nb) * 60, cy = Math.sin((2 * Math.PI * bi) / nb) * 60
       list.forEach((c, i) => g.addNode(`ch${c.id}`, {
         x: cx + Math.cos((2 * Math.PI * i) / list.length) * 20, y: cy + Math.sin((2 * Math.PI * i) / list.length) * 20,
-        size: 4 + Math.sqrt(c.concepts) * 1.6, label: c.title.length > 18 ? c.title.slice(0, 17) + '…' : c.title,
+        size: 4 + Math.sqrt(c.concepts) * 1.6, label: short(c.title, 18),
         color: bookColor(bid), kind: 'chapter', ref: c.id,
       }))
       bi++
@@ -155,7 +156,7 @@ export default function GraphPage() {
         <div className="graph-filters">
           {data.books.length > 1 && data.books.map((b, i) => (
             <button key={b.id} className="chip" aria-pressed={bookSet.has(b.id)} onClick={() => setBooks(toggle(bookSet, b.id))}>
-              <span className="swatch" style={{ background: `var(${BOOK_VARS[i % BOOK_VARS.length]})` }} />{b.title.length > 14 ? b.title.slice(0, 13) + '…' : b.title}
+              <span className="swatch" style={{ background: `var(${BOOK_VARS[i % BOOK_VARS.length]})` }} />{short(bookTitle(b.title), 14)}
             </button>
           ))}
           {Object.entries(REL_LABEL).map(([k, l]) => (
@@ -177,7 +178,7 @@ export default function GraphPage() {
             <aside className="graph-detail fade-in">
               <button className="btn ghost small close" onClick={() => setDetail(null)} aria-label="关闭">×</button>
               <h3>{detail.name}</h3>
-              <p className="faint">《{detail.book_title}》，{detail.chapter_title}，p.{JSON.parse(detail.pages || '[]').join(', ')}</p>
+              <p className="faint">《{bookTitle(detail.book_title)}》，{detail.chapter_title}，p.{JSON.parse(detail.pages || '[]').join(', ')}</p>
               <p className="mt-2">{detail.summary}</p>
               <p className="mt-2"><Link className="btn small" to={`/concept/${detail.id}`}>去学习这个知识点</Link></p>
               <h4 className="mt-3">{detail.relations.length ? `${detail.relations.length} 条关系` : '还没有发现有依据的关系'}</h4>

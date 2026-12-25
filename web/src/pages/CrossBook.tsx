@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { api, post } from '../api'
 import { useApi } from '../hooks'
 import { ErrorBox, Skeleton } from '../components/ui'
+import { bookTitle, short } from '../title'
 
 interface Passage { id: string; chunk_id: number; book_id: number; book: string; author: string | null; chapter: string | null; page: number; text: string; concept?: string }
 interface Item { text: string; cites: string[]; quote: string; verified: boolean }
@@ -12,7 +13,7 @@ const EXAMPLES = ['比较这些书里关于风险的不同理解', '哪些观点
 
 function Cite({ id, p, open, onOpen }: { id: string; p?: Passage; open: boolean; onOpen: () => void }) {
   if (!p) return null
-  return <button className={`cite${open ? ' on' : ''}`} onClick={onOpen} title={`《${p.book}》p.${p.page}`}>{p.book.length > 8 ? p.book.slice(0, 7) + '…' : p.book} p.{p.page}</button>
+  return <button className={`cite${open ? ' on' : ''}`} onClick={onOpen} title={`《${bookTitle(p.book)}》p.${p.page}`}>{short(bookTitle(p.book), 8)} p.{p.page}</button>
 }
 
 function ItemView({ it, k, by, open, setOpen }: { it: Item; k: string; by: Map<string, Passage>; open: string | null; setOpen: (s: string | null) => void }) {
@@ -34,7 +35,7 @@ function PassageCard({ p, quote }: { p: Passage; quote?: string }) {
   const tail = at >= 0 && !full ? Math.min(p.text.length, at + quote!.length + 160) : p.text.length
   return (
     <div className="passage fade-in">
-      <p className="faint">《{p.book}》{p.author ? ` ${p.author}` : ''}，{p.chapter}，第 {p.page} 页{p.concept ? `，相关知识点：${p.concept}` : ''}</p>
+      <p className="faint">《{bookTitle(p.book)}》{p.author ? ` ${p.author}` : ''}，{p.chapter}，第 {p.page} 页{p.concept ? `，相关知识点：${p.concept}` : ''}</p>
       <p>{head > 0 && '…'}{at >= 0 ? <>{p.text.slice(head, at)}<mark>{quote}</mark>{p.text.slice(at + quote!.length, tail)}</> : p.text.slice(head, tail)}{tail < p.text.length && '…'}</p>
       {at >= 0 && (head > 0 || tail < p.text.length) && <button className="btn ghost small" onClick={() => setFull(!full)}>{full ? '只看引用附近' : '展开这一段'}</button>}
     </div>
@@ -81,7 +82,7 @@ export default function CrossBook() {
                 {books.map(b => (
                   <button key={b.id} className="chip" aria-pressed={chosen.has(b.id)}
                     onClick={() => { const n = new Set(chosen); n.has(b.id) ? n.delete(b.id) : n.add(b.id); setSel(n) }}>
-                    {b.title.length > 16 ? b.title.slice(0, 15) + '…' : b.title}</button>
+                    {short(bookTitle(b.title), 16)}</button>
                 ))}
               </div>
             )}
@@ -101,7 +102,7 @@ export default function CrossBook() {
               <p className="faint">{ans.stats.verified} / {ans.stats.views} 条论述的引用已核对原文。</p>
               {ans.by_book.map(b => (
                 <div key={b.book} className="answer-book">
-                  <h3>《{b.book}》作者原观点</h3>
+                  <h3>《{bookTitle(b.book)}》作者原观点</h3>
                   <ul>{b.views.map((v, i) => <ItemView key={i} k={`${b.book}-${i}`} it={v} by={by} open={open} setOpen={setOpen} />)}</ul>
                 </div>
               ))}

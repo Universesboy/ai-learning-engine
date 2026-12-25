@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom'
+import { bookTitle } from '../title'
 
 export interface Relation {
   id: number; type: string; label: string; source_id: number; target_id: number; source_name: string; target_name: string
@@ -17,8 +18,8 @@ export const REL_VAR: Record<string, string> = {
 export function RelationCard({ r, self }: { r: Relation; self: number }) {
   if (self === -1) return <PairCard r={r} />
   const outgoing = r.source_id === self
-  const other = outgoing ? { id: r.target_id, name: r.target_name, book: r.target_book_title, author: r.target_author, chapter: r.target_chapter }
-    : { id: r.source_id, name: r.source_name, book: r.source_book_title, author: r.source_author, chapter: r.source_chapter }
+  const other = outgoing ? { id: r.target_id, name: r.target_name, book: bookTitle(r.target_book_title), author: r.target_author, chapter: r.target_chapter }
+    : { id: r.source_id, name: r.source_name, book: bookTitle(r.source_book_title), author: r.source_author, chapter: r.source_chapter }
   return (
     <div className="rel-card">
       <p><span className="rel-type" style={{ ['--c' as any]: `var(${REL_VAR[r.type]})` }}>{r.label}</span>
@@ -41,7 +42,7 @@ function PairCard({ r }: { r: Relation }) {
       <p><Link to={`/concept/${r.source_id}`} style={{ fontWeight: 600 }}>{r.source_name}</Link>{' '}
         <span className="rel-type" style={{ ['--c' as any]: `var(${REL_VAR[r.type]})` }}>{r.label}</span>{' '}
         <Link to={`/concept/${r.target_id}`} style={{ fontWeight: 600 }}>{r.target_name}</Link></p>
-      <p className="faint">{r.cross_book ? `《${r.source_book_title}》${r.source_chapter ?? ''} ↔ 《${r.target_book_title}》${r.target_chapter ?? ''}`
+      <p className="faint">{r.cross_book ? `《${bookTitle(r.source_book_title)}》${r.source_chapter ?? ''} ↔ 《${bookTitle(r.target_book_title)}》${r.target_chapter ?? ''}`
         : `${r.source_chapter ?? ''} ↔ ${r.target_chapter ?? ''}`}</p>
       <p className="mt-2">{r.rationale}</p>
       <blockquote>“{r.source_quote}”<span className="faint">　p.{r.source_page}</span></blockquote>

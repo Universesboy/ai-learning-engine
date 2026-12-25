@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { api, fmtDateTime, patch, post } from '../api'
 import { Note, NoteVersion, STANCES, Stance, fmtTime, parseTime, sourceLink, stanceLabel } from '../media'
 import { VoiceMode, useVoice } from '../voice'
+import { bookTitle } from '../title'
 
 const parseTags = (s: string) => Array.from(new Set(s.split(/[\s,，、#]+/).map(t => t.trim()).filter(Boolean))).slice(0, 12)
 
@@ -129,8 +130,8 @@ export function NoteItem({ n, onJump, onChange, showSource }: { n: Note; onJump?
           ? <button className="time-chip" onClick={() => onJump(n.t_start!)} aria-label={`跳到 ${fmtTime(n.t_start)}`}>▶ {fmtTime(n.t_start)}</button>
           : n.book_id != null && <Link className="time-chip" to={sourceLink(n.source_type, n.book_id, n.t_start)}>▶ {fmtTime(n.t_start)}</Link>)}
         {n.stance && <span className={`stance s-${n.stance}`}>{stanceLabel(n.stance)}</span>}
-        {source && <Link className="note-src" to={sourceLink(n.source_type, n.book_id!)}>{n.book_title ?? n.source_title}</Link>}
-        {!source && showSource && n.source_title && <span className="faint">{n.source_title}（已删除）</span>}
+        {source && <Link className="note-src" to={sourceLink(n.source_type, n.book_id!)}>{bookTitle(n.book_title ?? n.source_title)}</Link>}
+        {!source && showSource && n.source_title && <span className="faint">{bookTitle(n.source_title)}（已删除）</span>}
         <span className="faint num">{fmtDateTime(n.created_at)}{n.version > 1 && !n.deleted_at ? ' · 改过' : ''}{n.origin === 'voice' ? ' · 语音' : ''}</span>
       </div>
       {n.quote && <blockquote className="nc-quote">{n.quote}</blockquote>}

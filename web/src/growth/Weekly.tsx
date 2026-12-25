@@ -6,6 +6,7 @@ import { useSave } from './bits'
 import { EntryCard, useDraft, useEntries } from './Journal'
 import { day } from './model'
 import type { TabProps } from './Roadmap'
+import { bookTitle } from '../title'
 
 interface Evidence {
   start: string; end: string; notes: number; reflections: number; journal: number
@@ -37,7 +38,7 @@ function EvidenceBlock({ start }: { start: string }) {
       {nothing ? <p className="faint">这一周没有记录：没有阅读复盘、完成的任务、项目结果或能力评估。</p> : (
         <ul className="g-list">
           <li><span className="g-list-main">阅读：{ev.reviews.length} 篇</span>
-            <span className="faint">{ev.reviews.map(r => r.source_title).join('、') || '没有'} · 写了 {ev.notes} 条笔记、{ev.reflections} 条思考、{ev.journal} 条日志</span></li>
+            <span className="faint">{ev.reviews.map(r => bookTitle(r.source_title)).join('、') || '没有'} · 写了 {ev.notes} 条笔记、{ev.reflections} 条思考、{ev.journal} 条日志</span></li>
           <li><span className="g-list-main">完成的任务：{ev.tasks.length} 个</span>
             {ev.tasks.map(t => <span key={t.id} className="faint">{t.project} · {t.title}{t.deliverable ? `（交付物：${t.deliverable}）` : '（没有交付物，不计入进度）'}</span>)}</li>
           <li><span className="g-list-main">项目结果：{ev.results.length} 条</span>

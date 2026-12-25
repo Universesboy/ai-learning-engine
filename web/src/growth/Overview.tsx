@@ -4,6 +4,7 @@ import { useApi } from '../hooks'
 import { LevelBar, ProgressBar, useSave } from './bits'
 import { FOCUS_ZH, SkillGap, Snapshot, day, daysLeft } from './model'
 import { nextAction } from './next'
+import { bookTitle } from '../title'
 
 interface ImportPlan { new: { goals: number; skills: number; projects: number; assessments: number; tasks: number; resources: number }; not_converted: string[] }
 
@@ -149,7 +150,7 @@ export function Overview({ data, go, onImported }: { data: Snapshot; go: (tab: s
               <ul className="g-list">
                 {data.reviews.slice(0, 4).map(r => (
                   <li key={r.id}>
-                    <span className="g-list-main">{r.source_title}</span>
+                    <span className="g-list-main">{bookTitle(r.source_title)}</span>
                     <span className="faint">{[r.domain, r.read_on && day(r.read_on), `${r.notes} 条我的笔记`].filter(Boolean).join(' · ')}</span>
                   </li>
                 ))}
