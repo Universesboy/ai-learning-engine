@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { DIMS, LEVEL_LABEL, post, pct } from '../api'
+import { api, DIMS, LEVEL_LABEL, post, pct } from '../api'
 import { useApi } from '../hooks'
 import { ErrorBox, Skeleton } from '../components/ui'
 import { Graded, Question, QuestionCard } from '../components/QuestionCard'
@@ -22,7 +22,8 @@ interface Next {
   relearn?: { summary: string | null; passage: string | null; page: number | null; source_type?: string; book_id?: number; t?: number | null }
 }
 
-function Flow({ onExit }: { onExit: () => void }) {
+/** warm: a round over these concepts, never practised before, instead of what is due. */
+function Flow({ onExit, warm }: { onExit: () => void; warm?: number[] }) {
   const [cur, setCur] = useState<Next | null>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
@@ -32,15 +33,15 @@ function Flow({ onExit }: { onExit: () => void }) {
   const [count, setCount] = useState(0)
   const next = async (skipNow: number[] = skip, skipRecNow: number[] = skipRec) => {
     setBusy(true); setErr(null); setGraded(null)
-    try { setCur(await post<Next>('/review/next', { skip: skipNow, skip_records: skipRecNow })) } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
+    try { setCur(await post<Next>('/review/next', { skip: skipNow, skip_records: skipRecNow, warm })) } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
   }
   useEffect(() => { next([]) }, [])  // eslint-disable-line react-hooks/exhaustive-deps
   if (!cur && !err) return <Skeleton h={220} />
   if (err) return <section className="panel"><p className="error">{err}</p><div className="row mt-3"><button className="btn" onClick={() => next()}>重试</button><button className="btn ghost" onClick={onExit}>返回</button></div></section>
   if (!cur || cur.done) return (
     <section className="panel review-done fade-in">
-      <h2>{cur?.reason === 'limit' ? '今天的 20 题做完了' : '今天要复习的都做完了'}</h2>
-      <p className="muted mt-2">这一轮做了 {count} 题。明天到期的知识点会自动回到这里。</p>
+      <h2>{cur?.reason === 'limit' ? '今天的题量做满了' : warm ? '热身做完了' : '今天要复习的都做完了'}</h2>
+      <p className="muted mt-2">这一轮做了 {count} 题。{warm ? '做过的知识点已经排进复习，到时候会自动回到这里。' : '明天到期的知识点会自动回到这里。'}</p>
       <button className="btn primary mt-3" onClick={onExit}>返回复习列表</button>
     </section>
   )
@@ -63,7 +64,7 @@ function Flow({ onExit }: { onExit: () => void }) {
       </section>
       {cur.relearn && (
         <section className="panel relearn">
-          <h3>先回顾一下</h3>
+          <h3>{warm ? '先看一眼要点' : '先回顾一下'}</h3>
           {cur.relearn.summary && <p className="mt-2">{cur.relearn.summary}</p>}
           {cur.relearn.passage && <p className="passage mt-2">{cur.relearn.passage}{cur.relearn.t != null && cur.relearn.book_id
             ? <Link className="time-chip" style={{ marginLeft: 6 }} to={sourceLink(cur.relearn.source_type, cur.relearn.book_id, cur.relearn.t)}>▶ {fmtTime(cur.relearn.t)} 听原话</Link>
@@ -74,7 +75,8 @@ function Flow({ onExit }: { onExit: () => void }) {
       {cur.question ? <QuestionCard q={cur.question} onGraded={g => { setGraded(g); setCount(count + 1) }} /> : <p className="error">这个知识点没能出题。</p>}
       <div className="row">
         {graded || !cur.question
-          ? <button className="btn primary" disabled={busy} onClick={() => next()}>{busy ? '正在准备下一题……' : '下一题'}</button>
+          ? <button className="btn primary" disabled={busy} onClick={() => {   // one that got no question is left out: asking again would pay again
+              const s = cur.question ? skip : [...skip, it.concept_id]; setSkip(s); next(s) }}>{busy ? '正在准备下一题……' : '下一题'}</button>
           : <button className="btn ghost" disabled={busy} onClick={() => { const s = [...skip, it.concept_id]; setSkip(s); next(s) }}>跳过这个知识点</button>}
         <button className="btn ghost" onClick={onExit}>结束这一轮</button>
       </div>
@@ -163,11 +165,60 @@ function RecordCard({ r, n, onDone, onSkip, onExit }: { r: RecordItem; n: number
   )
 }
 
+interface Fresh { concept_id: number; name: string; book: string }
+
+/** Nothing is due: a few concepts never practised, so the page can always be used. */
+function WarmUp({ onStart }: { onStart: (ids: number[]) => void }) {
+  const [items, setItems] = useState<Fresh[] | null>(null)
+  const [offered, setOffered] = useState<number[]>([])
+  const [busy, setBusy] = useState(true)
+  const [err, setErr] = useState<string | null>(null)
+  const load = async (skip: number[]) => {
+    setBusy(true); setErr(null)
+    try {
+      let got = await api<Fresh[]>(`/review/warmup?skip=${skip.join(',')}`)
+      if (!got.length && skip.length) { skip = []; got = await api<Fresh[]>('/review/warmup') }   // all offered once: from the top
+      setItems(got); setOffered([...skip, ...got.map(i => i.concept_id)])
+    } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
+  }
+  useEffect(() => { load([]) }, [])  // eslint-disable-line react-hooks/exhaustive-deps
+  if (err && !items) return <ErrorBox message={err} retry={() => load([])} />
+  if (!items) return <Skeleton h={240} />
+  if (!items.length) return (
+    <div className="empty">现在没有要复习的知识点。做过练习的知识点会按遗忘曲线自动回到这里，分数掉到 60 分以下也会回来。
+      <div className="row wrap mt-3" style={{ justifyContent: 'center' }}>
+        <Link className="btn" to="/library">去知识库学新的</Link>
+        <Link className="btn" to="/media">去听看</Link>
+      </div>
+    </div>
+  )
+  return (
+    <section className="panel">
+      <h2>先热个身：{items.length} 个还没练过的知识点</h2>
+      <p className="muted mt-2">每个先看一眼要点，再答一道理解题。做过的会排进复习，按遗忘曲线自动回到这里。</p>
+      <div className={`list mt-3${busy ? ' busy' : ''}`} aria-busy={busy}>
+        {items.map(i => (
+          <Link key={i.concept_id} className="list-item" to={`/concept/${i.concept_id}`}>
+            <span className="name" style={{ whiteSpace: 'normal' }}><b>{i.name}</b><span className="faint" style={{ display: 'block' }}>{bookTitle(i.book)}</span></span>
+          </Link>
+        ))}
+      </div>
+      {err && <p className="error mt-2" role="alert">{err}</p>}
+      <div className="row mt-3">
+        <button className="btn primary" disabled={busy} onClick={() => onStart(items.map(i => i.concept_id))}>开始热身</button>
+        <button className="btn ghost" disabled={busy} onClick={() => load(offered)}>换一批</button>
+      </div>
+    </section>
+  )
+}
+
 export default function Review() {
   const { data, error, reload } = useApi<Today>('/review/today')
   const [running, setRunning] = useState(false)
+  const [warm, setWarm] = useState<number[] | undefined>()
   if (error) return <ErrorBox message={error} retry={reload} />
   if (!data) return <Skeleton h={240} />
+  const due = data.queue.length > 0 || data.records.length > 0
   return (
     <div className="fade-in">
       <div className="page-head">
@@ -176,13 +227,13 @@ export default function Review() {
           <p className="muted">每个知识点按理解、记忆、解释、推导、应用五个维度分别记分和安排复习。系统先练最前面的短板：不理解先重学，记不住练回忆，讲不清练解释，推不出练推导，不会用练案例，都稳定了就抽查。</p>
         </div>
       </div>
-      {running ? <Flow onExit={() => { setRunning(false); reload() }} /> : (
+      {running ? <Flow warm={warm} onExit={() => { setRunning(false); setWarm(undefined); reload() }} /> : (
         <div className="stack">
           <section className="panel review-today">
             <div className="row">
               <p className="grow"><b className="num today-n">{data.queue.length}</b> 个知识点待复习{data.records.length > 0 && <>，另有 <b className="num">{data.records.length}</b> 条你的划线和想法要回顾</>}，今天已做 <b className="num">{data.done}</b> / {data.limit} 题</p>
-              <button className="btn primary" disabled={!(data.queue.length || data.records.length) || !data.remaining} onClick={() => setRunning(true)}>
-                {!data.remaining ? '今天的题量已满' : data.queue.length || data.records.length ? '开始今日复习' : '没有要复习的'}</button>
+              {(due || !data.remaining) && <button className="btn primary" disabled={!data.remaining} onClick={() => setRunning(true)}>
+                {data.remaining ? '开始今日复习' : '今天的题量已满'}</button>}
             </div>
             <div className="meter mt-3"><i style={{ width: pct(Math.min(1, data.done / data.limit)) }} /></div>
             <p className="faint mt-2">出题和判分用 Claude Haiku，每题约 $0.002；已经出过但还没做的题会先用掉。</p>
@@ -203,7 +254,7 @@ export default function Review() {
                   <thead><tr><th>知识点</th><th>这次练</th><th>五个维度</th><th className="num">记住概率</th></tr></thead>
                   <tbody>{data.queue.map(i => (
                     <tr key={i.concept_id}>
-                      <td><Link to={`/concept/${i.concept_id}`}>{i.name}</Link><div className="faint">{i.book}</div></td>
+                      <td><Link to={`/concept/${i.concept_id}`}>{i.name}</Link><div className="faint">{bookTitle(i.book)}</div></td>
                       <td><span className={`dim-tag d-${i.dim}`}>{LEVEL_LABEL[i.dim]}</span><div className="faint">{i.why}</div></td>
                       <td><span className="mini-dims" aria-label="五个维度的分数">{DIMS.map(d => (
                         <i key={d} className={`d-${d}`} title={`${LEVEL_LABEL[d]} ${Math.round(i.dims[d])}`} style={{ height: `${Math.max(6, i.dims[d])}%`, opacity: i.dims[d] ? 1 : 0.25 }} />
@@ -214,14 +265,7 @@ export default function Review() {
                 </table>
               </div>
             </section>
-          ) : (
-            <div className="empty">现在没有要复习的知识点。做过练习的知识点会按遗忘曲线自动回到这里，分数掉到 60 分以下也会回来。
-              <div className="row wrap mt-3" style={{ justifyContent: 'center' }}>
-                <Link className="btn" to="/library">去知识库学新的</Link>
-                <Link className="btn" to="/media">去听看</Link>
-              </div>
-            </div>
-          )}
+          ) : !due && data.remaining > 0 && <WarmUp onStart={ids => { setWarm(ids); setRunning(true) }} />}
         </div>
       )}
     </div>

@@ -108,16 +108,43 @@ def _snippet(text: str, terms: list[str], before: int = 30, size: int = 110) -> 
 _FROM = ("JOIN books b ON b.id=c.book_id LEFT JOIN article_meta m ON m.book_id=b.id WHERE m.deleted_at IS NULL")
 
 
+def _index_query(con, words: list[str]) -> str | None:
+    """A full-text query for these words, or None when one of them is too short for the index. The index holds 3-letter
+    pieces, and most Chinese names and terms have two characters: those are looked up by the pieces they start."""
+    parts = []
+    for w in words:
+        if len(w) >= 3:
+            parts.append(fts_query(w, limit=24, op="AND"))
+        elif len(w) == 2:
+            con.execute("CREATE VIRTUAL TABLE IF NOT EXISTS temp.passage_pieces USING fts5vocab('main','chunks_fts','row')")
+            pieces = [r[0].replace('"', '""') for r in con.execute(
+                "SELECT term FROM temp.passage_pieces WHERE term>=? AND term<?", (w, w + "\U0010ffff"))]
+            if not pieces:
+                return None
+            parts.append(" OR ".join(f'"{p}"' for p in pieces))
+        else:
+            return None
+    return " AND ".join(f"({p})" for p in parts) if parts else None
+
+
 def _passages(con, variant: str):
-    """Where the words are, best first. The full-text index works in 3-letter pieces, so a query with a shorter word
-    (most Chinese names and terms have two characters) reads the passages instead."""
+    """Where the words are, best first: by relevance, or the newest book first when a word has two characters (they are
+    in too many passages for relevance to say much)."""
     cols = "SELECT c.id, c.book_id, c.page, c.t_start, b.title, b.source_type, b.format"
     terms = _terms(variant)
     words = re.findall(r"\w+", variant.lower())
-    if words and all(len(w) >= 3 for w in words):
-        return con.execute(f"{cols} FROM chunks_fts JOIN chunks c ON c.id=chunks_fts.rowid {_FROM} "
-                           "AND chunks_fts MATCH ? ORDER BY bm25(chunks_fts)", (fts_query(variant, limit=24, op="AND"),))
-    # lower() on every passage is most of the cost of this scan, and Chinese has no case
+    match = _index_query(con, words)
+    if match:
+        order = "bm25(chunks_fts)" if all(len(w) >= 3 for w in words) else "c.book_id DESC, c.id"
+        # the index knows no punctuation: "20%" is looked up as "20", so what was typed is checked in the text
+        exact = [] if order.startswith("bm25") else [t for t in terms if not re.fullmatch(r"\w+", t)]
+        found = con.execute(f"{cols} FROM chunks_fts JOIN chunks c ON c.id=chunks_fts.rowid {_FROM} "
+                            f"AND chunks_fts MATCH ?{' AND instr(lower(c.text), ?)' * len(exact)} ORDER BY {order}",
+                            (match, *exact)).fetchall()
+        if found or order.startswith("bm25"):
+            return found
+    # read every passage: a word of one character, or two that only ever end a passage (no piece starts with them).
+    # lower() is most of the cost of this scan, and Chinese has no case
     test = " AND ".join("instr(c.text, ?)" if t.lower() == t.upper() else "instr(lower(c.text), ?)" for t in terms)
     return con.execute(f"{cols} FROM chunks c {_FROM} AND {test} ORDER BY c.book_id DESC, c.id", terms)
 

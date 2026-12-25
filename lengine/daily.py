@@ -4,7 +4,8 @@ A concept enters today's queue when one of its dimension cards is due, or when a
 has decayed below the weak line. For each concept the review rule (mastery.next_step) picks the dimension:
 the first weak link in understand > recall > explain > reason > apply, or a spot check when all are solid.
 The queue is ordered by the lowest recall probability first. Concepts never practised are for learning,
-not review, so they are not in the queue.
+not review, so they are not in the queue. When nothing is due, warmup() offers a few of them to start with;
+answering one gives it cards, and from then on it comes back here like any other.
 """
 from __future__ import annotations
 
@@ -12,11 +13,14 @@ import os
 import re
 import sqlite3
 from datetime import datetime, time, timezone
+from itertools import zip_longest
 
 from . import mastery, practice, recall, review
 from .db import rows
 
 DAILY_LIMIT = int(os.environ.get("REVIEW_DAILY_LIMIT", "20"))
+WARMUP = 5
+WARMUP_WHY = "还没练过：先看一眼要点，再答一道理解题"
 
 
 def _start_of_day_utc(now: datetime) -> str:
@@ -67,6 +71,43 @@ def queue(con: sqlite3.Connection, now: datetime | None = None, book_id: int | N
     return out
 
 
+def warmup(con: sqlite3.Connection, skip: list[int] | None = None, only: list[int] | None = None, n: int = WARMUP) -> list[dict]:
+    """Concepts never practised, to start with: one book after another (the ones read or studied last first), within
+    a book the most important first and prerequisites before what builds on them. Free: reads only.
+    only: just these, in this order (a round that has started keeps its concepts)."""
+    ev = practice.evidence(con)
+    skipped = set(skip or [])
+    found = rows(con.execute(
+        "SELECT c.id, c.name, c.book_id, b.title book, "
+        "(SELECT group_concat(p.requires_id) FROM prerequisites p WHERE p.concept_id=c.id) needs "
+        "FROM concepts c JOIN books b ON b.id=c.book_id LEFT JOIN chapters ch ON ch.id=c.chapter_id "
+        "LEFT JOIN article_meta m ON m.book_id=b.id LEFT JOIN reading_state r ON r.book_id=b.id "
+        "LEFT JOIN (SELECT book_id, max(updated_at) at FROM playback GROUP BY book_id) l ON l.book_id=b.id "
+        "WHERE m.deleted_at IS NULL "
+        "ORDER BY max(coalesce(r.updated_at,''), coalesce(l.at,'')) DESC, b.id DESC, "
+        "c.importance DESC, ch.ord, c.id"))
+    fresh = {c["id"]: c for c in found if c["id"] not in ev and c["id"] not in skipped}
+    if only is not None:
+        chosen = [fresh[i] for i in dict.fromkeys(only) if i in fresh]
+    else:
+        books: dict[int, list[dict]] = {}
+        # two chapters may each have a concept of the same name: one of them, offered or practised, is enough
+        same = {(c["book_id"], c["name"]) for c in found if c["id"] in ev or c["id"] in skipped}
+        for c in fresh.values():
+            if (c["book_id"], c["name"]) not in same:
+                same.add((c["book_id"], c["name"]))
+                books.setdefault(c["book_id"], []).append(c)
+        known = {c["id"] for c in found}
+        for b, cs in books.items():   # first those that stand on nothing not yet practised
+            ready = [all(int(x) in ev or int(x) not in known for x in (c["needs"] or "").split(",") if x) for c in cs]
+            books[b] = [c for c, ok in zip(cs, ready) if ok] + [c for c, ok in zip(cs, ready) if not ok]
+        chosen = [c for turn in zip_longest(*books.values()) for c in turn if c][:n]
+    none = {d: 0 for d in mastery.DIMS}
+    return [{"concept_id": c["id"], "name": c["name"], "book_id": c["book_id"], "book": c["book"], "dim": "understand",
+             "action": "relearn", "why": WARMUP_WHY, "retrievability": 0.0, "due_dims": [], "mastery": 0,
+             "status": "not_started", "dims": none} for c in chosen]
+
+
 _CJK = re.compile(r"[\u3400-\u9fff]")
 
 
@@ -92,15 +133,18 @@ def today(con: sqlite3.Connection, now: datetime | None = None, book_id: int | N
 
 
 def next_item(con: sqlite3.Connection, llm_factory, skip: list[int] | None = None, now: datetime | None = None,
-              skip_records: list[int] | None = None) -> dict:
+              skip_records: list[int] | None = None, warm: list[int] | None = None) -> dict:
     """The next question of today's review, writing it only if no open one exists for that dimension. Every
-    fourth turn (or when no question is left) it is one of the learner's own records to look back at."""
+    fourth turn (or when no question is left) it is one of the learner's own records to look back at. warm: the concepts of a warm-up round, instead of the queue."""
     now = now or datetime.now(timezone.utc)
     t = today(con, now)
     if t["remaining"] <= 0:
         return {"done": True, "reason": "limit", "limit": t["limit"], "answered": t["done"]}
-    items = [i for i in t["queue"] if i["concept_id"] not in set(skip or [])]
-    recs = [r for r in t["records"] if r["id"] not in set(skip_records or [])]
+    if warm is not None:
+        items, recs = warmup(con, skip, only=warm), []
+    else:
+        items = [i for i in t["queue"] if i["concept_id"] not in set(skip or [])]
+        recs = [r for r in t["records"] if r["id"] not in set(skip_records or [])]
     if recs and (not items or t["done"] % 4 == 3):
         return {"done": False, "record": recall.item(con, recs[0]["id"]), "remaining": t["remaining"],
                 "answered": t["done"], "limit": t["limit"]}

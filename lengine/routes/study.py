@@ -26,6 +26,7 @@ class Answer(BaseModel):
 class NextReview(BaseModel):
     skip: list[int] = []
     skip_records: list[int] = []
+    warm: list[int] | None = None      # a warm-up round: these concepts instead of today's queue
 
 
 class RecordReview(BaseModel):
@@ -119,9 +120,15 @@ def review_today():
     return daily.today(core.con)
 
 
+@router.get("/api/review/warmup")
+def review_warmup(skip: str = ""):
+    """A few concepts never practised, to start with when nothing is due. skip: ids already offered."""
+    return daily.warmup(core.con, [int(x) for x in skip.split(",") if x.isdigit()][:500])
+
+
 @router.post("/api/review/next")
 def review_next(body: NextReview):
-    return daily.next_item(core.con, core.llm, body.skip, skip_records=body.skip_records)
+    return daily.next_item(core.con, core.llm, body.skip, skip_records=body.skip_records, warm=body.warm)
 
 
 @router.post("/api/review/record/{ann_id}")

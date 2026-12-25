@@ -54,6 +54,12 @@ def test_text_finds_the_place_in_subtitles_books_and_articles(short_pages):  # n
     assert {m["book_id"] for m in r["moments"]} == {ep} and r["moments"][0]["t_start"] is not None
     assert len(r["passages"]) == search.PER_SOURCE     # one long book does not fill the list
     assert r["passages"][0]["hit"] == "均衡" and "均衡" in r["passages"][0]["snippet"]
+    _chunk(con, book, 9, "这一页的最后两个字是边际")
+    assert search.text(con, "边际")["passages"][0]["page"] == 9      # only at the end of a passage: not in the index
+    assert search.text(con, "均衡 市场会")["passages"] and not search.text(con, "均衡 没有的")["passages"]
+    _chunk(con, book, 10, "税率是20%左右")
+    _chunk(con, _book(con, "较新的书"), 1, "在2008年和2020年发生的事情")
+    assert [p["page"] for p in search.text(con, "20%")["passages"]] == [10]       # not every 20
     hit = search.text(con, "price system")["passages"][0]
     assert hit["hit"].lower() == "price" and hit["page"] in (1, 2, 3, 4)
     assert search.text(con, "我們所做的事情")["moments"]   # typed in traditional, stored simplified

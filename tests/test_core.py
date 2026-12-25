@@ -147,3 +147,28 @@ def test_copied_low_scored_explanation_is_flagged_and_feedback_is_chinese():
     assert r["error_type"] == "copied_text" and r["score"] == 0.45 and "原句" in r["feedback"]
     assert len(g.calls) == 2 and "简体中文" in g.calls[0]     # English feedback was asked again in Chinese
     assert "代价" in r["feedback"]
+
+
+def test_warmup_offers_new_concepts_and_an_answer_puts_one_into_review():
+    con = _con()
+    ids = [i["concept_id"] for i in daily.warmup(con)]
+    assert ids and len(ids) == len(set(ids)) <= daily.WARMUP
+    con.execute("INSERT INTO prerequisites(concept_id, requires_id) VALUES (?,?)", (ids[0], ids[1]))
+    assert [i["concept_id"] for i in daily.warmup(con)][0] == ids[1]            # what the first one builds on comes first
+    con.execute("DELETE FROM prerequisites")
+    con.execute("INSERT INTO books(id, title) VALUES (77, '另一本')")
+    other = con.execute("INSERT INTO concepts(book_id, key, name, kind, form) VALUES (77,'z','别的书','concept','text')").lastrowid
+    assert other in [i["concept_id"] for i in daily.warmup(con)][:2]            # takes turns between books
+    assert other not in [i["concept_id"] for i in daily.warmup(con, skip=[other])]
+    con.execute("INSERT INTO concepts(book_id, key, name, kind, form) VALUES (77,'z2','别的书','concept','text')")
+    assert [i["name"] for i in daily.warmup(con, n=50)].count("别的书") == 1     # the same name in two chapters
+    assert "别的书" not in [i["name"] for i in daily.warmup(con, skip=[other], n=50)]
+    # a round keeps its own concepts and drops the one just answered; the question asks for understanding
+    con.execute("INSERT INTO questions(concept_id, qtype, level, dim, difficulty, prompt, answer) VALUES (?,?,?,?,?,?,?)",
+                (ids[1], "fill_in", "understand", "understand", 2, "q", "x"))
+    item = daily.next_item(con, lambda: None, skip=[ids[0]], now=T0, warm=ids[:2])
+    assert item["item"]["concept_id"] == ids[1] and item["question"] and "relearn" in item
+    _answer(con, ids[1], "understand", 1, T0)
+    assert daily.next_item(con, lambda: None, skip=[ids[0]], now=T0, warm=ids[:2])["reason"] == "empty"
+    assert ids[1] not in [i["concept_id"] for i in daily.warmup(con)]
+    assert ids[1] in [i["concept_id"] for i in daily.queue(con, T0 + timedelta(days=30))]
