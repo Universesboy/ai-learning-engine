@@ -1,10 +1,11 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { api, patch, post, fmtDate, fmtDateTime } from '../api'
 import { useApi } from '../hooks'
 import { ErrorBox, Skeleton, Toast } from '../components/ui'
 import { TASK_ZH } from '../growth/model'
 import '../articles.css'
+import { MoreRows, useQueryText, useRows } from '../nav'
 import { SortOption, SortSelect, byText, byValue, useSort, useSorted } from '../sort'
 
 type Status = 'pending' | 'unread' | 'reading' | 'read' | 'practiced'
@@ -284,79 +285,90 @@ function SyncLine({ sync, onChanged, toast }: { sync: SyncState; onChanged: () =
 
 const NONE: Article[] = []
 
+/** One person is written many ways ("Addy Osmani (@addyosmani)", "Addy Osmani（……工程师）"): the filter goes by the
+ *  name in front of the brackets or the handle. */
+const authorName = (a: string) => a.split(/[（(；;｜|]|\s@|，|, /)[0].trim() || a.trim()
+
 export default function Articles() {
-  const [q, setQ] = useState('')
-  const [typed, setTyped] = useState('')
-  const [kind, setKind] = useState('')
-  const [author, setAuthor] = useState('')
-  const [status, setStatus] = useState<'' | Status>('')
+  // the filters live in the address, so coming back from an article keeps them
+  const [params, setParams] = useSearchParams()
+  const q = params.get('q') ?? '', kind = params.get('kind') ?? '', author = params.get('author') ?? ''
+  const asked = params.get('status') as Status | null
+  const status: '' | Status = asked && ORDER.includes(asked) ? asked : ''
+  const put = (ch: Record<string, string>) => setParams(p => { const n = new URLSearchParams(p); for (const [k, v] of Object.entries(ch)) if (v) n.set(k, v); else n.delete(k); return n }, { replace: true })
+  const [typed, setTyped] = useQueryText(q, v => put({ q: v }))
+  const [adding, setAdding] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
   const [removed, setRemoved] = useState(false)
-  useEffect(() => { const t = window.setTimeout(() => setQ(typed.trim()), 300); return () => window.clearTimeout(t) }, [typed])
+  const clear = () => { setTyped(''); put({ q: '', kind: '', author: '', status: '' }) }
   const query = useMemo(() => {
     const p = new URLSearchParams()
     if (q) p.set('q', q)
     if (kind) p.set('kind', kind)
-    if (author) p.set('author', author)
     if (status) p.set('status', status)
     if (removed) p.set('deleted', 'true')
     p.set('today', localDay())
     return p.toString()
-  }, [q, kind, author, status, removed])
-  const { data, error, reload } = useApi<Listing>(`/articles?${query}`)
+  }, [q, kind, status, removed])
+  const { data, error, reload } = useApi<Listing>(`/articles?${query}`, { keep: true })
   // the list from before stays on screen while a new search loads
   const last = useRef<Listing | null>(null)
   if (data) last.current = data
   const d = data ?? last.current
   const sort = useSort('articles.sort', SORTS)
-  const items = useSorted(d?.items ?? NONE, sort.option)
+  const byAuthor = useMemo(() => (d?.items ?? NONE).filter(a => !author || authorName(a.author ?? '') === author), [d, author])
+  const items = useSorted(byAuthor, sort.option)
+  const authors = useMemo(() => Array.from(new Set((d?.facets.authors ?? []).map(authorName))), [d])
+  const rows = useRows(items.length, 25)
   if (error && !d) return <ErrorBox message={error} retry={reload} />
   const filtered = !!(q || kind || author || status)
   return (
     <div className="fade-in articles">
       <div className="page-head">
         <div><h1>{removed ? '移出列表的文章' : '文章'}</h1><p className="muted">{removed ? '这些文章不在列表里了，正文、划线和笔记都还在，随时可以放回去。' : '一篇一条记录：像读书一样阅读、划线、写笔记、问 AI，读完标成已读。'}</p></div>
-        {d && !removed && <button className="btn" onClick={() => document.getElementById('add')?.scrollIntoView({ behavior: 'smooth' })}>＋ 添加文章</button>}
+        {d && !removed && <button className="btn" aria-expanded={adding} onClick={() => setAdding(o => !o)}>{adding ? '收起' : '＋ 添加文章'}</button>}
       </div>
       {error && d && <p className="error" role="alert">没能刷新列表：{error} <button className="btn small" onClick={reload}>重试</button></p>}
       {!d ? <Skeleton h={160} /> : (
         <>
+          {/* stays mounted: closing it must not throw away a half-written article */}
+          <div hidden={removed || !adding}><AddArticles onDone={reload} toast={setToast} /></div>
           {!removed && d.facets.due > 0 && <DueList key={d.facets.due} onChanged={reload} toast={setToast} />}
           {!removed && d.sync && <SyncLine sync={d.sync} onChanged={reload} toast={setToast} />}
           <div className="art-tools">
             <input className="art-search" type="search" value={typed} onChange={e => setTyped(e.target.value)} placeholder="搜标题、作者、结论和正文" aria-label="搜索文章" />
             <div className="chips" role="toolbar" aria-label="按阅读状态筛选">
-              <button className={`chip${status === '' ? ' on' : ''}`} onClick={() => setStatus('')}>全部 {d.facets.total}</button>
+              <button className={`chip${status === '' ? ' on' : ''}`} onClick={() => put({ status: '' })}>全部 {d.facets.total}</button>
               {ORDER.filter(s => d.facets.status[s] > 0).map(s => (
-                <button key={s} className={`chip${status === s ? ' on' : ''}`} onClick={() => setStatus(status === s ? '' : s)}>{d.status_labels[s]} {d.facets.status[s]}</button>
+                <button key={s} className={`chip${status === s ? ' on' : ''}`} onClick={() => put({ status: status === s ? '' : s })}>{d.status_labels[s]} {d.facets.status[s]}</button>
               ))}
             </div>
             <div className="art-selects">
               {d.facets.kinds.length > 0 && (
-                <select value={kind} onChange={e => setKind(e.target.value)} aria-label="按类型筛选">
+                <select value={kind} onChange={e => put({ kind: e.target.value })} aria-label="按类型筛选">
                   <option value="">所有类型</option>{d.facets.kinds.map(k => <option key={k}>{k}</option>)}
                 </select>
               )}
-              {d.facets.authors.length > 1 && (
-                <select value={author} onChange={e => setAuthor(e.target.value)} aria-label="按作者筛选">
-                  <option value="">所有作者</option>{d.facets.authors.map(k => <option key={k}>{k}</option>)}
+              {authors.length > 1 && (
+                <select value={author} onChange={e => put({ author: e.target.value })} aria-label="按作者筛选">
+                  <option value="">所有作者</option>{authors.map(k => <option key={k}>{k}</option>)}
                 </select>
               )}
               {d.items.length > 1 && <SortSelect options={SORTS} value={sort.option.key} onChange={sort.pick} />}
-              {filtered && <button className="btn small ghost" onClick={() => { setTyped(''); setQ(''); setKind(''); setAuthor(''); setStatus('') }}>清除筛选</button>}
+              {filtered && <button className="btn small ghost" onClick={clear}>清除筛选</button>}
             </div>
           </div>
-          {d.items.length === 0 && (
+          {items.length === 0 && (
             <div className="empty">{filtered ? '没有符合条件的文章。' : removed ? '没有移出列表的文章。' : '还没有文章。可以粘贴一篇，或者把 Notion 导出的文章库一次导进来。'}</div>
           )}
-          {filtered && d.items.length > 0 && <p className="faint art-count">找到 {d.items.length} 篇</p>}
+          {filtered && items.length > 0 && <p className="faint art-count">找到 {items.length} 篇</p>}
           <div className="art-list">
-            {items.map(a => <ArticleCard key={a.id} a={a} labels={d.status_labels} onChanged={reload} toast={setToast} />)}
+            {items.slice(0, rows.count).map(a => <ArticleCard key={a.id} a={a} labels={d.status_labels} onChanged={reload} toast={setToast} />)}
           </div>
+          <MoreRows rows={rows} total={items.length} unit="篇" />
           {(d.facets.removed > 0 || removed) && (
-            <p className="art-removed"><button className="btn small ghost" onClick={() => { setTyped(''); setQ(''); setKind(''); setAuthor(''); setStatus(''); setRemoved(r => !r) }}>{removed ? '回到文章列表' : `看移出列表的 ${d.facets.removed} 篇`}</button></p>
+            <p className="art-removed"><button className="btn small ghost" onClick={() => { clear(); setRemoved(r => !r) }}>{removed ? '回到文章列表' : `看移出列表的 ${d.facets.removed} 篇`}</button></p>
           )}
-          {!removed && <AddArticles onDone={reload} toast={setToast} />}
         </>
       )}
       <Toast text={toast} onClose={() => setToast(null)} />

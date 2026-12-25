@@ -2,10 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import { useApi } from '../hooks'
-import { ErrorBox, Skeleton, Toast } from '../components/ui'
+import { ErrorBox, Skeleton, StaleNotice, Toast } from '../components/ui'
 import { AddMedia, UploadQueue } from '../components/AddMedia'
 import { ImportQueue } from '../components/BatchImport'
 import { onImported } from '../importer'
+import { MoreRows, useQueryText, useRows } from '../nav'
 import { SortOption, SortSelect, byText, byValue, useSort, useSorted } from '../sort'
 import { Ep, EpisodeSummary, SearchHit, SourceType, fmtDuration, fmtTime, inProgress, mergeEpisodes, sourceLink } from '../media'
 import { EpTile, ResumeCard, Ring } from '../components/MediaBits'
@@ -60,8 +61,15 @@ const SORTS: SortOption<Ep>[] = [
 const BY_MONTH = new Set(['default', 'published-old'])
 const monthOf = (d: string | null) => d ? `${d.slice(0, 4)} 年 ${Number(d.slice(5, 7))} 月` : '日期未知'
 
-function Search({ type }: { type: SourceType | null }) {
-  const [q, setQ] = useState('')
+/** Episodes by name (every word somewhere in the title, source or topics), then moments in the subtitles. */
+function Search({ type, eps }: { type: SourceType | null; eps: Ep[] }) {
+  const [params, setParams] = useSearchParams()
+  // the query stays in the address, so coming back from a result keeps the results
+  const [q, setQ] = useQueryText(params.get('q') ?? '', v => setParams(p => { const n = new URLSearchParams(p); if (v) n.set('q', v); else n.delete('q'); return n }, { replace: true }), 400)
+  const [all, setAll] = useState(false)
+  const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const named = words.length ? eps.filter(e => { const t = `${e.title} ${e.series ?? ''} ${e.topics.join(' ')}`.toLowerCase(); return words.every(w => t.includes(w)) }) : []
+  useEffect(() => setAll(false), [q])
   const [hits, setHits] = useState<SearchHit[] | null>(null)
   const [err, setErr] = useState<string | null>(null)
   useEffect(() => {
@@ -75,16 +83,28 @@ function Search({ type }: { type: SourceType | null }) {
   }, [q, type])
   return (
     <div className="ep-search">
-      <input className="input" type="search" value={q} onChange={e => setQ(e.target.value)} placeholder="搜字幕：人名、机构、事件……" aria-label="搜索字幕" />
+      <input className="input" type="search" value={q} onChange={e => setQ(e.target.value)} placeholder="搜标题和字幕：人名、机构、事件……" aria-label="搜索标题和字幕" />
       {err && <p className="error">{err}</p>}
+      {named.length > 0 && (
+        <div className="panel search-hits fade-in">
+          <p className="faint hits-head">标题 · {named.length} 集</p>
+          {(all ? named.slice(0, 100) : named.slice(0, 4)).map(e => (
+            <Link key={e.id} to={sourceLink(e.kind, e.id)} className="hit"><EpTile e={e} size={34} />
+              <span className="hit-body"><b>{e.title}</b><span className="faint">{[e.series, e.published_at, fmtDuration(e.duration_sec)].filter(Boolean).join(' · ')}</span></span>
+            </Link>
+          ))}
+          {!all && named.length > 4 && <button className="btn small ghost" onClick={() => setAll(true)}>{named.length > 100 ? '显示前 100 集' : `显示全部 ${named.length} 集`}</button>}
+        </div>
+      )}
       {hits && (
         <div className="panel search-hits fade-in">
+          <p className="faint hits-head">字幕里提到</p>
           {hits.length ? hits.map((h, i) => (
             <Link key={i} to={sourceLink(h.source_type, h.book_id, h.t_start)} className="hit">
               <span className="time-chip">{fmtTime(h.t_start)}</span>
               <span className="hit-body"><b>{h.title}</b><span className="faint">{h.snippet}</span></span>
             </Link>
-          )) : <p className="faint">没有找到「{q.trim()}」。</p>}
+          )) : <p className="faint">字幕里没有「{q.trim()}」。</p>}
         </div>
       )}
     </div>
@@ -98,8 +118,8 @@ const KINDS: [Kind, string][] = [['all', '全部'], ['podcast', '播客'], ['vid
 export default function MediaList() {
   const [params, setParams] = useSearchParams()
   const kind: Kind = params.get('type') === 'podcast' || params.get('type') === 'video' ? params.get('type') as SourceType : 'all'
-  const pods = useApi<{ episodes: EpisodeSummary[]; series: string[] }>('/media?type=podcast')
-  const vids = useApi<{ episodes: EpisodeSummary[]; series: string[] }>('/media?type=video')
+  const pods = useApi<{ episodes: EpisodeSummary[]; series: string[] }>('/media?type=podcast', { keep: true })
+  const vids = useApi<{ episodes: EpisodeSummary[]; series: string[] }>('/media?type=video', { keep: true })
   const error = pods.error || vids.error
   const { reload: reloadPods } = pods, { reload: reloadVids } = vids
   const reload = useCallback(() => { reloadPods(); reloadVids() }, [reloadPods, reloadVids])
@@ -108,11 +128,13 @@ export default function MediaList() {
     const merged = mergeEpisodes(pods.data?.episodes, vids.data?.episodes)
     return merged ? { episodes: merged.filter(e => kind === 'all' || e.kind === kind) } : null
   }, [pods.data, vids.data, kind])
-  const topic = params.get('topic') || '全部'
-  const setTopic = (v: string) => setParams(p => { const n = new URLSearchParams(p); if (v === '全部') n.delete('topic'); else n.set('topic', v); return n }, { replace: true })
-  const [source, setSource] = useState('全部')
-  const [tier, setTier] = useState('全部')
-  const [listen, setListen] = useState<Listen>('all')
+  // every filter lives in the address: coming back from an episode, or reloading, keeps them
+  const put = (k: string, v: string, none: string) => setParams(p => { const n = new URLSearchParams(p); if (v === none) n.delete(k); else n.set(k, v); return n }, { replace: true })
+  const topic = params.get('topic') || '全部', setTopic = (v: string) => put('topic', v, '全部')
+  const askedSource = params.get('source') || '全部', setSource = (v: string) => put('source', v, '全部')
+  const askedTier = params.get('tier') || '全部', setTier = (v: string) => put('tier', v, '全部')
+  const asked = params.get('listen')
+  const listen: Listen = LISTEN.find(([k]) => k === asked)?.[0] ?? 'all', setListen = (v: Listen) => put('listen', v, 'all')
   const [toast, setToast] = useState<string | null>(null)
   const [importing, setImporting] = useState(false)
   const [selecting, setSelecting] = useState(false)
@@ -121,12 +143,7 @@ export default function MediaList() {
   const topicInfo = useTopicInfo(kind, false)
   const { reload: reloadTopics } = topicInfo
   const refresh = useCallback(() => { reload(); reloadTopics() }, [reload, reloadTopics])
-  const lastKind = useRef(kind)
-  useEffect(() => {
-    if (lastKind.current === kind) return   // arriving (or StrictMode's second run): a ?topic= link keeps its filter
-    lastKind.current = kind
-    setTopic('全部'); setSource('全部'); setTier('全部'); setListen('all'); setPicked(new Set())
-  }, [kind]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => setPicked(new Set()), [kind])
 
   const eps = useMemo(() => data?.episodes ?? [], [data])
   const tiers = useMemo(() => ['全部', ...Array.from(new Set(eps.map(e => e.tier).filter(Boolean) as string[]))], [eps])
@@ -135,19 +152,29 @@ export default function MediaList() {
     for (const e of eps) m.set(e.series, (m.get(e.series) ?? 0) + 1)
     return Array.from(m.entries()).sort((a, b) => b[1] - a[1])
   }, [eps])
+  // a source or tier in the address that no longer exists (renamed, removed) counts as no filter
+  const source = sources.some(([n]) => (n ?? NO_SOURCE) === askedSource) ? askedSource : '全部'
+  const tier = tiers.includes(askedTier) ? askedTier : '全部'
   const sort = useSort('media.sort', SORTS)
   const ordered = useSorted(eps, sort.option)
-  const shown = ordered.filter(e => (topic === '全部' || (topic === UNTAGGED ? !e.topics.length : e.topics.includes(topic)))
+  const shown = useMemo(() => ordered.filter(e => (topic === '全部' || (topic === UNTAGGED ? !e.topics.length : e.topics.includes(topic)))
     && (source === '全部' || (source === NO_SOURCE ? !e.series : e.series === source)) && (tier === '全部' || e.tier === tier)
-    && (listen === 'all' || (listen === 'pending' ? e.transcript_status !== 'ready' : listenState(e) === listen)))
+    && (listen === 'all' || (listen === 'pending' ? e.transcript_status !== 'ready' : listenState(e) === listen))), [ordered, topic, source, tier, listen])
   const resuming = inProgress(eps).slice(0, 4)
   const pick = useCallback((id: number) => setPicked(p => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n }), [])
   const pickedIds = eps.filter(e => picked.has(e.id)).map(e => e.id)
   const pickedTopics = Array.from(new Set(eps.filter(e => picked.has(e.id)).flatMap(e => e.topics)))
   const allPicked = shown.length > 0 && shown.every(e => picked.has(e.id))
+  // only the first rows are drawn (1,600 at once made the phone page 200,000 px long); the rest follow on scrolling
+  const rows = useRows(shown.length)
   const groups: [string, Ep[]][] = []
   const byMonth = BY_MONTH.has(sort.option.key)
-  for (const e of shown) { const m = byMonth ? monthOf(e.published_at) : ''; const last = groups[groups.length - 1]; if (last?.[0] === m) last[1].push(e); else groups.push([m, [e]]) }
+  const inMonth = useMemo(() => {
+    const n = new Map<string, number>()
+    for (const e of shown) { const m = monthOf(e.published_at); n.set(m, (n.get(m) ?? 0) + 1) }
+    return n
+  }, [shown])
+  for (const e of shown.slice(0, rows.count)) { const m = byMonth ? monthOf(e.published_at) : ''; const last = groups[groups.length - 1]; if (last?.[0] === m) last[1].push(e); else groups.push([m, [e]]) }
 
   const importBundle = async (f: File) => {
     const fd = new FormData(); fd.append('file', f)
@@ -161,7 +188,7 @@ export default function MediaList() {
     } catch (e: any) { setToast(e.message) } finally { setImporting(false) }
   }
 
-  if (error) return <ErrorBox message={error} retry={reload} />
+  if (error && !data) return <ErrorBox message={error} retry={reload} />
   return (
     <div className="fade-in">
       <div className="page-head media-head">
@@ -178,13 +205,15 @@ export default function MediaList() {
         </div>
       </div>
       <div className="seg kinds" role="group" aria-label="类型">
-        {KINDS.map(([k, l]) => <button key={k} className={`seg-item${k === kind ? ' on' : ''}`} aria-pressed={k === kind} onClick={() => setParams(k === 'all' ? {} : { type: k }, { replace: true })}>{l}</button>)}
+        {KINDS.map(([k, l]) => <button key={k} className={`seg-item${k === kind ? ' on' : ''}`} aria-pressed={k === kind} onClick={() => setParams(p => {   // the other kind has its own topics and sources: only the search goes along
+          const n = new URLSearchParams(); if (k !== 'all') n.set('type', k); const q = p.get('q'); if (q) n.set('q', q); return n }, { replace: true })}>{l}</button>)}
       </div>
+      <StaleNotice message={error} retry={reload} />
       <UploadQueue />
       <ImportQueue />
       {!data ? <Skeleton h={300} /> : (
         <div className="stack">
-          <Search type={kind === 'all' ? null : kind} />
+          <Search type={kind === 'all' ? null : kind} eps={eps} />
           {resuming.length > 0 && (
             <section>
               <h2 className="section-title">继续收听</h2>
@@ -214,12 +243,12 @@ export default function MediaList() {
           {selecting && <BulkTopics ids={pickedIds} info={topicInfo.info} selectedTopics={pickedTopics}
             onDone={m => { setToast(m); refresh() }} onClear={() => { setSelecting(false); setPicked(new Set()) }} />}
           {shown.length
-            ? groups.map(([m, list]) => (
+            ? <>{groups.map(([m, list]) => (
               <section key={m} className="ep-group">
-                {m && <h3 className="ep-group-title">{m}<span className="faint">{list.length} 集</span></h3>}
+                {m && <h3 className="ep-group-title">{m}<span className="faint">{inMonth.get(m)} 集</span></h3>}
                 <div className="ep-list">{list.map(e => <Row key={e.id} e={e} showType={kind === 'all'} selecting={selecting} picked={picked.has(e.id)} onPick={pick} />)}</div>
               </section>
-            ))
+            ))}<MoreRows rows={rows} total={shown.length} unit="集" /></>
             : <div className="empty">{eps.length ? '没有符合筛选条件的一集。' : kind === 'all'
               ? <>这里还是空的。点右上角「添加」：选音频或视频文件（可以一次选多个），或者贴一个 YouTube、B 站链接。</>
               : kind === 'video'

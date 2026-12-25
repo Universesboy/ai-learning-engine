@@ -6,7 +6,7 @@ import { SortOption, SortSelect, byText, byValue, useSort, useSorted } from '../
 import { BatchImport, ImportQueue } from '../components/BatchImport'
 import { UploadQueue } from '../components/AddMedia'
 import { onImported } from '../importer'
-import { Cover, ErrorBox, RepairBanner, Skeleton, StatusMeter, Toast } from '../components/ui'
+import { Cover, ErrorBox, RepairBanner, Skeleton, StaleNotice, StatusMeter, Toast } from '../components/ui'
 
 function AiState({ b }: { b: BookSummary }) {
   const j = b.job
@@ -86,7 +86,7 @@ const SORTS: SortOption<BookSummary>[] = [
 const NONE: BookSummary[] = []
 
 export default function Library() {
-  const { data, error, reload } = useApi<BookSummary[]>('/library')
+  const { data, error, reload } = useApi<BookSummary[]>('/library', { keep: true })
   const [toast, setToast] = useState<string | null>(null)
   const [filter, setFilter] = useState<string>(() => { try { return localStorage.getItem('library.filter') || '全部' } catch { return '全部' } })
   const [busy, setBusy] = useState(false)
@@ -120,7 +120,7 @@ export default function Library() {
     setBusy(true)
     try { await post('/library/category-suggestions'); reload() } catch (e: any) { setToast(e.message) } finally { setBusy(false) }
   }
-  if (error) return <ErrorBox message={error} retry={reload} />
+  if (error && !data) return <ErrorBox message={error} retry={reload} />
   const current = groups.some(([c]) => c === filter) ? filter : '全部'  // a saved filter whose shelf is now empty
   const shown = current === '全部' ? groups : groups.filter(([c]) => c === current)
   return (
@@ -129,6 +129,7 @@ export default function Library() {
         <div><h1>知识库</h1><p className="muted">按分类整理的书架：每本书一个知识档案，记录结构、知识点、掌握情况和复习需求。</p></div>
         {data && <button className="btn" onClick={() => document.getElementById('import')?.scrollIntoView({ behavior: 'smooth' })}>＋ 批量导入</button>}
       </div>
+      <StaleNotice message={error} retry={reload} />
       <RepairBanner onDone={reload} />
       {!data ? <div className="grid books"><Skeleton h={210} /><Skeleton h={210} /></div> : (
         <>

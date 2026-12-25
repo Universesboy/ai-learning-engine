@@ -370,3 +370,22 @@ def test_declared_english_video_gets_its_transcript_and_plays_embedded(tmp_path,
     assert c.post("/api/media/link", json={"url": "https://youtu.be/DUhM2-mAdEk"}).json()["status"] == "exists"
     again = c.post("/api/media/import", files={"file": ("b.zip", blob, "application/zip")}).json()
     assert again["imported"] == 0 and again["skipped"] == 3
+
+
+def test_today_feed_offers_what_to_pick_up_again(tmp_path, monkeypatch, short_pages):
+    """今天: episodes in progress, new ones, the text being read and unread articles; finished things drop out."""
+    api, c, bid = _episode_app(tmp_path, monkeypatch, sub=vtt())
+    f = c.get("/api/overview").json()["feed"]
+    assert [e["id"] for e in f["fresh"]] == [bid] and f["listening"] == [] and f["reading"] is None and f["unread_count"] == 0
+    a, b = (c.post("/api/articles", json={"title": t, "text": "正文。" * 40}).json()["id"] for t in ("甲", "乙"))
+    c.post(f"/api/media/{bid}/progress", json={"position": 60})
+    api.con.execute("INSERT INTO reading_state(book_id, progression) VALUES (?, 0.4)", (a,))
+    api.con.commit()
+    f = c.get("/api/overview").json()["feed"]
+    assert [e["id"] for e in f["listening"]] == [bid] and f["fresh"] == []        # started: no longer new
+    assert f["reading"]["id"] == a and f["unread_count"] == 2 and {x["id"] for x in f["unread"]} == {a, b}
+    assert c.patch(f"/api/articles/{a}", json={"status": "read"}).status_code == 200
+    c.post(f"/api/articles/{b}/delete", json={"on": True})
+    c.post(f"/api/media/{bid}/progress", json={"position": 495, "completed": True})
+    f = c.get("/api/overview").json()["feed"]
+    assert f == {"listening": [], "fresh": [], "reading": None, "unread_count": 0, "unread": []}

@@ -6,7 +6,11 @@ export class ApiError extends Error {
 }
 
 export async function api<T = any>(path: string, opts: RequestInit = {}): Promise<T> {
-  const r = await fetch('/api' + path, opts)
+  let r: Response
+  try { r = await fetch('/api' + path, opts) } catch (e: any) {
+    if (e?.name === 'AbortError') throw e
+    throw new ApiError('连不上服务器，检查一下网络再试')   // the browser's own words are "Failed to fetch"
+  }
   const isGet = (opts.method ?? 'GET') === 'GET'
   if (r.ok && isGet) noteResponse(path, r.headers.get(SNAPSHOT_HEADER))
   // the Worker's "starting, try again" while the app wakes: the banner reloads this path once it is up
