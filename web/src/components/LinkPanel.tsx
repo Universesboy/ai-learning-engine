@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api, Job, JOB_ACTIVE, post, pct } from '../api'
+import { bookTitle } from '../title'
 
 interface Links {
   stats: { total: number; cross_book: number; by_type: Record<string, number>; checks: Record<string, number> }
@@ -65,7 +66,7 @@ export function LinkPanel({ onDone }: { onDone: () => void }) {
   if (!unlinked.length) return null
   return (
     <section className="panel job">
-      <p><b>{unlinked.length} 本书还没有建立关联：</b>{unlinked.map(b => `《${b.title}》`).join('')}。
+      <p><b>{unlinked.length} 本书还没有建立关联：</b>{unlinked.map(b => `《${bookTitle(b.title)}》`).join('')}。
         先在本机计算知识点向量（不花钱），再告诉你章节要点和关系判断的预计花费。</p>
       <div className="row mt-3"><button className="btn primary" disabled={busy} onClick={start}>{busy ? '正在开始……' : '建立关联'}</button></div>
       {err && <p className="error">{err}</p>}

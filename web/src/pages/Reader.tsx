@@ -12,6 +12,8 @@ import { AnnColor, AnnKind, Annotation, useAnnotations } from '../reader/annotat
 import { clearPaint, hitTest, locate, paint, Painted } from '../reader/highlights'
 import { Draft, NoteSheet, NotesPanel, SelectionBar } from '../reader/NotesUI'
 import { AiPanel, AiSelection, AiSource } from '../reader/AiPanel'
+import { bookTitle } from '../title'
+import { isSearchKey, openSearch } from '../search'
 
 // pdf.js (~400 KB) and foliate-js load only for the books that need them
 const PdfView = lazy(() => import('../reader/PdfView').then(m => ({ default: m.PdfView })))
@@ -67,7 +69,7 @@ export default function Reader() {
   const nav = useNavigate()
   const loc = useLocation()
   const { meta, error } = useMeta(bookId)
-  useTitle(meta?.book.title)
+  useTitle(bookTitle(meta?.book.title))
   const [prefs, setPrefs] = useReaderPrefs()
   const [panel, setPanel] = useState<Panel>(null)
   const [chrome, setChrome] = useState(true)
@@ -188,6 +190,7 @@ export default function Reader() {
 
   // keys
   const onKey = useCallback((e: KeyboardEvent) => {
+    if (isSearchKey(e)) { e.preventDefault(); openSearch(); return }   // the EPUB page is a frame: its keys only come here
     const tag = (e.target as HTMLElement)?.tagName
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.metaKey || e.ctrlKey || e.altKey) return
     const v = viewRef.current
@@ -401,7 +404,7 @@ export default function Reader() {
       <header className="rd-top" aria-hidden={!chrome || undefined}>
         <button className="rd-icon" onClick={() => ((loc.state as { back?: boolean } | null)?.back ? nav(-1) : nav(`/library/${bookId}`))} aria-label="返回">{Ic.back}</button>
         <div className="rd-title">
-          <b>{meta.book.title}</b>
+          <b>{bookTitle(meta.book.title)}</b>
           <span>{reloc?.label ?? ''}</span>
         </div>
         {meta.views.length > 1 && (

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Status, STATUS_LABEL } from '../api'
 import { cssVar, useIsDark } from '../hooks'
+import { bookTitle } from '../title'
 
 export interface FieldData {
   books: { id: number; title: string }[]
@@ -50,7 +51,7 @@ export function MasteryField({ data }: { data: FieldData }) {
     for (const book of data.books) {
       const chs = data.chapters.filter(ch => ch.book_id === book.id && byChapter.has(ch.id))
       if (!chs.length) continue
-      if (data.books.length > 1) { labels.push({ x: PAD, y: y + 12, text: book.title }); y += BOOK_HEAD }
+      if (data.books.length > 1) { labels.push({ x: PAD, y: y + 12, text: bookTitle(book.title) }); y += BOOK_HEAD }
       let x = PAD, rowH = 0
       for (const ch of chs) {
         const items = byChapter.get(ch.id)!

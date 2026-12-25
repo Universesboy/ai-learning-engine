@@ -8,6 +8,7 @@ import { fmtTime, sourceLink } from '../media'
 import { Record_, recordHref } from '../components/Records'
 import { KIND_LABEL as ANN_LABEL } from '../reader/annotations'
 import '../records.css'
+import { bookTitle } from '../title'
 
 interface Item {
   concept_id: number; name: string; book: string; dim: string; action: string; why: string
@@ -53,7 +54,7 @@ function Flow({ onExit }: { onExit: () => void }) {
       <section className="panel review-head">
         <div className="row">
           <div className="grow">
-            <p className="faint">{it.book}</p>
+            <p className="faint">{bookTitle(it.book)}</p>
             <h2><Link to={`/concept/${it.concept_id}`}>{it.name}</Link></h2>
           </div>
           <span className="faint">本轮第 {graded ? count : count + 1} 题</span>
@@ -115,7 +116,7 @@ function RecordCard({ r, n, onDone, onSkip, onExit }: { r: RecordItem; n: number
       <section className="panel review-head">
         <div className="row">
           <div className="grow">
-            <p className="faint">回顾你的{ANN_LABEL[a.kind as keyof typeof ANN_LABEL] ?? '记录'} · {a.source_title}{a.page ? ` · 第 ${a.page} 页` : ''}</p>
+            <p className="faint">回顾你的{ANN_LABEL[a.kind as keyof typeof ANN_LABEL] ?? '记录'} · {bookTitle(a.source_title)}{a.page ? ` · 第 ${a.page} 页` : ''}</p>
             <h2>{r.new ? '这是你之前记下的' : `第 ${r.reviews + 1} 次回顾`}</h2>
           </div>
           <span className="faint">本轮第 {n} 题</span>
@@ -191,7 +192,7 @@ export default function Review() {
               <h3>回顾你的记录</h3>
               <p className="faint">划线、批注、想法、疑问和收藏，记下一天后开始按遗忘曲线回来，每天最多 {data.records_per_day} 条，穿插在题目之间。不用 AI，不花钱。</p>
               <ul className="recall-list mt-2">{data.records.map(r => (
-                <li key={r.id}><span className="faint">{ANN_LABEL[r.kind as keyof typeof ANN_LABEL] ?? r.kind} · {r.source_title}</span> {r.text || r.quote}{(r.text || r.quote).length >= 80 ? '…' : ''}</li>
+                <li key={r.id}><span className="faint">{ANN_LABEL[r.kind as keyof typeof ANN_LABEL] ?? r.kind} · {bookTitle(r.source_title)}</span> {r.text || r.quote}{(r.text || r.quote).length >= 80 ? '…' : ''}</li>
               ))}</ul>
             </section>
           )}

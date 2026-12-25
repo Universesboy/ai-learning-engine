@@ -1,6 +1,7 @@
 import '../records.css'
 import { Link } from 'react-router-dom'
 import { Annotation, COLORS, KIND_LABEL } from '../reader/annotations'
+import { bookTitle } from '../title'
 
 /** A reading record outside the reader (我的知识库, 阅读档案): what was marked, what the learner wrote, and where. */
 
@@ -10,7 +11,7 @@ export interface ConceptHit { id: number; name: string; summary: string | null; 
 
 /** The place a record came from, opened where it is: the reader at its page (the quote highlighted), or the
  *  个人成长 document. */
-export function recordHref(a: Record_): string {
+export function recordHref(a: Pick<Record_, 'book_id' | 'doc_path' | 'quote' | 'page'>): string {
   if (a.doc_path) return `/growth?file=${encodeURIComponent(a.doc_path)}`
   const q = a.quote.replace(/\s+/g, ' ').trim().slice(0, 24)
   const p = new URLSearchParams()
@@ -30,7 +31,7 @@ export function RecordCard({ a, showSource = true, note }: { a: Record_; showSou
     <article className="rec" style={css ? { borderLeftColor: css } : undefined}>
       <header className="rec-head">
         <span className={`rec-kind k-${a.kind}`}>{KIND_LABEL[a.kind]}{a.kind === 'question' && a.resolved_at ? ' · 已解决' : ''}</span>
-        {showSource && <Link className="rec-src" to={archiveHref(a)} title="这本书/这篇文档的阅读档案">{a.source_title || '未命名'}</Link>}
+        {showSource && <Link className="rec-src" to={archiveHref(a)} title="这本书/这篇文档的阅读档案">{bookTitle(a.source_title) || '未命名'}</Link>}
         {a.page ? <span className="faint">第 {a.page} 页</span> : null}
         {a.match === 'meaning' && <span className="rec-match" title="没有出现你搜的词，但意思相近">意思相近</span>}
         {note && <span className="faint">{note}</span>}
@@ -54,7 +55,7 @@ export function ConceptChips({ items, title }: { items: ConceptHit[]; title: str
   return (
     <div className="rec-concepts">
       <span className="faint">{title}</span>
-      {items.map(c => <Link key={c.id} className="chip" to={`/concept/${c.id}`} title={c.summary ?? ''}>{c.name}<span className="faint"> · {c.book_title}</span></Link>)}
+      {items.map(c => <Link key={c.id} className="chip" to={`/concept/${c.id}`} title={c.summary ?? ''}>{c.name}<span className="faint"> · {bookTitle(c.book_title)}</span></Link>)}
     </div>
   )
 }

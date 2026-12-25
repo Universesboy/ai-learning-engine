@@ -2,6 +2,7 @@ import { FormEvent, useState } from 'react'
 import { post } from '../api'
 import { useSave } from './bits'
 import { GrowthLink, Snapshot } from './model'
+import { bookTitle } from '../title'
 
 /** What a record can be tied to from these pages, and the words for each kind and each kind of tie. */
 const KIND_ZH: Record<string, string> = {
@@ -17,7 +18,7 @@ function options(data: Snapshot, kind: Pickable): [number, string][] {
   if (kind === 'goal') return data.goals.map(g => [g.id, g.title])
   if (kind === 'skill') return data.skills.map(s => [s.id, s.name])
   if (kind === 'project') return data.projects.map(p => [p.id, p.name])
-  return data.reviews.map(r => [r.id, r.source_title])
+  return data.reviews.map(r => [r.id, bookTitle(r.source_title)])
 }
 
 /** The ties of one record: each can be removed (the tie only, never the record on the other side), and a new one

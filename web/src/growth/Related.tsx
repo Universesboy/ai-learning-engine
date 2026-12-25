@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { api, post } from '../api'
 import { ErrorBox } from '../components/ui'
 import { useSave } from './bits'
+import { bookTitle } from '../title'
 
 interface Unit { kind: 'note' | 'annotation'; id: number; label: string; text: string; page: number | null; book_id: number | null }
 interface Item { review_id: number; source_title: string; score: number; mine: Unit; theirs: Unit }
@@ -57,7 +58,7 @@ export function Related({ reviewId, onChanged, toast }: { reviewId: number; onCh
       {found?.items.map(it => (
         <div key={it.review_id} className="g-rel">
           <div className="row g-rel-head">
-            <Link className="g-list-main" to={`/growth?tab=reviews&review=${it.review_id}`}>{it.source_title}</Link>
+            <Link className="g-list-main" to={`/growth?tab=reviews&review=${it.review_id}`}>{bookTitle(it.source_title)}</Link>
             <span className="faint">相似度 {it.score.toFixed(2)}（{found.min_score} 以上才显示）</span>
           </div>
           <div className="g-rel-pair">

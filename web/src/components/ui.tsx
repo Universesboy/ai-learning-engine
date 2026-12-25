@@ -1,10 +1,12 @@
 import { ReactNode, useEffect, useState } from 'react'
 import { Status, STATUS_LABEL, STATUS_ORDER, api, post } from '../api'
+import { bookTitle } from '../title'
 
 const I = (d: ReactNode) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{d}</svg>
 )
 export const Icon = {
+  search: I(<><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></>),
   overview: I(<><rect x="3" y="3" width="7" height="9" rx="2" /><rect x="14" y="3" width="7" height="5" rx="2" /><rect x="14" y="12" width="7" height="9" rx="2" /><rect x="3" y="16" width="7" height="5" rx="2" /></>),
   library: I(<><path d="M4 19V5a2 2 0 0 1 2-2h3v18H6a2 2 0 0 1-2-2Z" /><path d="M9 3h5v18H9" /><path d="m14 4 4.5-1 3 17-4.5 1" /></>),
   review: I(<><path d="M3 12a9 9 0 1 0 3-6.7" /><path d="M3 4v4h4" /><path d="M12 8v4l3 2" /></>),
@@ -54,7 +56,7 @@ export function Cover({ id, title, large }: { id: number; title: string; large?:
   return (
     <div className={`cover${large ? ' large' : ''}`}>
       {!failed && <img src={`/api/books/${id}/cover`} alt="" loading="lazy" onError={() => setFailed(true)} />}
-      {failed && <div className="cover-type"><span>{title}</span></div>}
+      {failed && <div className="cover-type"><span>{bookTitle(title)}</span></div>}
     </div>
   )
 }

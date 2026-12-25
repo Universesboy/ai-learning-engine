@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { DIMS, LEVEL_LABEL, STATUS_LABEL, Status, patch } from '../api'
 import { useApi } from '../hooks'
 import { ErrorBox, Legend, Skeleton, StatusMeter } from '../components/ui'
+import { bookTitle } from '../title'
 
 const LineSeries = lazy(() => import('../components/LineSeries').then(m => ({ default: m.LineSeries })))
 
@@ -224,7 +225,7 @@ export default function Insights() {
                   <thead><tr><th>知识点</th><th>状态</th><th>最弱的维度</th></tr></thead>
                   <tbody>{w.concepts.map(c => (
                     <tr key={c.id}>
-                      <td><Link to={`/concept/${c.id}`}>{c.name}</Link><div className="faint">{c.book}</div></td>
+                      <td><Link to={`/concept/${c.id}`}>{c.name}</Link><div className="faint">{bookTitle(c.book)}</div></td>
                       <td className="faint">{STATUS_LABEL[c.status]}</td>
                       <td>{c.weakest_dim ? <Link className={`dim-tag d-${c.weakest_dim}`} to={`/concept/${c.id}?practice=${c.weakest_dim}`}>{LEVEL_LABEL[c.weakest_dim]}</Link> : '—'}</td>
                     </tr>
@@ -239,16 +240,16 @@ export default function Insights() {
             <p><b className="num big-n">{x.cross_book}</b> 条跨书关联，全库共 {x.total} 条（每条都核对过双方原文）</p>
             {x.book_pairs.length > 0 && (
               <div className="list mt-3">{x.book_pairs.map(bp => (
-                <div key={bp.a + bp.b} className="list-item"><span className="name">《{bp.a}》和《{bp.b}》</span><span className="num faint">{bp.n}</span></div>
+                <div key={bp.a + bp.b} className="list-item"><span className="name">《{bookTitle(bp.a)}》和《{bookTitle(bp.b)}》</span><span className="num faint">{bp.n}</span></div>
               ))}</div>
             )}
             <h3 className="mt-4">和你学过的知识点有关</h3>
             {x.studied.length ? (
               <div className="list">{x.studied.map((s, i) => (
                 <div key={i} className="list-item studied">
-                  <span className="name"><Link to={`/concept/${s.a_id}`}>{s.a}</Link><span className="faint">《{s.a_book}》</span>
+                  <span className="name"><Link to={`/concept/${s.a_id}`}>{s.a}</Link><span className="faint">《{bookTitle(s.a_book)}》</span>
                     <span className="rel-word">{s.label}</span>
-                    <Link to={`/concept/${s.b_id}`}>{s.b}</Link><span className="faint">《{s.b_book}》</span></span>
+                    <Link to={`/concept/${s.b_id}`}>{s.b}</Link><span className="faint">《{bookTitle(s.b_book)}》</span></span>
                 </div>
               ))}</div>
             ) : <p className="faint">你练过的知识点还没有跨书关联。</p>}

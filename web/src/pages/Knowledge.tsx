@@ -4,6 +4,8 @@ import { api } from '../api'
 import { ErrorBox, Skeleton } from '../components/ui'
 import { ConceptChips, ConceptHit, RecordCard, Record_, archiveHref } from '../components/Records'
 import { AnnKind, COLORS, KIND_LABEL } from '../reader/annotations'
+import { useQueryText } from '../nav'
+import { bookTitle } from '../title'
 
 /**
  * 阅读记录: every highlight, comment, thought, question and favourite from the books and the 个人成长 documents,
@@ -23,7 +25,6 @@ const KINDS: AnnKind[] = ['highlight', 'comment', 'thought', 'question', 'favori
 
 export default function KnowledgePage() {
   const [params, setParams] = useSearchParams()
-  const [q, setQ] = useState(params.get('q') ?? '')
   const kind = params.get('kind') as AnnKind | 'open' | null
   const color = params.get('color')
   const tag = params.get('tag')
@@ -31,6 +32,7 @@ export default function KnowledgePage() {
   const [sources, setSources] = useState<Sources | null>(null)
   const [res, setRes] = useState<Result | null>(null)
   const [busy, setBusy] = useState(false)
+  const [deeper, setDeeper] = useState(false)   // the word hits are shown, the ones close in meaning are on their way
   const [error, setError] = useState<string | null>(null)
   const [tick, setTick] = useState(0)
 
@@ -40,6 +42,8 @@ export default function KnowledgePage() {
     if (v == null || (toggle && n.get(k) === v)) n.delete(k); else n.set(k, v)
     return n
   }, { replace: true })
+  // the query typed stays in the address, so going back to this page keeps it
+  const [q, setQ] = useQueryText(params.get('q') ?? '', v => set('q', v || null, false), 600)
 
   useEffect(() => { api<Sources>('/knowledge/sources').then(setSources).catch(e => setError(e.message)) }, [tick])
 
@@ -57,21 +61,25 @@ export default function KnowledgePage() {
   useEffect(() => {
     let stale = false
     setBusy(true)
-    const t = window.setTimeout(() => {
-      api<Result>(`/knowledge/search?${query}`)
-        .then(r => { if (!stale) { setRes(r); setError(null) } })
-        .catch(e => { if (!stale) setError(e.message) })
-        .finally(() => { if (!stale) setBusy(false) })
+    setDeeper(false)
+    const t = window.setTimeout(async () => {
+      const ask = async (extra: string) => {
+        try {
+          const r = await api<Result>(`/knowledge/search?${query}${extra}`)
+          if (!stale) { setRes(r); setError(null) }
+        } catch (e: any) { if (!stale) setError(e.message) }
+      }
+      // the words answer at once; meaning needs a model that takes about 20 s to load after the app wakes
+      await ask('&semantic=false')
+      if (stale) return
+      setBusy(false)
+      if (!q.trim()) return
+      setDeeper(true)
+      await ask('')
+      if (!stale) setDeeper(false)
     }, q.trim() ? 350 : 0)
     return () => { stale = true; window.clearTimeout(t) }
   }, [query, tick, q])
-
-  // the query typed stays in the URL, so going back to this page keeps it
-  useEffect(() => {
-    const t = window.setTimeout(() => set('q', q.trim() || null, false), 600)
-    return () => window.clearTimeout(t)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q])
 
   if (error && !res) return <ErrorBox message={error} retry={() => setTick(t => t + 1)} />
   const words = res?.items.filter(a => a.match !== 'meaning') ?? []
@@ -110,7 +118,7 @@ export default function KnowledgePage() {
               <option value="">所有书和文档（{sources.sources.length}）</option>
               {sources.sources.map(s => {
                 const v = s.book_id != null ? `b:${s.book_id}` : `d:${s.doc_path}`
-                return <option key={v} value={v}>{s.doc_path ? '文档 · ' : ''}{s.title}（{s.n}）</option>
+                return <option key={v} value={v}>{s.doc_path ? '文档 · ' : ''}{bookTitle(s.title)}（{s.n}）</option>
               })}
             </select>
             {srcNow && <Link className="btn small" to={archiveHref(srcNow)}>看这本的阅读档案</Link>}
@@ -125,13 +133,13 @@ export default function KnowledgePage() {
         {!res ? <Skeleton h={240} /> : (
           <>
             {!!res.concepts.length && <ConceptChips items={res.concepts} title="书里讲到的相关知识点：" />}
-            {q.trim() && <p className="faint" role="status">{busy ? '正在找……' : `找到 ${words.length} 条含这些字的记录${res.semantic ? `，${meaning.length} 条意思相近` : '（意思相近的搜索暂时不可用）'}`}</p>}
+            {q.trim() && <p className="faint" role="status">{busy ? '正在找……' : `找到 ${words.length} 条含这些字的记录${deeper ? '，还在找意思相近的……' : res.semantic ? `，${meaning.length} 条意思相近` : '（意思相近的搜索暂时不可用）'}`}</p>}
             {words.length > 0 && <div className="rec-list">{words.map(a => <RecordCard key={a.id} a={a} />)}</div>}
             {meaning.length > 0 && <>
               <h2 className="rec-h2">意思相近的记录</h2>
               <div className="rec-list">{meaning.map(a => <RecordCard key={a.id} a={a} />)}</div>
             </>}
-            {!res.items.length && <div className="empty">{filtered ? '没有符合条件的记录。' : <>还没有阅读记录。打开一本书，<Link to="/library" style={{ color: 'var(--accent)' }}>从知识库开始</Link>，选中一段文字就能划线、写批注。</>}</div>}
+            {!res.items.length && !busy && !deeper && <div className="empty">{filtered ? '没有符合条件的记录。' : <>还没有阅读记录。打开一本书，<Link to="/library" style={{ color: 'var(--accent)' }}>从知识库开始</Link>，选中一段文字就能划线、写批注。</>}</div>}
           </>
         )}
       </div>

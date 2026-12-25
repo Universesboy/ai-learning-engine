@@ -7,6 +7,7 @@ import { Cover, Dot, ErrorBox, Legend, Pill, RepairBanner, Skeleton, StatusMeter
 import { PageLinks } from '../reader/PageLinks'
 import { JobPanel } from '../components/JobPanel'
 import { RelationCard, Relation } from '../components/Relations'
+import { bookTitle } from '../title'
 
 interface Chapter {
   id: number; ord: number; title: string; page_start: number; page_end: number; concepts: number; mastered: number
@@ -98,7 +99,7 @@ function BilingualDialog({ d }: { d: Detail }) {
       <dialog ref={ref}>
         <h2>生成中英双语版</h2>
         <p className="muted mt-2">
-          逐段翻译成中文，英文原文一字不改，每段英文下面紧跟中文。会生成一本新书「{d.book.title}（中英双语）」，原书不受影响。目录、参考文献和索引不翻译。
+          逐段翻译成中文，英文原文一字不改，每段英文下面紧跟中文。会生成一本新书「{bookTitle(d.book.title)}（中英双语）」，原书不受影响。目录、参考文献和索引不翻译。
         </p>
         {est ? <p className="mt-2">共 {est.chapters} 章、{est.paragraphs} 段、约 {est.words.toLocaleString()} 个英文词，分 {est.calls} 次调用 {est.model}，
           预计 {est.usd == null ? '费用未知（没有这个模型的价格）' : `$${est.usd.toFixed(2)}`}。译完会像上传的书一样识别章节，整理知识点仍要你另外确认。</p>
@@ -259,7 +260,7 @@ function BookRelations({ bookId }: { bookId: number }) {
 export default function BookDetail() {
   const { id } = useParams()
   const { data: d, error, reload } = useApi<Detail>(`/books/${id}`)
-  useTitle(d?.book.title)
+  useTitle(bookTitle(d?.book.title))
   const [tab, setTab] = useState<Tab>('章节结构')
   const [jobKey, setJobKey] = useState(0)
   if (error) return <ErrorBox message={error} retry={reload} />
@@ -276,7 +277,7 @@ export default function BookDetail() {
       <section className="book-hero">
         <Cover id={d.book.id} title={d.book.title} large />
         <div className="grow">
-          <h1>{d.book.title}</h1>
+          <h1 title={d.book.title}>{bookTitle(d.book.title)}</h1>
           <p className="muted">{d.book.author || '作者未填写'}，{d.book.category || '未分类'}，导入于 {fmtDate(d.book.created_at)}</p>
           {d.book.kind === 'collection' && <p className="faint">这是一个合集{d.book.collection_prefix ? `：文件名以「${d.book.collection_prefix}」开头的导入会自动追加到这里，按批次分组` : ''}。</p>}
           <div className="figures mt-2">

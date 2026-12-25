@@ -1,3 +1,4 @@
+import { bookTitle } from '../title'
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api, fmtDate } from '../api'
@@ -79,7 +80,7 @@ export default function ArchivePage() {
       <div className="page-head">
         <div>
           <p className="faint"><Link to="/knowledge">阅读记录</Link> / 阅读档案</p>
-          <h1>{d.source.title}</h1>
+          <h1>{bookTitle(d.source.title)}</h1>
           <p className="muted">
             {d.doc_path ? '个人成长文档' : d.source.author || '作者未填写'}
             {r ? ` · ${r.finished_at ? `${fmtDate(r.finished_at)} 读完` : `读到 ${Math.round(r.progression * 100)}%`}，最近一次 ${fmtDate(r.updated_at)}${r.device ? `（${r.device}）` : ''}` : d.book_id != null ? ' · 还没有开始读' : ''}

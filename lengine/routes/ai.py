@@ -73,9 +73,11 @@ def ai_delete(out_id: int):
 
 @router.get("/api/knowledge/search")
 def knowledge_search(q: str = "", kind: str | None = None, color: str | None = None, tag: str | None = None,
-                     book_id: int | None = None, doc_path: str | None = None, open_questions: bool = False):
-    """我的知识库: the learner's records by words and by meaning, each with where it came from."""
-    return records.search(core.con, q[:200], kind, color, tag, book_id, doc_path, open_questions)
+                     book_id: int | None = None, doc_path: str | None = None, open_questions: bool = False,
+                     semantic: bool = True):
+    """我的知识库: the learner's records by words and by meaning, each with where it came from. semantic=false: only
+    the words, at once (the first search by meaning loads a model, about 20 s after a start)."""
+    return records.search(core.con, q[:200], kind, color, tag, book_id, doc_path, open_questions, semantic)
 
 
 @router.get("/api/knowledge/sources")
