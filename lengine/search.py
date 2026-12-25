@@ -105,6 +105,8 @@ def _snippet(text: str, terms: list[str], before: int = 30, size: int = 110) -> 
             text[at:at + len(hit)])
 
 
+_EDGE = "\"'“”‘’「」『』《》〈〉()（）[]【】{}?？!！.。,，;；:：、…"     # around a term, not part of it
+
 _FROM = ("JOIN books b ON b.id=c.book_id LEFT JOIN article_meta m ON m.book_id=b.id WHERE m.deleted_at IS NULL")
 
 
@@ -136,11 +138,15 @@ def _passages(con, variant: str):
     match = _index_query(con, words)
     if match:
         order = "bm25(chunks_fts)" if all(len(w) >= 3 for w in words) else "c.book_id DESC, c.id"
-        # the index knows no punctuation: "20%" is looked up as "20", so what was typed is checked in the text
-        exact = [] if order.startswith("bm25") else [t for t in terms if not re.fullmatch(r"\w+", t)]
-        found = con.execute(f"{cols} FROM chunks_fts JOIN chunks c ON c.id=chunks_fts.rowid {_FROM} "
-                            f"AND chunks_fts MATCH ?{' AND instr(lower(c.text), ?)' * len(exact)} ORDER BY {order}",
+        # the index knows no punctuation: "100%" is looked up as "100" and "self-driving" as two words, so what was
+        # typed is checked in the text (quotes and a question mark around it are not part of it)
+        exact = [e for e in (t.strip(_EDGE) for t in terms) if e and not re.fullmatch(r"\w+", e)]
+        sql = f"{cols} FROM chunks_fts JOIN chunks c ON c.id=chunks_fts.rowid {_FROM} AND chunks_fts MATCH ?"
+        found = con.execute(f"{sql}{' AND instr(lower(c.text), ?)' * len(exact)} ORDER BY {order}",
                             (match, *exact)).fetchall()
+        if not found and exact and order.startswith("bm25"):
+            # written another way in the text (an en dash, a line break, a capital É): the words alone, as before
+            found = con.execute(f"{sql} ORDER BY {order}", (match,)).fetchall()
         if found or order.startswith("bm25"):
             return found
     # read every passage: a word of one character, or two that only ever end a passage (no piece starts with them).
@@ -155,7 +161,7 @@ def text(con, q: str, limit: int = 8) -> dict:
     variants = _variants(q)
     if not variants or len(variants[0].replace(" ", "")) < 2:
         return out
-    terms = [t for v in variants for t in _terms(v)]
+    terms = [e for v in variants for e in (t.strip(_EDGE) for t in _terms(v)) if e]     # "关税20%？" shows 关税20%
     seen: set[tuple[int, int]] = set()           # one hit per page: another on it would open the same place
     per: dict[int, int] = {}
     for v in variants:
