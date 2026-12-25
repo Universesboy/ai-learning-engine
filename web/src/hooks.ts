@@ -5,6 +5,7 @@ import { onAwake, stillWaiting } from './wake'
 const kept = new Map<string, unknown>()
 
 /** keep: the last answer is shown at once when the page is opened again, while a fresh one loads quietly behind it.
+ *  A failed refresh still sets error, so the page can say that what it shows is from before (StaleNotice).
  *  For pages that only show the data; a form filled once from it would keep the old values. */
 export function useApi<T>(path: string | null, { keep = false }: { keep?: boolean } = {}) {
   const [data, setData] = useState<T | null>(() => (keep && path ? kept.get(path) as T | undefined : null) ?? null)
@@ -14,12 +15,13 @@ export function useApi<T>(path: string | null, { keep = false }: { keep?: boolea
   const load = useCallback(async (quiet = false) => {
     if (!path) return
     const mine = ++latest.current
-    if (keep && kept.has(path)) { setData(kept.get(path) as T); quiet = true }
-    if (!quiet) setLoading(true)
+    const old = keep ? kept.get(path) as T | undefined : undefined
+    if (old !== undefined) setData(old)
+    else if (!quiet) setLoading(true)
     try {
       const fresh = await api<T>(path)
-      if (keep) kept.set(path, fresh)
       if (mine !== latest.current) return
+      if (keep) kept.set(path, fresh)
       setData(fresh); setError(null)
     } catch (e: any) {
       if (mine !== latest.current) return

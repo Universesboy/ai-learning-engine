@@ -22,8 +22,15 @@ function remember(key: string, e: Entry) {
 }
 const persist = () => { try { sessionStorage.setItem(STORE, JSON.stringify([...entries])) } catch { /* private mode */ } }
 
-export function ScrollManager() {
+/** The history entry on screen. The first page of a load always has the key 'default', so its path tells them apart. */
+function useEntryKey() {
   const { key, pathname } = useLocation()
+  return key === 'default' ? `default:${pathname}` : key
+}
+
+export function ScrollManager() {
+  const { pathname } = useLocation()
+  const key = useEntryKey()
   const type = useNavigationType()
   const at = useRef({ key, pathname })
   const first = useRef(true)
@@ -86,7 +93,7 @@ export function useTitle(title: string | null | undefined) {
  * rows as were there before, so the scroll position still exists.
  */
 export function useRows(total: number, step = 60): { count: number; end: RefObject<HTMLDivElement>; more: () => void } {
-  const { key } = useLocation()
+  const key = useEntryKey()
   const [state, setState] = useState(() => ({ key, rows: entries.get(key)?.rows ?? step }))
   // another history entry (a filter changed): start over, in the same render so no long list flashes by
   const rows = state.key === key ? state.rows : entries.get(key)?.rows ?? step
@@ -123,15 +130,18 @@ export function MoreRows({ rows, total, unit }: { rows: ReturnType<typeof useRow
 export function useQueryText(q: string, write: (q: string) => void, wait = 300) {
   const [text, setText] = useState(q)
   const sent = useRef(q)
+  const { pathname } = useLocation()
   const put = useRef(write)       // the pause may end after another filter changed: write with the newest address
   put.current = write
   useEffect(() => { if (q !== sent.current) { sent.current = q; setText(q) } }, [q])
   useEffect(() => {
     const t = window.setTimeout(() => {
       const next = text.trim()
+      // a tap on a link while the next page's code still loads: writing now would replace that navigation
+      if (window.location.pathname !== pathname) return
       if (next !== sent.current) { sent.current = next; put.current(next) }
     }, wait)
     return () => window.clearTimeout(t)
-  }, [text, wait])
+  }, [text, wait, pathname])
   return [text, setText] as const
 }

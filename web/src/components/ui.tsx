@@ -72,6 +72,11 @@ export function ErrorBox({ message, retry }: { message: string; retry?: () => vo
   )
 }
 
+/** A refresh failed while earlier content is on screen: say so, and leave the content there. */
+export function StaleNotice({ message, retry }: { message: string | null; retry: () => void }) {
+  return message ? <p className="error stale-notice" role="alert">没能刷新，下面是之前的内容：{message} <button className="btn small" onClick={retry}>重试</button></p> : null
+}
+
 interface RepairState {
   running: boolean; total: number; done: number; failed: { title: string; error: string }[]
   pending: number; estimate_usd: number

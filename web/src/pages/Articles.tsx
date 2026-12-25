@@ -331,7 +331,8 @@ export default function Articles() {
       {error && d && <p className="error" role="alert">没能刷新列表：{error} <button className="btn small" onClick={reload}>重试</button></p>}
       {!d ? <Skeleton h={160} /> : (
         <>
-          {!removed && adding && <AddArticles onDone={reload} toast={setToast} />}
+          {/* stays mounted: closing it must not throw away a half-written article */}
+          <div hidden={removed || !adding}><AddArticles onDone={reload} toast={setToast} /></div>
           {!removed && d.facets.due > 0 && <DueList key={d.facets.due} onChanged={reload} toast={setToast} />}
           {!removed && d.sync && <SyncLine sync={d.sync} onChanged={reload} toast={setToast} />}
           <div className="art-tools">

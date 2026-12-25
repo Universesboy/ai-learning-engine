@@ -6,7 +6,7 @@ import { SourceType, fmtDuration, fmtTime, sourceLink } from '../media'
 import { EpTile } from '../components/MediaBits'
 import { nextAction } from '../growth/next'
 import type { Snapshot } from '../growth/model'
-import { Cover, Dot, Icon, ErrorBox, Legend, Pill, RepairBanner, Skeleton, StatusMeter } from '../components/ui'
+import { Cover, Dot, Icon, ErrorBox, Legend, Pill, RepairBanner, Skeleton, StaleNotice, StatusMeter } from '../components/ui'
 import type { FieldData } from '../components/MasteryField'
 
 const MasteryField = lazy(() => import('../components/MasteryField').then(m => ({ default: m.MasteryField })))
@@ -65,7 +65,7 @@ export default function Overview() {
   const field = useApi<FieldData>(practised ? '/field' : null)   // 400 KB, and all grey until something was answered
   const dueArticles = useApi<{ items: { id: number }[] }>(`/articles/due?today=${new Date().toLocaleDateString('sv')}`)
 
-  if (error) return <ErrorBox message={error} retry={reload} />
+  if (error && !data) return <ErrorBox message={error} retry={reload} />
   if (!data) return <div className="stack"><Skeleton h={150} /><Skeleton h={320} /></div>
   const k = data.kpis
   const feed = data.feed ?? NO_FEED   // an edge snapshot saved before this field existed has none
@@ -74,6 +74,7 @@ export default function Overview() {
 
   return (
     <div className="fade-in">
+      <StaleNotice message={error} retry={reload} />
       <RepairBanner onDone={() => { reload(); field.reload() }} />
       {!!dueArticles.data?.items.length && <Link className="today-due" to="/articles">有 {dueArticles.data.items.length} 篇文章的预测到期了，该验证了 →</Link>}
 

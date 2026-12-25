@@ -1072,3 +1072,4 @@ body:has(.np-mini:not(.away)) .main { padding-bottom: 120px; }
 .hits-head { padding: 8px 0 2px; }
 .ep-search .search-hits + .search-hits { margin-top: 8px; }
 @media (max-width: 760px) { .today-queue { grid-template-columns: minmax(0, 1fr); } }
+.stale-notice { margin-bottom: 14px; }

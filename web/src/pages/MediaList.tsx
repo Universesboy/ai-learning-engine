@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import { useApi } from '../hooks'
-import { ErrorBox, Skeleton, Toast } from '../components/ui'
+import { ErrorBox, Skeleton, StaleNotice, Toast } from '../components/ui'
 import { AddMedia, UploadQueue } from '../components/AddMedia'
 import { ImportQueue } from '../components/BatchImport'
 import { onImported } from '../importer'
@@ -131,8 +131,8 @@ export default function MediaList() {
   // every filter lives in the address: coming back from an episode, or reloading, keeps them
   const put = (k: string, v: string, none: string) => setParams(p => { const n = new URLSearchParams(p); if (v === none) n.delete(k); else n.set(k, v); return n }, { replace: true })
   const topic = params.get('topic') || '全部', setTopic = (v: string) => put('topic', v, '全部')
-  const source = params.get('source') || '全部', setSource = (v: string) => put('source', v, '全部')
-  const tier = params.get('tier') || '全部', setTier = (v: string) => put('tier', v, '全部')
+  const askedSource = params.get('source') || '全部', setSource = (v: string) => put('source', v, '全部')
+  const askedTier = params.get('tier') || '全部', setTier = (v: string) => put('tier', v, '全部')
   const asked = params.get('listen')
   const listen: Listen = LISTEN.find(([k]) => k === asked)?.[0] ?? 'all', setListen = (v: Listen) => put('listen', v, 'all')
   const [toast, setToast] = useState<string | null>(null)
@@ -152,6 +152,9 @@ export default function MediaList() {
     for (const e of eps) m.set(e.series, (m.get(e.series) ?? 0) + 1)
     return Array.from(m.entries()).sort((a, b) => b[1] - a[1])
   }, [eps])
+  // a source or tier in the address that no longer exists (renamed, removed) counts as no filter
+  const source = sources.some(([n]) => (n ?? NO_SOURCE) === askedSource) ? askedSource : '全部'
+  const tier = tiers.includes(askedTier) ? askedTier : '全部'
   const sort = useSort('media.sort', SORTS)
   const ordered = useSorted(eps, sort.option)
   const shown = useMemo(() => ordered.filter(e => (topic === '全部' || (topic === UNTAGGED ? !e.topics.length : e.topics.includes(topic)))
@@ -185,7 +188,7 @@ export default function MediaList() {
     } catch (e: any) { setToast(e.message) } finally { setImporting(false) }
   }
 
-  if (error) return <ErrorBox message={error} retry={reload} />
+  if (error && !data) return <ErrorBox message={error} retry={reload} />
   return (
     <div className="fade-in">
       <div className="page-head media-head">
@@ -205,6 +208,7 @@ export default function MediaList() {
         {KINDS.map(([k, l]) => <button key={k} className={`seg-item${k === kind ? ' on' : ''}`} aria-pressed={k === kind} onClick={() => setParams(p => {   // the other kind has its own topics and sources: only the search goes along
           const n = new URLSearchParams(); if (k !== 'all') n.set('type', k); const q = p.get('q'); if (q) n.set('q', q); return n }, { replace: true })}>{l}</button>)}
       </div>
+      <StaleNotice message={error} retry={reload} />
       <UploadQueue />
       <ImportQueue />
       {!data ? <Skeleton h={300} /> : (
