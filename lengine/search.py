@@ -136,8 +136,11 @@ def _passages(con, variant: str):
     match = _index_query(con, words)
     if match:
         order = "bm25(chunks_fts)" if all(len(w) >= 3 for w in words) else "c.book_id DESC, c.id"
+        # the index knows no punctuation: "20%" is looked up as "20", so what was typed is checked in the text
+        exact = [] if order.startswith("bm25") else [t for t in terms if not re.fullmatch(r"\w+", t)]
         found = con.execute(f"{cols} FROM chunks_fts JOIN chunks c ON c.id=chunks_fts.rowid {_FROM} "
-                            f"AND chunks_fts MATCH ? ORDER BY {order}", (match,)).fetchall()
+                            f"AND chunks_fts MATCH ?{' AND instr(lower(c.text), ?)' * len(exact)} ORDER BY {order}",
+                            (match, *exact)).fetchall()
         if found or order.startswith("bm25"):
             return found
     # read every passage: a word of one character, or two that only ever end a passage (no piece starts with them).
