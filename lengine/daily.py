@@ -15,7 +15,7 @@ import sqlite3
 from datetime import datetime, time, timezone
 from itertools import zip_longest
 
-from . import mastery, practice, recall, review
+from . import clock, mastery, practice, recall, review
 from .db import rows
 
 DAILY_LIMIT = int(os.environ.get("REVIEW_DAILY_LIMIT", "20"))
@@ -24,7 +24,7 @@ WARMUP_WHY = "还没练过：先看一眼要点，再答一道理解题"
 
 
 def _start_of_day_utc(now: datetime) -> str:
-    local = now.astimezone()
+    local = clock.local(now)
     start = datetime.combine(local.date(), time(0, 0), tzinfo=local.tzinfo).astimezone(timezone.utc)
     return start.strftime("%Y-%m-%d %H:%M:%S")
 

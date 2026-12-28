@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from . import dashboard, db, maintenance, pipeline
+from . import clock, dashboard, db, maintenance, pipeline
 from .llm import cost_usd, make_llm
 
 DATA = Path(os.environ.get("ENGINE_DATA", "data"))
@@ -31,6 +31,25 @@ app = FastAPI(title="明辨 · AI Learning Engine", lifespan=lifespan)
 STATIC = Path(__file__).parent / "static"
 DIST = STATIC / "dist"
 app.add_middleware(GZipMiddleware, minimum_size=1000)
+
+
+class LearnerZone:
+    """Each request's X-TZ-Offset (the browser's getTimezoneOffset) is the learner's zone while it runs (clock.py)."""
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.inner(scope, receive, send)
+        value = next((v.decode("latin-1") for k, v in scope.get("headers") or [] if k == clock.HEADER.encode()), None)
+        token = clock.set_offset(value)
+        try:
+            await self.inner(scope, receive, send)
+        finally:
+            clock.reset(token)
+
+
+app.add_middleware(LearnerZone)
 
 
 class ImmutableStatic(StaticFiles):

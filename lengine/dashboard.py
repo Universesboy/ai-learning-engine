@@ -10,7 +10,7 @@ import sqlite3
 from collections import defaultdict
 from datetime import datetime, time, timedelta, timezone
 
-from . import mastery, practice, review
+from . import clock, mastery, practice, review
 from .db import rows
 from .llm import cost_usd, rates
 
@@ -41,7 +41,7 @@ def _cards(con: sqlite3.Connection, book_id: int | None, now: datetime) -> dict[
 
 
 def _end_of_today(now: datetime) -> datetime:
-    local = now.astimezone()
+    local = clock.local(now)
     return datetime.combine(local.date(), time(23, 59, 59), tzinfo=local.tzinfo).astimezone(timezone.utc)
 
 

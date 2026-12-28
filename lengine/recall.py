@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 
 from fsrs import Card, Rating, Scheduler
 
-from . import annotations
+from . import annotations, clock
 from .db import rows
 
 RECORDS_PER_DAY = int(os.environ.get("RECORD_REVIEW_PER_DAY", "5"))
@@ -37,11 +37,11 @@ def _iso(dt: datetime) -> str:
 
 
 def _local_day(dt: datetime) -> str:
-    return dt.astimezone().date().isoformat()
+    return clock.local(dt).date().isoformat()
 
 
 def _day_start(now: datetime) -> str:
-    local = now.astimezone()
+    local = clock.local(now)
     return _iso(local.replace(hour=0, minute=0, second=0, microsecond=0))
 
 
