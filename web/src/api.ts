@@ -7,7 +7,10 @@ export class ApiError extends Error {
 
 export async function api<T = any>(path: string, opts: RequestInit = {}): Promise<T> {
   let r: Response
-  try { r = await fetch('/api' + path, opts) } catch (e: any) {
+  // the learner's own zone: the server runs on UTC, and "today" in 今日复习 is the learner's day (lengine/clock.py)
+  const headers = new Headers(opts.headers)
+  headers.set('X-TZ-Offset', String(new Date().getTimezoneOffset()))
+  try { r = await fetch('/api' + path, { ...opts, headers }) } catch (e: any) {
     if (e?.name === 'AbortError') throw e
     throw new ApiError('连不上服务器，检查一下网络再试')   // the browser's own words are "Failed to fetch"
   }

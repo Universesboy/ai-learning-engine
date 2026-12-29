@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 
 from fsrs import Card, Rating, Scheduler
 
+from . import clock
 from .mastery import DIMS
 
 RETENTION_BY_DIM = {"recall": 0.92, "understand": 0.9, "explain": 0.88, "reason": 0.86, "apply": 0.86}
@@ -37,7 +38,7 @@ def rating_from_score(score: float) -> Rating:
 
 
 def _local_day(dt: datetime) -> str:
-    return dt.astimezone().date().isoformat()
+    return clock.local(dt).date().isoformat()
 
 
 def review(con: sqlite3.Connection, concept_id: int, dim: str, score: float, when: datetime | None = None) -> dict:
