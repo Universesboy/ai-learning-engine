@@ -89,3 +89,46 @@ def test_routes_answer_and_records_can_be_searched_by_words_alone(tmp_path, monk
     assert client.get("/api/search/text?q=边际").json() == {"moments": [], "passages": []}
     r = client.get("/api/knowledge/search?q=边际&semantic=false")
     assert r.status_code == 200 and r.json()["semantic"] is False
+
+
+def test_text_checks_what_was_typed_whatever_the_length_of_the_words():
+    """The index drops punctuation. "20%" was checked in the text already; "100%" and "self-driving" (words of three
+    letters or more) were not, so every 100 and every passage with both words came back, the wrong one first."""
+    con = db.connect(":memory:")
+    book = _book(con, "年报")
+    _chunk(con, book, 1, "门票100元一张")
+    _chunk(con, book, 2, "今年营收增长100%，创新高")
+    _chunk(con, book, 3, "driving yourself is fun")
+    _chunk(con, book, 4, "self-driving cars are coming")
+    hits = search.text(con, "100%")["passages"]
+    assert [(p["page"], p["hit"]) for p in hits] == [(2, "100%")]
+    assert [(p["page"], p["hit"]) for p in search.text(con, "self-driving")["passages"]] == [(4, "self-driving")]
+    assert sorted(p["page"] for p in search.text(con, "self driving")["passages"]) == [3, 4]   # typed apart: both
+    _chunk(con, book, 5, "这一年对美国的关税20%左右")
+    assert [(p["page"], p["hit"]) for p in search.text(con, "关税20%？")["passages"]] == [(5, "关税20%")]
+
+
+def test_text_prefers_passages_with_the_words_as_typed_and_loses_none():
+    """Generated. When some passage holds every typed word as typed (in either spelling), only such passages come
+    back; and a passage that holds the whole query as typed is always found."""
+    import random
+    from lengine.media import to_simplified
+    rnd = random.Random(20261225)
+    alphabet = list("学习安全边际投资关税ab cd%.-2０？") + ["你好", "Hello", "20%", "AI", "100"]
+    for _ in range(150):
+        con = db.connect(":memory:")
+        texts = {}
+        for n in range(6):      # one book each: two passages per book is the most the list shows
+            book = _book(con, f"b{n}")
+            texts[book] = "".join(rnd.choice(alphabet) for _ in range(rnd.randint(3, 25)))
+            _chunk(con, book, 1, texts[book])
+        q = "".join(rnd.choice(alphabet) for _ in range(rnd.randint(2, 5))).strip()
+        if len(q.replace(" ", "")) < 2:
+            continue
+        spellings = [[e for e in (t.strip(search._EDGE) for t in v.lower().split()) if e][:6] for v in (q, to_simplified(q))]
+        typed = {b for b, t in texts.items() if any(terms and all(x in t.lower() for x in terms) for terms in spellings)}
+        found = {p["book_id"] for p in search.text(con, q, limit=50)["passages"]}
+        if typed:
+            assert found <= typed, (q, [texts[b] for b in found - typed])
+        whole = {b for b, t in texts.items() if q.lower() in t.lower() and any(c.isalnum() for c in q)}
+        assert whole <= found, (q, [texts[b] for b in whole - found])
