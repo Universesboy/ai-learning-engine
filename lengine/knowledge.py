@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 import sqlite3
 
-from . import ingest
+from . import feedback, ingest
 from .db import j, rows
 from .llm import LLM, complete_json
 
@@ -95,6 +95,7 @@ def build_chapter_map(con: sqlite3.Connection, llm: LLM, chapter_id: int, lang: 
             continue
         con.execute("DELETE FROM questions WHERE concept_id=?", (o["id"],))
         con.execute("DELETE FROM concepts WHERE id=?", (o["id"],))
+    feedback.prune(con)
     by_name = {o["name"]: o for o in keep.values()}
     for c in concepts:  # reuse a kept concept of the same name so its history stays attached
         o = by_name.get(c["name"])

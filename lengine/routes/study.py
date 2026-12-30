@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from .. import daily, db, insights, knowledge, mastery, media, practice, profile, recall, records, relations, teacher, visuals
+from .. import daily, db, feedback, insights, knowledge, mastery, media, practice, profile, recall, records, relations, teacher, visuals
 from .. import api as core
 
 router = APIRouter()
@@ -87,6 +87,23 @@ def answer(question_id: int, body: Answer):
     q = core.con.execute("SELECT qtype FROM questions WHERE id=?", (question_id,)).fetchone()
     needs_llm = q["qtype"] not in ("single_choice", "true_false", "fill_in")
     return practice.grade(core.con, core.llm() if needs_llm else None, question_id, body.response, body.confidence)
+
+
+class QuestionFeedback(BaseModel):
+    kind: str | None = None      # too_easy / wrong / unhelpful; None takes it back
+
+
+@router.post("/api/questions/{question_id}/feedback")
+def question_feedback(question_id: int, body: QuestionFeedback):
+    """The learner's word on the question itself; a faulty one stops counting (see feedback.py)."""
+    try:
+        feedback.save(core.con, question_id, body.kind)
+    except KeyError:
+        raise HTTPException(404, "question not found")
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    cid = core.con.execute("SELECT concept_id FROM questions WHERE id=?", (question_id,)).fetchone()[0]
+    return {"kind": body.kind, "status": practice.concept_progress(core.con, cid)}
 
 
 @router.post("/api/concepts/{concept_id}/visual")

@@ -17,7 +17,7 @@ interface Profile {
   styles: Record<string, string>
   dimensions: DimAvg; weakest_dim: string | null; note: string
 }
-interface Action { kind: string; title: string; why: string; link: string; dim?: string; targets?: { id: number; name: string }[] }
+interface Action { kind: string; title: string; why: string; link: string | null; dim?: string; targets?: { id: number; name: string }[] }
 interface InsightsData {
   overview: { concepts: number; practised: number; attempts: number; status_counts: Partial<Record<Status, number>>; mastered: number; dimensions: DimAvg }
   retention: { total: number; needed: number; ready: boolean; min_bucket: number; points: { label: string; n: number; rate: number | null }[] }
@@ -69,7 +69,7 @@ function Actions({ actions }: { actions: Action[] }) {
               <p className="faint">先练：{a.targets.map((t, k) => <span key={t.id}>{k > 0 && '、'}<Link to={`/concept/${t.id}?practice=${a.dim}`}>{t.name}</Link></span>)}</p>
             )}
           </div>
-          <Link className={`btn${i === 0 ? ' primary' : ''} small`} to={a.link}>{i === 0 ? '现在去做' : '去做'}</Link>
+          {a.link && <Link className={`btn${i === 0 ? ' primary' : ''} small`} to={a.link}>{i === 0 ? '现在去做' : '去做'}</Link>}
         </li>
       ))}
     </ol>

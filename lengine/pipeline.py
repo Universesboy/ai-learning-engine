@@ -25,7 +25,7 @@ from pathlib import Path
 
 from pypdf import PdfReader
 
-from . import ingest, knowledge
+from . import feedback, ingest, knowledge
 from .db import j, rows
 
 log = logging.getLogger("lengine.pipeline")
@@ -642,6 +642,7 @@ def clear_book(con, book_id: int, keep_pages: bool = True) -> None:
             con.execute(f"DELETE FROM {t} WHERE {col} IN ({concept_ids})", (book_id,))
     for t in ("questions", "attempts", "cards", "sessions", "artifacts"):
         con.execute(f"DELETE FROM {t} WHERE concept_id IN ({concept_ids})", (book_id,))
+    feedback.prune(con)
     for t in ("concepts", "chunks", "chapters"):
         con.execute(f"DELETE FROM {t} WHERE book_id=?", (book_id,))
     if not keep_pages:

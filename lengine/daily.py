@@ -1,7 +1,9 @@
 """Today's review: which concepts, which dimension, in what order, within the daily limit.
 
 A concept enters today's queue when one of its dimension cards is due, or when a dimension's shown score
-has decayed below the weak line. For each concept the review rule (mastery.next_step) picks the dimension:
+has decayed below the weak line. It also comes back the day after its last answer while a dimension was never
+asked and everything before it in the chain is fine: a right first answer says nothing about the other four, and
+waiting for its own card would leave them untested for a week. One such step per concept per day. For each concept the review rule (mastery.next_step) picks the dimension:
 the first weak link in understand > recall > explain > reason > apply, or a spot check when all are solid.
 The queue is ordered by the lowest recall probability first. Concepts never practised are for learning,
 not review, so they are not in the queue. When nothing is due, warmup() offers a few of them to start with;
@@ -47,6 +49,8 @@ def queue(con: sqlite3.Connection, now: datetime | None = None, book_id: int | N
         f"WHERE c.id IN ({','.join('?' * len(ids))})", ids))}
     out = []
     now_iso = now.isoformat()
+    start = _start_of_day_utc(now)
+    today_ids = {r[0] for r in con.execute("SELECT DISTINCT concept_id FROM attempts WHERE created_at >= ?", (start,))}
     for cid in ids:
         m = meta.get(cid)
         if not m or (book_id and m["book_id"] != book_id):
@@ -59,9 +63,10 @@ def queue(con: sqlite3.Connection, now: datetime | None = None, book_id: int | N
         dims = st["dims"]
         due = [d for d, v in cards.items() if v["due"] <= now_iso]
         decayed = [d for d in mastery.DIMS if dims[d]["n"] and dims[d]["level"] < mastery.WEAK]
-        if not due and not decayed:
-            continue
         step = mastery.next_step(dims)
+        untested = not dims[step["dim"]]["n"] and cid not in today_ids
+        if not due and not decayed and not untested:
+            continue
         lowest = min(rec.values()) if rec else 1.0
         out.append({"concept_id": cid, "name": m["name"], "book_id": m["book_id"], "book": m["book"],
                     "dim": step["dim"], "action": step["action"], "why": step["why"],

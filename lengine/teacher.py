@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import sqlite3
 
-from . import ingest, mastery, modes, practice, profile, relations
+from . import feedback, ingest, mastery, modes, practice, profile, relations
 from .db import j, rows
 from .llm import LLM, complete_json
 
@@ -142,7 +142,7 @@ def _context(con, concept: dict) -> str:
 
 def _errors(con, concept_id: int) -> list[str]:
     return [r["error_type"] for r in con.execute(
-        "SELECT error_type FROM attempts WHERE concept_id=? AND score<0.7 ORDER BY id DESC LIMIT 5", (concept_id,))]
+        f"SELECT error_type FROM attempts WHERE concept_id=? AND score<0.7 AND question_id NOT IN {feedback.WRONG} ORDER BY id DESC LIMIT 5", (concept_id,))]
 
 
 def _dims_line(prog: dict) -> str:

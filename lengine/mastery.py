@@ -111,9 +111,11 @@ def next_step(dims: dict[str, dict]) -> dict:
         "reason": ("reason", "会解释但推不出：条件变了会怎样"),
         "apply": ("apply", "会推导但不会用：分析一个新案例"),
     }
-    for d in DIMS:
+    for i, d in enumerate(DIMS):
         if dims[d]["level"] < WEAK:
             action, why = reasons[d]
+            if i and not dims[d].get("n", 1):   # never asked: not a weakness, just the next thing to find out
+                why = f"{DIM_LABEL[DIMS[i - 1]]}过关了，接着第一次测{DIM_LABEL[d]}"
             return {"dim": d, "action": action, "why": why}
     below = [k for k in DIMS if dims[k]["shown"] < MASTERED]
     if below:  # no weak link, but not solid yet: firm up the lowest
