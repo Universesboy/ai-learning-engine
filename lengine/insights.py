@@ -17,7 +17,7 @@ import sqlite3
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
-from . import daily, mastery, practice, profile, relations
+from . import daily, feedback, mastery, practice, profile, relations
 from .db import rows
 
 RETENTION_BUCKETS = [(0, 1, "当天"), (1, 3, "1–3 天"), (3, 7, "3–7 天"), (7, 14, "1–2 周"), (14, 30, "2–4 周"), (30, 10**6, "1 个月以上")]
@@ -44,7 +44,8 @@ def retention(con: sqlite3.Connection) -> dict:
     last: dict[tuple, datetime] = {}
     buckets: dict[int, list[float]] = defaultdict(list)
     for r in con.execute("SELECT a.concept_id, COALESCE(a.dim, q.dim, q.level) dim, a.score, a.created_at "
-                         "FROM attempts a JOIN questions q ON q.id=a.question_id ORDER BY a.created_at, a.id"):
+                         f"FROM attempts a JOIN questions q ON q.id=a.question_id WHERE a.question_id NOT IN {feedback.WRONG} "
+                         "ORDER BY a.created_at, a.id"):
         key = (r["concept_id"], r["dim"])
         t = _parse(r["created_at"])
         if key in last:
@@ -119,7 +120,8 @@ def cross_book(con: sqlite3.Connection, progress: dict[int, dict]) -> dict:
 
 
 def next_actions(con: sqlite3.Connection, progress: dict[int, dict], now: datetime | None = None) -> list[dict]:
-    """Ranked: weakest dimension, missing prerequisites, due reviews, confusable pairs, error habits."""
+    """Ranked: weakest dimension, missing prerequisites, due reviews, records to look back at, confusable pairs,
+    error habits. Never empty: with nothing pressing it offers new concepts, or says why there is nothing to do."""
     from . import teacher
     out: list[dict] = []
     if not progress:
@@ -153,8 +155,11 @@ def next_actions(con: sqlite3.Connection, progress: dict[int, dict], now: dateti
                     "link": f"/concept/{g['id']}"})
     t = daily.today(con, now)
     if t["queue"] and t["remaining"]:
-        out.append({"kind": "review", "title": f"复习 {len(t['queue'])} 个到期的知识点",
-                    "why": f"按遗忘曲线到期或分数掉到 60 以下。今天还能做 {t['remaining']} 题。", "link": "/review"})
+        out.append({"kind": "review", "title": f"复习 {len(t['queue'])} 个知识点",
+                    "why": f"到期了、分数掉到 60 以下，或者该测下一个维度了。今天还能做 {t['remaining']} 题。", "link": "/review"})
+    elif t["records"] and t["remaining"]:
+        out.append({"kind": "records", "title": f"回顾你记下的 {len(t['records'])} 条内容",
+                    "why": "你的划线、想法和疑问，隔一段时间再看一次，写下现在的看法。不用 AI。", "link": "/review"})
     pairs = profile.confusable_pairs(con, progress, limit=1)
     if pairs:
         p = pairs[0]
@@ -165,6 +170,16 @@ def next_actions(con: sqlite3.Connection, progress: dict[int, dict], now: dateti
         e = errs[0]
         out.append({"kind": "habit", "title": f"改掉一个习惯：{e['label']}", "why": f"出现了 {e['count']} 次。{ERROR_ADVICE[e['type']]}",
                     "link": "/review"})
+    if not out:
+        fresh = daily.warmup(con) if t["remaining"] else []
+        if fresh:
+            out.append({"kind": "warmup", "title": f"热身 {len(fresh)} 个新知识点",
+                        "why": f"今天没有要复习的。从「{fresh[0]['name']}」开始，每个看一眼要点再答一题，做过的明天接着测下一个维度。",
+                        "link": "/review"})
+        else:
+            out.append({"kind": "rest", "title": "今天不用再做题", "link": None,
+                        "why": "所有知识点都练过了，也没有到期的，到期会自动回来。" if t["remaining"]
+                        else f"今天的 {t['limit']} 题已经做满，明天继续。"})
     return out[:5]
 
 

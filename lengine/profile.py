@@ -15,7 +15,7 @@ import json
 import sqlite3
 from collections import Counter
 
-from . import mastery, practice, review
+from . import feedback, mastery, practice, review
 from .db import rows
 
 STYLES = {"analogy": "生活类比", "book_example": "书中例子", "step_by_step": "分步推导", "counterexample": "反例对比",
@@ -40,13 +40,14 @@ def _set(con, key: str, value) -> None:
 
 def common_errors(con: sqlite3.Connection, limit: int = 5) -> list[dict]:
     c = Counter(r[0] for r in con.execute("SELECT error_type FROM attempts WHERE score < 0.7 AND error_type IS NOT NULL "
-                                          "AND error_type != 'none'"))
+                                          f"AND error_type != 'none' AND question_id NOT IN {feedback.WRONG}"))
     return [{"type": k, "label": ERROR_LABEL.get(k, k), "count": n} for k, n in c.most_common(limit)]
 
 
 def confusable_pairs(con: sqlite3.Connection, progress: dict[int, dict] | None = None, limit: int = 8) -> list[dict]:
     hidden = {tuple(x) for x in _get(con, "hidden_pairs", [])}
-    miscon = {r[0] for r in con.execute("SELECT DISTINCT concept_id FROM attempts WHERE error_type='misconception'")}
+    miscon = {r[0] for r in con.execute("SELECT DISTINCT concept_id FROM attempts WHERE error_type='misconception' "
+                                          f"AND question_id NOT IN {feedback.WRONG}")}
     progress = progress if progress is not None else {}
     weak = {cid for cid, p in progress.items() if p["status"] in ("needs_relearning", "shaky")}
     out = []

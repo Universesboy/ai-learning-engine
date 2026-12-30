@@ -72,6 +72,12 @@ export default function ConceptPage() {
   const loadQuiz = (dims?: string) => run('quiz', async () => {
     setQuestions(await post<Question[]>(`/concepts/${id}/questions${dims ? `?dims=${dims}` : ''}`))
   })
+  const [flagged, setFlagged] = useState<number[]>([])   // called too easy, faulty or unhelpful before they were answered
+  const replace = (q: Question) => run('replace', async () => {
+    const got = await post<Question[]>(`/concepts/${id}/questions?dims=${q.dim}`)
+    if (!got.length) throw new Error('这次没能换出新题，请再试一次。')
+    setQuestions(qs => qs && qs.map(x => x.id === q.id ? got[0] : x))
+  })
   const makeVisual = (kind: string) => run(kind, async () => {
     const r = await post<any>(`/concepts/${id}/visual?kind=${kind}`)
     setVisuals(v => [{ id: r.artifact_id, kind }, ...v])
@@ -150,7 +156,14 @@ export default function ConceptPage() {
           {questions && (
             <section className="stack">
               <h2>{practiceDim && practiceDim in LEVEL_LABEL ? `${LEVEL_LABEL[practiceDim]}练习` : '练习'}</h2>
-              {questions.length ? questions.map(q => <QuestionCard key={q.id} q={q} onGraded={reload} />) : <div className="empty">没有生成题目，请重试。</div>}
+              {questions.length ? questions.map(q => (
+                <div key={q.id}>
+                  <QuestionCard q={q} onGraded={reload} onFlagged={(on, answered) => {
+                    if (answered) reload()
+                    else setFlagged(f => on ? [...f, q.id] : f.filter(x => x !== q.id)) }} />
+                  {flagged.includes(q.id) && <button className="btn primary small mt-2" disabled={!!busy} onClick={() => replace(q)}>{busy === 'replace' ? '正在换题……' : '换一道题'}</button>}
+                </div>
+              )) : <div className="empty">没有生成题目，请重试。</div>}
             </section>
           )}
 

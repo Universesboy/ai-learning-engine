@@ -10,7 +10,7 @@ import sqlite3
 from collections import defaultdict
 from datetime import datetime, time, timedelta, timezone
 
-from . import clock, mastery, practice, review
+from . import clock, daily, feedback, mastery, practice, review
 from .db import rows
 from .llm import cost_usd, rates
 
@@ -164,7 +164,8 @@ def _mastery_trend(con, days: int = 30) -> list[dict]:
     for day in reversed(day_rows):
         nxt = (datetime.fromisoformat(day) + timedelta(days=1)).strftime("%Y-%m-%d")
         prog = _progress(con, until=nxt)
-        n = con.execute("SELECT count(*) n, round(avg(score),3) avg FROM attempts WHERE date(created_at)=?", (day,)).fetchone()
+        n = con.execute("SELECT count(*) n, round(avg(score),3) avg FROM attempts WHERE date(created_at)=? "
+                        f"AND question_id NOT IN {feedback.WRONG}", (day,)).fetchone()
         out.append({"day": day, "mastered": sum(p["status"] == "mastered" for p in prog.values()),
                     "evidence": len(prog), "attempts": n["n"], "avg_score": n["avg"]})
     return out
@@ -218,7 +219,8 @@ def overview(con: sqlite3.Connection, now: datetime | None = None) -> dict:
     week_ago = trend[-8]["mastered"] if len(trend) >= 8 else (trend[0]["mastered"] if trend else 0)
     return {
         "kpis": {
-            "due_today": len(due), "books": len(lib), "books_learning": sum((b.get("source_type") or "book") == "book" for b in learning),
+            # the same concepts 今日复习 will offer now, plus the cards falling due later today
+            "due_today": len({c["id"] for c in due} | {i["concept_id"] for i in daily.queue(con, now)}), "books": len(lib), "books_learning": sum((b.get("source_type") or "book") == "book" for b in learning),
             "concepts": total, "mastered": mastered, "mastery_rate": round(mastered / total, 4) if total else 0.0,
             "with_evidence": sum(c["status"] != "not_started" for c in concepts),
             "attempts": con.execute("SELECT count(*) FROM attempts").fetchone()[0],

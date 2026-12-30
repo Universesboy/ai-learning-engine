@@ -28,11 +28,12 @@ function Flow({ onExit, warm }: { onExit: () => void; warm?: number[] }) {
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [graded, setGraded] = useState<Graded | null>(null)
+  const [flagged, setFlagged] = useState<number | null>(null)   // id: the question was called faulty, too easy or unhelpful before it was answered
   const [skip, setSkip] = useState<number[]>([])
   const [skipRec, setSkipRec] = useState<number[]>([])
   const [count, setCount] = useState(0)
   const next = async (skipNow: number[] = skip, skipRecNow: number[] = skipRec) => {
-    setBusy(true); setErr(null); setGraded(null)
+    setBusy(true); setErr(null); setGraded(null); setFlagged(null)
     try { setCur(await post<Next>('/review/next', { skip: skipNow, skip_records: skipRecNow, warm })) } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
   }
   useEffect(() => { next([]) }, [])  // eslint-disable-line react-hooks/exhaustive-deps
@@ -41,7 +42,7 @@ function Flow({ onExit, warm }: { onExit: () => void; warm?: number[] }) {
   if (!cur || cur.done) return (
     <section className="panel review-done fade-in">
       <h2>{cur?.reason === 'limit' ? '今天的题量做满了' : warm ? '热身做完了' : '今天要复习的都做完了'}</h2>
-      <p className="muted mt-2">这一轮做了 {count} 题。{warm ? '做过的知识点已经排进复习，到时候会自动回到这里。' : '明天到期的知识点会自动回到这里。'}</p>
+      <p className="muted mt-2">这一轮做了 {count} 题。{warm ? '做过的知识点明天会回到这里，接着测下一个维度。' : '明天到期的知识点会自动回到这里。'}</p>
       <button className="btn primary mt-3" onClick={onExit}>返回复习列表</button>
     </section>
   )
@@ -72,11 +73,12 @@ function Flow({ onExit, warm }: { onExit: () => void; warm?: number[] }) {
           <p className="faint mt-2">想完整重学，可以去<Link to={`/concept/${it.concept_id}`}>知识点页面</Link>听讲解。</p>
         </section>
       )}
-      {cur.question ? <QuestionCard q={cur.question} onGraded={g => { setGraded(g); setCount(count + 1) }} /> : <p className="error">这个知识点没能出题。</p>}
+      {cur.question ? <QuestionCard q={cur.question} onGraded={g => { setGraded(g); setCount(count + 1) }} onFlagged={(on, answered) => { if (!answered) setFlagged(on ? cur.question!.id : null) }} /> : <p className="error">这个知识点没能出题。</p>}
       <div className="row">
         {graded || !cur.question
           ? <button className="btn primary" disabled={busy} onClick={() => {   // one that got no question is left out: asking again would pay again
               const s = cur.question ? skip : [...skip, it.concept_id]; setSkip(s); next(s) }}>{busy ? '正在准备下一题……' : '下一题'}</button>
+          : flagged === cur.question.id ? <button className="btn primary" disabled={busy} onClick={() => next()}>{busy ? '正在换题……' : '换一道题'}</button>
           : <button className="btn ghost" disabled={busy} onClick={() => { const s = [...skip, it.concept_id]; setSkip(s); next(s) }}>跳过这个知识点</button>}
         <button className="btn ghost" onClick={onExit}>结束这一轮</button>
       </div>
@@ -185,7 +187,7 @@ function WarmUp({ onStart }: { onStart: (ids: number[]) => void }) {
   if (err && !items) return <ErrorBox message={err} retry={() => load([])} />
   if (!items) return <Skeleton h={240} />
   if (!items.length) return (
-    <div className="empty">现在没有要复习的知识点。做过练习的知识点会按遗忘曲线自动回到这里，分数掉到 60 分以下也会回来。
+    <div className="empty">现在没有要复习的知识点。做过练习的知识点第二天接着测下一个维度，之后按遗忘曲线回到这里，分数掉到 60 分以下也会回来。
       <div className="row wrap mt-3" style={{ justifyContent: 'center' }}>
         <Link className="btn" to="/library">去知识库学新的</Link>
         <Link className="btn" to="/media">去听看</Link>
@@ -195,7 +197,7 @@ function WarmUp({ onStart }: { onStart: (ids: number[]) => void }) {
   return (
     <section className="panel">
       <h2>先热个身：{items.length} 个还没练过的知识点</h2>
-      <p className="muted mt-2">每个先看一眼要点，再答一道理解题。做过的会排进复习，按遗忘曲线自动回到这里。</p>
+      <p className="muted mt-2">每个先看一眼要点，再答一道理解题。做过的明天接着测下一个维度，之后按遗忘曲线自动回到这里。</p>
       <div className={`list mt-3${busy ? ' busy' : ''}`} aria-busy={busy}>
         {items.map(i => (
           <Link key={i.concept_id} className="list-item" to={`/concept/${i.concept_id}`}>

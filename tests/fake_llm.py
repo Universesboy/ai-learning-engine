@@ -39,6 +39,10 @@ class FakeLLM:
                 "reason": {"qtype": "short_answer", "difficulty": 3, "prompt": "如果供给突然减少，均衡会怎样？", "answer": "价格升", "rubric": "沿曲线", "pages": [28]},
                 "apply": {"qtype": "application", "difficulty": 3, "prompt": "汽油价格上涨后…", "answer": "需求量下降", "rubric": "沿曲线移动", "pages": [28]},
             }
+            asked = user.split("Already asked:", 1)[-1].split("Excerpts:", 1)[0]
+            for d, q in bank.items():   # like a model that reads the list: something else when it was already asked
+                if q["prompt"] in asked:
+                    q["prompt"] = f"{zlib.crc32(asked.encode() + d.encode()):x} 换一个完全不同的情境来考同一个想法"
             return json.dumps({"questions": [{"dim": d, **bank[d]} for d in dims if d in bank]})
         if purpose == "grading":
             score = 0.9 if "很好的回答" in user else 0.5
