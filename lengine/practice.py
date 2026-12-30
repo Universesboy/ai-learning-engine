@@ -86,9 +86,7 @@ def _plan(con: sqlite3.Connection, concept_id: int, dims: list[str]) -> str:
             "SELECT id, difficulty FROM questions WHERE concept_id=? AND dim=? AND id>? AND id NOT IN (SELECT question_id FROM attempts) "
             "ORDER BY id DESC", (concept_id, d, newest)) if said.get(r["id"]) in ("too_easy", "unhelpful")), None)
         kind = said[flagged["id"]] if flagged else said.get(newest)
-        if flagged:
-            diff, how = flagged["difficulty"] or 2, "did not answer the last question"
-        elif not past:
+        if not past:
             diff, how = 2, "never tested"
         else:
             last = past[0]
@@ -100,6 +98,8 @@ def _plan(con: sqlite3.Connection, concept_id: int, dims: list[str]) -> str:
             elif len(past) == 2 and min(p["score"] for p in past) >= 0.85:
                 diff += 1
                 how += "; right twice in a row: go deeper"
+        if flagged:
+            diff = flagged["difficulty"] or 2
         if kind == "too_easy":
             diff += 1
             how += "; the learner called the last question too easy"
@@ -276,6 +276,7 @@ def grade(con: sqlite3.Connection, llm: LLM | None, question_id: int, response: 
     sched = review.review(con, q["concept_id"], dim, result["score"], now, commit=False)
     if feedback.load(con).get(question_id) == "wrong":   # flagged meanwhile, on another device
         feedback.rebuild_card(con, q["concept_id"], dim)
+        sched["counted"] = False
     con.commit()
     return {**result, "dim": dim, "next_review": sched["due"], "counted": sched["counted"],
             "status": concept_progress(con, q["concept_id"], now)}
