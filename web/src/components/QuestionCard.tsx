@@ -21,7 +21,7 @@ const SAID: Record<FeedbackKind, [string, string]> = {   // [already answered, n
 }
 
 /** One question: answer, say how sure you are, get graded. The dimension it tests is named on top. */
-export function QuestionCard({ q, onGraded, onFlagged }: { q: Question; onGraded: (g: Graded) => void; onFlagged?: (on: boolean) => void }) {
+export function QuestionCard({ q, onGraded, onFlagged }: { q: Question; onGraded: (g: Graded) => void; onFlagged?: (on: boolean, answered: boolean) => void }) {
   const [resp, setResp] = useState('')
   const [conf, setConf] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
@@ -36,7 +36,7 @@ export function QuestionCard({ q, onGraded, onFlagged }: { q: Question; onGraded
       const out = await post<{ status: Graded['status'] }>(`/questions/${q.id}/feedback`, { kind: next })
       setSaid(next)
       if (res) setRes({ ...res, status: out.status })
-      else onFlagged?.(next !== null)
+      onFlagged?.(next !== null, !!res)
     } catch (e: any) { setErr(e.message) } finally { setSaying(false) }
   }
   const submit = async () => {

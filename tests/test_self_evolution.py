@@ -160,3 +160,54 @@ def test_feedback_is_checked_and_does_not_outlive_its_question():
     feedback.save(con, qid, "wrong")
     pipeline.clear_book(con, 1, keep_pages=False)
     assert feedback.load(con) == {}       # SQLite may give the id to a new question
+
+
+# ---- found in review ----------------------------------------------------------------------------------------
+def test_an_old_flag_gives_way_to_a_newer_answer():
+    con = _con(1)
+    qid = practice.generate_questions(con, Writer("被说太简单的那一道题"), 1, ["recall"])[0]["id"]
+    feedback.save(con, qid, "too_easy")
+    _answer(con, 1, "recall", False, T0, difficulty=3)
+    plan = practice._plan(con, 1, ["recall"])
+    assert "difficulty 2" in plan and "too easy" not in plan
+
+
+def test_a_flag_starts_from_the_flagged_question():
+    con = _con(1)
+    _answer(con, 1, "recall", True, T0, difficulty=1)
+    feedback.save(con, practice.generate_questions(con, Writer("还是太简单的一道题目"), 1, ["recall"])[0]["id"], "too_easy")
+    assert "difficulty 3" in practice._plan(con, 1, ["recall"])
+
+
+def test_good_questions_survive_a_failed_retry():
+    con = _con(1)
+    _answer(con, 1, "recall", True, T0, prompt="早就问过的那一道记忆题")
+
+    class Drops:
+        n = 0
+
+        def complete(self, *a, **k):
+            self.n += 1
+            if self.n > 1:
+                raise TimeoutError
+            return json.dumps({"questions": [{"dim": "recall", "prompt": "早就问过的那一道记忆题", "answer": "x"},
+                                             {"dim": "reason", "prompt": "条件变了会怎样", "answer": "x"}]})
+    assert [q["dim"] for q in practice.generate_questions(con, Drops(), 1, ["recall", "reason"])] == ["reason"]
+
+
+def test_a_card_carried_over_from_before_the_dimensions_survives_a_flag():
+    con = _con(1)
+    _answer(con, 1, "recall", True, T0)
+    old = con.execute("SELECT state, due FROM dim_cards").fetchone()
+    con.execute("INSERT INTO cards(concept_id, state, due) VALUES (1,?,?)", (old["state"], old["due"]))
+    feedback.save(con, _answer(con, 1, "recall", False, T0 + 9 * DAY), "wrong")
+    assert con.execute("SELECT due FROM dim_cards").fetchone()["due"] == old["due"]
+
+
+def test_an_answer_to_a_question_already_called_faulty_schedules_nothing():
+    con = _con(1)
+    q = practice.generate_questions(con, Writer("这道题本身就有问题"), 1, ["recall"])[0]["id"]
+    feedback.save(con, q, "wrong")
+    con.execute("UPDATE questions SET qtype='fill_in' WHERE id=?", (q,))
+    practice.grade(con, None, q, "x", 3, now=T0)
+    assert con.execute("SELECT count(*) FROM dim_cards").fetchone()[0] == 0

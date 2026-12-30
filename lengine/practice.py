@@ -28,7 +28,7 @@ QTYPES = ("single_choice", "true_false", "fill_in", "short_answer", "application
 _CJK = re.compile(r"[\u3400-\u9fff]")
 COPY_CAP = 0.5          # explain answers that mostly copy the book score at most this
 SAME_QUESTION = 0.8     # a new question this similar to one already asked is a repeat
-PAST_QUESTIONS = 12     # how many asked questions the model is shown
+PAST_QUESTIONS = 30     # the newest questions asked on a concept: shown to the model and checked against
 COPY_RATIO = 0.5        # share of the answer made of 10-character runs found in the book
 
 GEN_SYSTEM = """You write practice questions for ONE concept from a book, grounded ONLY in the excerpts given.
@@ -80,12 +80,15 @@ def _plan(con: sqlite3.Connection, concept_id: int, dims: list[str]) -> str:
             f"SELECT a.question_id, a.score, a.error_type, q.difficulty, q.prompt FROM attempts a JOIN questions q ON q.id=a.question_id "
             f"WHERE a.concept_id=? AND COALESCE(a.dim, q.dim)=? AND a.question_id NOT IN {feedback.WRONG} ORDER BY a.id DESC LIMIT 2",
             (concept_id, d)))
-        # flagged without an answer: the learner saw it, so it says as much as an answered one
-        flagged = [said[r["id"]] for r in con.execute(
-            "SELECT id FROM questions WHERE concept_id=? AND dim=? AND id NOT IN (SELECT question_id FROM attempts) ORDER BY id DESC",
-            (concept_id, d)) if r["id"] in said][:1]
-        kinds = {said.get(p["question_id"]) for p in past[:1]} | set(flagged)
-        if not past:
+        # flagged without an answer, after the last answered one: the latest thing the learner said about this dimension
+        newest = past[0]["question_id"] if past else 0
+        flagged = next((r for r in con.execute(
+            "SELECT id, difficulty FROM questions WHERE concept_id=? AND dim=? AND id>? AND id NOT IN (SELECT question_id FROM attempts) "
+            "ORDER BY id DESC", (concept_id, d, newest)) if said.get(r["id"]) in ("too_easy", "unhelpful")), None)
+        kind = said[flagged["id"]] if flagged else said.get(newest)
+        if flagged:
+            diff, how = flagged["difficulty"] or 2, "did not answer the last question"
+        elif not past:
             diff, how = 2, "never tested"
         else:
             last = past[0]
@@ -97,20 +100,20 @@ def _plan(con: sqlite3.Connection, concept_id: int, dims: list[str]) -> str:
             elif len(past) == 2 and min(p["score"] for p in past) >= 0.85:
                 diff += 1
                 how += "; right twice in a row: go deeper"
-        if "too_easy" in kinds:
+        if kind == "too_easy":
             diff += 1
             how += "; the learner called the last question too easy"
-        if "unhelpful" in kinds:
+        if kind == "unhelpful":
             how += "; the learner found the last question unhelpful: ask about something that matters more, another way"
         lines.append(f"- {d}: difficulty {min(3, max(1, diff))}; {how}")
     return "\n".join(lines)
 
 
 def _asked(con: sqlite3.Connection, concept_id: int) -> list[str]:
-    """Questions the learner has seen on this concept (answered or flagged), newest first."""
+    """The newest questions the learner has seen on this concept (answered or flagged)."""
     return [r[0] for r in con.execute(
         f"SELECT prompt FROM questions WHERE concept_id=? AND (id IN (SELECT question_id FROM attempts) OR id IN {feedback.FLAGGED}) "
-        "ORDER BY id DESC", (concept_id,))]
+        "ORDER BY id DESC LIMIT ?", (concept_id, PAST_QUESTIONS))]
 
 
 def _repeats(prompt: str, asked: list[str]) -> bool:
@@ -129,27 +132,32 @@ def generate_questions(con: sqlite3.Connection, llm: LLM, concept_id: int, dims:
     user = (f"Dimensions: {', '.join(dims)}\nConcept: {c['name']}\nSummary: {c['summary']}\n"
             f"Misconceptions: {c['confusions']}\nFormulas: {c['formulas']}\n\n"
             f"The learner on this concept:\n{_plan(con, concept_id, dims)}\n{profile.for_tutor(con)}\n\n"
-            "Already asked:\n" + ("\n".join(f"- {p[:200]}" for p in asked[:PAST_QUESTIONS]) or "- none")
+            "Already asked:\n" + ("\n".join(f"- {p[:200]}" for p in asked) or "- none")
             + f"\n\nExcerpts:\n{excerpts}")
     system = GEN_SYSTEM.replace("{lang}", lang)
     data = complete_json(llm, system, user, purpose="practice", book_id=c["book_id"])
     fresh: dict[str, dict] = {}
-    repeated: set[str] = set()
+    repeated: dict[str, str] = {}
     for again in (False, True):
         for q in data.get("questions") or []:
             dim = isinstance(q, dict) and (q.get("dim") or mastery.LEVEL_TO_DIM.get(q.get("level", "")))
             if not dim or not q.get("prompt") or dim not in dims or dim in fresh:
                 continue
             if _repeats(str(q["prompt"]), asked):
-                repeated.add(dim)
+                repeated[dim] = str(q["prompt"])
             else:
                 fresh[dim] = q
-        repeated -= set(fresh)
+        repeated = {d: p for d, p in repeated.items() if d not in fresh}
         if again or not repeated:
             break
-        data = complete_json(llm, system, user.replace(f"Dimensions: {', '.join(dims)}", f"Dimensions: {', '.join(d for d in dims if d in repeated)}", 1)
-                             + "\n\nYour last try repeated a question from \"Already asked\". Ask about a different part of the idea.",
-                             purpose="practice", book_id=c["book_id"])
+        try:
+            data = complete_json(llm, system, user.replace(f"Dimensions: {', '.join(dims)}", f"Dimensions: {', '.join(d for d in dims if d in repeated)}", 1)
+                                 + "\n\nYour last try repeated questions already asked:\n" + "\n".join(f"- {p[:200]}" for p in repeated.values())
+                                 + "\nAsk about a different part of the idea.", purpose="practice", book_id=c["book_id"])
+        except Exception:
+            if not fresh:
+                raise
+            break   # the good ones are paid for: keep them; the missing dimension is asked for next time
     out = []
     for dim, q in fresh.items():
         qtype = q.get("qtype") if q.get("qtype") in QTYPES else "short_answer"
@@ -265,7 +273,9 @@ def grade(con: sqlite3.Connection, llm: LLM | None, question_id: int, response: 
                 "VALUES (?,?,?,?,?,?,?,?,?)",
                 (question_id, q["concept_id"], response, result["score"], result["error_type"], result.get("feedback", ""),
                  dim, conf, now.strftime("%Y-%m-%d %H:%M:%S")))
-    sched = review.review(con, q["concept_id"], dim, result["score"], now)
+    sched = review.review(con, q["concept_id"], dim, result["score"], now, commit=False)
+    if feedback.load(con).get(question_id) == "wrong":   # flagged meanwhile, on another device
+        feedback.rebuild_card(con, q["concept_id"], dim)
     con.commit()
     return {**result, "dim": dim, "next_review": sched["due"], "counted": sched["counted"],
             "status": concept_progress(con, q["concept_id"], now)}

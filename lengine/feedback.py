@@ -12,6 +12,8 @@ import json
 import sqlite3
 from datetime import datetime, timezone
 
+from fsrs import Card
+
 from . import review
 
 KEY = "question_feedback"
@@ -47,18 +49,27 @@ def save(con: sqlite3.Connection, question_id: int, kind: str | None) -> None:
         con.execute("UPDATE learner_profile SET value=json_set(value, ?, ?), updated_at=datetime('now') WHERE key=?", (path, kind, KEY))
     if "wrong" in (before, kind):
         for r in con.execute("SELECT DISTINCT dim FROM attempts WHERE question_id=? AND dim IS NOT NULL", (question_id,)).fetchall():
-            _rebuild_card(con, q["concept_id"], r["dim"])
+            rebuild_card(con, q["concept_id"], r["dim"])
     con.commit()
 
 
-def _rebuild_card(con: sqlite3.Connection, concept_id: int, dim: str) -> None:
-    """The review card as it would be had the faulty questions never been answered."""
+def rebuild_card(con: sqlite3.Connection, concept_id: int, dim: str) -> None:
+    """The review card as it would be had the faulty questions never been answered, in the caller's
+    transaction. A recall card carried over from before the five dimensions (table cards) is the starting point: the
+    answers behind it are already in it."""
     kept = con.execute(f"SELECT score, created_at FROM attempts WHERE concept_id=? AND dim=? AND question_id NOT IN {WRONG} "
                        "ORDER BY created_at, id", (concept_id, dim)).fetchall()
     con.execute("DELETE FROM dim_cards WHERE concept_id=? AND dim=?", (concept_id, dim))
+    carried = None
+    if dim == "recall":
+        old = con.execute("SELECT state, due FROM cards WHERE concept_id=? AND state LIKE '{\"%'", (concept_id,)).fetchone()
+        if old:
+            carried = Card.from_json(old["state"]).last_review
+            con.execute("INSERT INTO dim_cards(concept_id, dim, state, due) VALUES (?,?,?,?)", (concept_id, dim, old["state"], old["due"]))
     for a in kept:
         when = datetime.fromisoformat(a["created_at"].replace(" ", "T")).replace(tzinfo=timezone.utc)
-        review.review(con, concept_id, dim, a["score"], when)
+        if not carried or when > carried:
+            review.review(con, concept_id, dim, a["score"], when, commit=False)
 
 
 def prune(con: sqlite3.Connection) -> None:

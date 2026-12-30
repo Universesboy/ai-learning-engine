@@ -28,12 +28,12 @@ function Flow({ onExit, warm }: { onExit: () => void; warm?: number[] }) {
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [graded, setGraded] = useState<Graded | null>(null)
-  const [flagged, setFlagged] = useState(false)   // the question was called faulty, too easy or unhelpful before it was answered
+  const [flagged, setFlagged] = useState<number | null>(null)   // id: the question was called faulty, too easy or unhelpful before it was answered
   const [skip, setSkip] = useState<number[]>([])
   const [skipRec, setSkipRec] = useState<number[]>([])
   const [count, setCount] = useState(0)
   const next = async (skipNow: number[] = skip, skipRecNow: number[] = skipRec) => {
-    setBusy(true); setErr(null); setGraded(null); setFlagged(false)
+    setBusy(true); setErr(null); setGraded(null); setFlagged(null)
     try { setCur(await post<Next>('/review/next', { skip: skipNow, skip_records: skipRecNow, warm })) } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
   }
   useEffect(() => { next([]) }, [])  // eslint-disable-line react-hooks/exhaustive-deps
@@ -73,12 +73,12 @@ function Flow({ onExit, warm }: { onExit: () => void; warm?: number[] }) {
           <p className="faint mt-2">想完整重学，可以去<Link to={`/concept/${it.concept_id}`}>知识点页面</Link>听讲解。</p>
         </section>
       )}
-      {cur.question ? <QuestionCard q={cur.question} onGraded={g => { setGraded(g); setCount(count + 1) }} onFlagged={setFlagged} /> : <p className="error">这个知识点没能出题。</p>}
+      {cur.question ? <QuestionCard q={cur.question} onGraded={g => { setGraded(g); setCount(count + 1) }} onFlagged={(on, answered) => { if (!answered) setFlagged(on ? cur.question!.id : null) }} /> : <p className="error">这个知识点没能出题。</p>}
       <div className="row">
         {graded || !cur.question
           ? <button className="btn primary" disabled={busy} onClick={() => {   // one that got no question is left out: asking again would pay again
               const s = cur.question ? skip : [...skip, it.concept_id]; setSkip(s); next(s) }}>{busy ? '正在准备下一题……' : '下一题'}</button>
-          : flagged ? <button className="btn primary" disabled={busy} onClick={() => next()}>{busy ? '正在换题……' : '换一道题'}</button>
+          : flagged === cur.question.id ? <button className="btn primary" disabled={busy} onClick={() => next()}>{busy ? '正在换题……' : '换一道题'}</button>
           : <button className="btn ghost" disabled={busy} onClick={() => { const s = [...skip, it.concept_id]; setSkip(s); next(s) }}>跳过这个知识点</button>}
         <button className="btn ghost" onClick={onExit}>结束这一轮</button>
       </div>

@@ -41,7 +41,8 @@ def _local_day(dt: datetime) -> str:
     return clock.local(dt).date().isoformat()
 
 
-def review(con: sqlite3.Connection, concept_id: int, dim: str, score: float, when: datetime | None = None) -> dict:
+def review(con: sqlite3.Connection, concept_id: int, dim: str, score: float, when: datetime | None = None,
+           commit: bool = True) -> dict:
     """Schedule one answer on the concept's card for this dimension (once per local day)."""
     when = when or datetime.now(timezone.utc)
     row = con.execute("SELECT state FROM dim_cards WHERE concept_id=? AND dim=?", (concept_id, dim)).fetchone()
@@ -53,7 +54,8 @@ def review(con: sqlite3.Connection, concept_id: int, dim: str, score: float, whe
         con.execute("INSERT INTO dim_cards(concept_id, dim, state, due) VALUES (?,?,?,?) "
                     "ON CONFLICT(concept_id, dim) DO UPDATE SET state=excluded.state, due=excluded.due",
                     (concept_id, dim, card.to_json(), card.due.isoformat()))
-        con.commit()
+        if commit:
+            con.commit()
     return {"due": card.due.isoformat(), "stability": card.stability, "counted": counted,
             "retrievability": sched.get_card_retrievability(card, when)}
 
