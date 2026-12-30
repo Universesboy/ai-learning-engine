@@ -340,7 +340,9 @@ export default function Episode({ type }: { type: SourceType }) {
   // it is over and nothing follows: bring the card up, the transcript has scrolled the page away from it
   const over = useRef(false)
   const showCard = () => { if (over.current) document.querySelector('.episode .listened')?.scrollIntoView({ block: 'center', behavior: 'smooth' }) }
-  useEffect(() => { if (card) showCard(); return () => { over.current = false } }, [d?.episode.id, card])   // the last save may bring the card after the end
+  useEffect(() => { if (card) showCard() }, [card])   // the last save may bring the card after the end
+  useEffect(() => { if (np.playing) over.current = false }, [np.playing])   // playing again
+  useEffect(() => { over.current = false }, [id])
   const cuesRef = useRef(d?.cues ?? [])
   cuesRef.current = d?.cues ?? []
   const endedRef = useRef<() => void>(() => {})

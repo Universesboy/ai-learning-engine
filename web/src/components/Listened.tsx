@@ -26,7 +26,7 @@ export function ListenedCard({ id, type, title, initial, onNote }: { id: number;
 
   // written or asked meanwhile, on another device or in another tab: go on from there
   useEffect(() => {
-    if (busy || (initial.written === v.written && initial.questions.length <= v.questions.length) || (v.written && !initial.written)) return
+    if (busy || (!v.written && text.trim()) || (initial.written === v.written && initial.questions.length <= v.questions.length) || (v.written && !initial.written)) return
     setV(initial); setAsked(initial.questions.filter(q => !q.answered)); setAt(0); setReady(false)
   }, [initial]) // eslint-disable-line react-hooks/exhaustive-deps
 
