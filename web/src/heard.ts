@@ -31,7 +31,7 @@ export class Heard {
 }
 
 export const HEARD_EVENT = 'episode-heard'
-/** The server says this save brought the episode over the line: the episode's page shows what comes next. */
-export function announceHeard(episodeId: number, saved: { just_heard?: boolean } | undefined) {
-  if (saved?.just_heard) window.dispatchEvent(new CustomEvent(HEARD_EVENT, { detail: episodeId }))
+/** The server says with every save whether the episode is over the line: its page then fetches what comes next, once. */
+export function announceHeard(episodeId: number, saved: { heard?: boolean } | undefined) {
+  if (saved?.heard) window.dispatchEvent(new CustomEvent(HEARD_EVENT, { detail: episodeId }))
 }

@@ -377,7 +377,7 @@ def media_progress(book_id: int, body: Progress):
     """Called every few seconds while playing and on pause/leave (sendBeacon), so another device resumes here."""
     _episode_or_404(book_id)
     saved = media.save_progress(core.con, book_id, body.position, body.duration, body.completed)
-    return {**saved, "just_heard": listened.record(core.con, book_id, body.heard, body.duration)}
+    return {**saved, "heard": listened.record(core.con, book_id, body.heard, body.duration)}
 
 
 def _listened(fn, *a):

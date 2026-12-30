@@ -669,10 +669,10 @@ def _m17_article_sync(con) -> None:
 def _m18_listening(con) -> None:
     """听完就用上: per episode, the stretches really played (JSON [[from, to], …] in seconds), when they first reached
     80%, the learner's sentence about it (a row of notes) and the questions asked. Additive: nothing existing is changed;
-    playback keeps the position to resume at."""
+    playback keeps the position to resume at. CASCADE: deleting an episode also works in the version before this one."""
     _script(con, """
     CREATE TABLE IF NOT EXISTS listening (
-      book_id INTEGER PRIMARY KEY REFERENCES books(id),
+      book_id INTEGER PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
       ranges TEXT NOT NULL DEFAULT '[]', heard_sec REAL NOT NULL DEFAULT 0, heard_at TEXT,
       takeaway_note_id INTEGER REFERENCES notes(id), question_ids TEXT NOT NULL DEFAULT '[]', dismissed_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT

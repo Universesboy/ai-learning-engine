@@ -83,25 +83,25 @@ _write = threading.Lock()     # one process serves the app: two saves at once mu
 
 
 def record(con: sqlite3.Connection, book_id: int, ranges, duration: float | None) -> bool:
-    """Adds what was just heard; True when that brings the episode over the line for the first time."""
-    if not ranges:
-        return False
+    """Adds what was just heard. True once the episode is over the line, now or before: said with every save, as the
+    answer to the one that crossed it may never reach the page (a phone being locked)."""
     with _write:
         old = con.execute("SELECT ranges, heard_at FROM listening WHERE book_id=?", (book_id,)).fetchone()
         had = json.loads(old["ranges"]) if old else []
         known = con.execute("SELECT duration_sec FROM books WHERE id=?", (book_id,)).fetchone()[0]
         length = next((d for d in (duration, known) if d and math.isfinite(d) and d > 0), None)
-        now = merge([*had, *ranges[:MAX_RANGES]], length)[:MAX_RANGES]
-        if not now or now == had:
-            return False
+        now = merge([*had, *(ranges or [])], length)[:MAX_RANGES]
         sec = round(sum(b - a for a, b in now), 1)
-        first = bool(length and sec >= SHARE * length and not (old and old["heard_at"]))
+        before = bool(old and old["heard_at"])
+        first = bool(length and sec >= SHARE * length and not before)
+        if not now or (now == had and not first):
+            return before
         con.execute("INSERT INTO listening(book_id, ranges, heard_sec, heard_at) VALUES (?,?,?,CASE WHEN ? THEN datetime('now') END) "
                     "ON CONFLICT(book_id) DO UPDATE SET ranges=excluded.ranges, heard_sec=excluded.heard_sec, "
                     "heard_at=coalesce(listening.heard_at, excluded.heard_at), updated_at=datetime('now')",
                     (book_id, j(now), sec, 1 if first else 0))
         con.commit()
-        return first
+        return first or before
 
 
 # ---- where the learner is with an episode ------------------------------------------------------------------
@@ -159,14 +159,17 @@ def dismiss(con: sqlite3.Connection, book_id: int) -> dict:
 
 
 def write(con: sqlite3.Connection, book_id: int, text: str) -> dict:
-    """The learner's sentence, kept as a 想法 on the episode. A repeated save (double tap, retry) keeps the first."""
+    """The learner's sentence, kept as a 想法 on the episode. The same words again (double tap, retry)
+    are one 想法; other words, from a page opened earlier or on another device, are kept as one more."""
     with _write:
-        if _row(con, book_id)["takeaway_note_id"] is None:
+        first = _row(con, book_id)["takeaway_note_id"] is None
+        said = [n["body"] for n in notes.for_book(con, book_id) if TAG in n["tags"]]
+        if first or (text or "").strip() not in said:
             try:
                 n = notes.create(con, (text or "").strip(), book_id=book_id, tags=[TAG])
             except notes.NoteError as e:
                 raise ListenedError(str(e))
-            con.execute("UPDATE listening SET takeaway_note_id=? WHERE book_id=?", (n["id"], book_id))
+            con.execute("UPDATE listening SET takeaway_note_id=coalesce(takeaway_note_id, ?) WHERE book_id=?", (n["id"], book_id))
             con.commit()
     return view(con, book_id)
 
@@ -241,8 +244,10 @@ def _checked(data: dict, blocks: list[list[dict]]) -> list[dict]:
         if not name or not prompt or not answer or name in names or t is None:
             continue
         if it.get("qtype") == "single_choice":
-            opts = it.get("choices")
-            if not isinstance(opts, list) or answer[:1].upper() not in {str(o).strip()[:1].upper() for o in opts}:
+            # graded by the first letter (practice._deterministic), so each option needs its own; recall never shows options
+            opts = it["choices"] if isinstance(it.get("choices"), list) else []
+            letters = [str(o).strip()[:1].upper() for o in opts]
+            if it["dim"] == "recall" or len(opts) < 2 or letters != list("ABCDEF"[:len(opts)]) or answer[:1].upper() not in letters:
                 continue
         names.add(name)
         out.append({**it, "name": name, "prompt": prompt, "answer": answer, "t": t})
@@ -293,7 +298,10 @@ def ask(con: sqlite3.Connection, llm_factory, book_id: int) -> dict:
         items = _checked(complete_json(llm, SYSTEM, user, purpose=PURPOSE, book_id=book_id), blocks)
         if not items:
             raise ListenedError("这次没有出成题，再试一次")
-        ids = _store(con, book_id, items)
-        con.execute("UPDATE listening SET question_ids=? WHERE book_id=?", (j(ids), book_id))
-        con.commit()
+        try:
+            con.execute("UPDATE listening SET question_ids=? WHERE book_id=?", (j(_store(con, book_id, items)), book_id))
+            con.commit()
+        except Exception:
+            con.rollback()     # a transaction left open on this thread would lock the database for all others
+            raise
         return view(con, book_id)

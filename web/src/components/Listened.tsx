@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { post } from '../api'
 import { Listened, SourceType, sourceLink } from '../media'
@@ -24,6 +24,12 @@ export function ListenedCard({ id, type, title, initial, onNote }: { id: number;
   const box = useRef<HTMLElement>(null)
   const type_ = (s: string) => { setText(s); try { s ? localStorage.setItem(draft, s) : localStorage.removeItem(draft) } catch { /* private mode */ } }
 
+  // written or asked meanwhile, on another device or in another tab: go on from there
+  useEffect(() => {
+    if (busy || (initial.written === v.written && initial.questions.length <= v.questions.length) || (v.written && !initial.written)) return
+    setV(initial); setAsked(initial.questions.filter(q => !q.answered)); setAt(0); setReady(false)
+  }, [initial]) // eslint-disable-line react-hooks/exhaustive-deps
+
   const ask = async () => {
     setBusy('ask'); setErr(null)
     try {
@@ -45,7 +51,7 @@ export function ListenedCard({ id, type, title, initial, onNote }: { id: number;
   }
   if (gone) return null
   const q = asked[at]
-  const finished = v.written && (v.can_ask ? asked.length > 0 && at >= asked.length : true)
+  const finished = v.written && (!v.can_ask || (asked.length > 0 ? at >= asked.length : v.questions.length > 0))
   const leave = <button className="btn ghost" disabled={!!busy} onClick={dismiss}>这集不用了</button>
   return (
     <section ref={box} className="panel listened" aria-label="听完就用上">

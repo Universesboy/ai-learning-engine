@@ -230,7 +230,7 @@ export default function Review() {
           <p className="muted">每个知识点按理解、记忆、解释、推导、应用五个维度分别记分和安排复习。系统先练最前面的短板：不理解先重学，记不住练回忆，讲不清练解释，推不出练推导，不会用练案例，都稳定了就抽查。</p>
         </div>
       </div>
-      {running ? <Flow warm={warm} onExit={() => { setRunning(false); setWarm(undefined); reload() }} /> : (
+      {running ? <Flow warm={warm} onExit={async () => { await reload(); setRunning(false); setWarm(undefined) }} /> : (
         <div className="stack">
           <section className="panel review-today">
             <div className="row">

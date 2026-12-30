@@ -85,6 +85,8 @@ def questions(concept_id: int, dims: str | None = None):
 @router.post("/api/questions/{question_id}/answer")
 def answer(question_id: int, body: Answer):
     q = core.con.execute("SELECT qtype FROM questions WHERE id=?", (question_id,)).fetchone()
+    if not q:
+        raise HTTPException(404, "这道题已经不在了，刷新一下再继续")
     needs_llm = q["qtype"] not in ("single_choice", "true_false", "fill_in")
     return practice.grade(core.con, core.llm() if needs_llm else None, question_id, body.response, body.confidence)
 

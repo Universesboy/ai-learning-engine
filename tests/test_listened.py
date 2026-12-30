@@ -59,7 +59,7 @@ def test_a_bar_dragged_to_90_percent_is_not_heard_and_playing_is():
     assert not _heard(con, (0, 5), (1080, 1090)) and listened.view(con, 1) is None
     assert not _heard(con, (0, 940)) and listened.view(con, 1) is None      # with the 10 s at the end: 79%
     assert _heard(con, (0, 960)) and listened.view(con, 1)["heard_sec"] == 970
-    assert not _heard(con, (0, 1200))                                       # said once
+    assert _heard(con, (0, 1200)) and _heard(con)                           # and with every save from then on
     assert con.execute("SELECT position_sec FROM playback").fetchone()[0] == 1080
 
 
@@ -75,7 +75,10 @@ def test_strange_stretches_and_an_unknown_length():
     assert listened.merge([(5, 5), (9, 3), (float("nan"), 4), (float("-inf"), 4), (-10, 2), (1190, 9999)], 1200) == [[0, 2], [1190, 1200]]
     assert not _heard(con, (300, 200)) and not con.execute("SELECT 1 FROM listening").fetchone()
     con.execute("UPDATE books SET duration_sec=NULL")
-    assert not _heard(con, (0, 5000), duration=None) and listened.view(con, 1) is None
+    assert not _heard(con, (0, 1000), duration=None) and listened.view(con, 1) is None
+    assert _heard(con, (0, 1000), duration=1200)       # the length came later, nothing new was heard
+    many = [(i * 4, i * 4 + 1) for i in range(700)]
+    assert len(listened.merge(many)) == 700
 
 
 # ---- the sentence ------------------------------------------------------------------------------------------
@@ -93,6 +96,8 @@ def test_the_sentence_comes_first_is_kept_once_and_needs_the_episode_heard():
     assert v["written"] and not v["done"]
     n = notes.for_book(con, 1)
     assert [(x["body"], x["tags"]) for x in n] == [("先想亏，再想赚", [listened.TAG])]
+    listened.write(con, 1, "在另一台设备上写的另一句")          # an older page still asking: nothing written is lost
+    assert {x["body"] for x in notes.for_book(con, 1)} == {"先想亏，再想赚", "在另一台设备上写的另一句"}
 
 
 def test_without_subtitles_it_ends_with_the_sentence():
@@ -112,6 +117,7 @@ def test_questions_come_from_the_heard_part_and_answers_enter_review():
     listened.write(con, 1, "先想亏，再想赚")
     m = Model(_item("先算亏损", "第40句先想清楚什么情况下会亏钱"), _item("没听到的", "第3句一个人最难的是承认自己"),
               _item("编的", "字幕里根本没有的一句话"), _item("答案不在选项里", LINES[1], answer="D"),
+              _item("没有字母的选项", LINES[1], choices=["看懂再买", "看价格就买"], answer="看懂再买"), _item("回忆给了选项", LINES[1], dim="recall"),
               _item("写反对理由", "他每次开会之前都先写下反对自己", dim="recall", qtype="short_answer", choices=None, answer=None, rubric=["三个", "反对自己的理由"]))
     v = listened.ask(con, lambda: m, 1)
     assert "先想亏，再想赚" in m.sent[0] and "第3句" not in m.sent[0] and "第20句" in m.sent[0]
@@ -144,7 +150,7 @@ def test_an_idea_already_on_the_map_is_reused_and_a_later_map_keeps_answers():
     knowledge.build_chapter_map(con, Map(), 1)
     assert con.execute("SELECT count(*) FROM attempts").fetchone()[0] == 1
     v = listened.view(con, 1)
-    assert [q["concept_id"] for q in v["questions"]] == [7] and v["done"]     # the unanswered one went with the old map
+    assert len(v["questions"]) == 2 and not v["done"]          # the one not answered yet is still there to answer
 
 
 def test_a_failed_call_a_useless_answer_and_a_full_day_cost_nothing_written(monkeypatch):
@@ -199,9 +205,9 @@ def test_routes_double_submit_cap_and_delete(tmp_path, monkeypatch):
     monkeypatch.setattr(core, "llm", lambda: m)
     c = TestClient(core.app)
     assert c.get("/api/media/1").json()["listened"] is None
-    assert c.post("/api/media/1/progress", json={"position": 9}).json()["just_heard"] is False      # an old page still open
+    assert c.post("/api/media/1/progress", json={"position": 9}).json()["heard"] is False      # an old page still open
     r = c.post("/api/media/1/progress", json={"position": 1000, "duration": 1200, "heard": [[0, 1000]]})
-    assert r.json()["just_heard"] is True
+    assert r.json()["heard"] is True
     assert [e["id"] for e in c.get("/api/review/today").json()["listened"]] == [1]
     assert c.post("/api/media/1/takeaway", json={"text": ""}).status_code == 409
     assert c.post("/api/media/1/takeaway", json={"text": "一句"}).json()["written"]
@@ -214,6 +220,18 @@ def test_routes_double_submit_cap_and_delete(tmp_path, monkeypatch):
     assert len(m.sent) == 1 and len({g["questions"][0]["id"] for g in got}) == 1
     assert c.delete("/api/books/1").status_code == 200
     assert con.execute("SELECT count(*) FROM listening").fetchone()[0] == 0 and con.execute("SELECT count(*) FROM notes").fetchone()[0] == 1
+
+
+def test_a_failed_save_leaves_no_lock_and_the_version_before_can_still_delete(monkeypatch):
+    con = _con()
+    _written(con)
+    monkeypatch.setattr(practice, "store_question", lambda *a: (_ for _ in ()).throw(sqlite3.IntegrityError("x")))
+    with pytest.raises(sqlite3.IntegrityError):
+        listened.ask(con, lambda: Model(_item("x", LINES[0])), 1)
+    assert not con.in_transaction and con.execute("SELECT count(*) FROM concepts").fetchone()[0] == 0
+    con.execute("DELETE FROM chapters")               # as every delete does first
+    con.execute("DELETE FROM books WHERE id=1")       # code that knows nothing of listening (a rollback, merging books)
+    assert con.execute("SELECT count(*) FROM listening").fetchone()[0] == 0
 
 
 def test_migration_18_only_adds(tmp_path):
