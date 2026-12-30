@@ -191,6 +191,7 @@ def delete_book(book_id: int, force: bool = False):
     pipeline.clear_book(core.con, book_id, keep_pages=False)
     core.con.execute("DELETE FROM job_stages WHERE job_id IN (SELECT id FROM jobs WHERE book_id=?)", (book_id,))
     core.con.execute("DELETE FROM jobs WHERE book_id=?", (book_id,))
+    core.con.execute("DELETE FROM listening WHERE book_id=?", (book_id,))   # what was heard of an episode; its sentence stays in 想法
     core.con.execute("DELETE FROM books WHERE id=?", (book_id,))
     core.con.execute("UPDATE links SET deleted_at=coalesce(deleted_at, datetime('now')) "
                 "WHERE (a_kind='book' AND a_id=?) OR (b_kind='book' AND b_id=?)", (book_id, book_id))

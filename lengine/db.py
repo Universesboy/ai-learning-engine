@@ -666,11 +666,26 @@ def _m17_article_sync(con) -> None:
     """)
 
 
+def _m18_listening(con) -> None:
+    """听完就用上: per episode, the stretches really played (JSON [[from, to], …] in seconds), when they first reached
+    80%, the learner's sentence about it (a row of notes) and the questions asked. Additive: nothing existing is changed;
+    playback keeps the position to resume at."""
+    _script(con, """
+    CREATE TABLE IF NOT EXISTS listening (
+      book_id INTEGER PRIMARY KEY REFERENCES books(id),
+      ranges TEXT NOT NULL DEFAULT '[]', heard_sec REAL NOT NULL DEFAULT 0, heard_at TEXT,
+      takeaway_note_id INTEGER REFERENCES notes(id), question_ids TEXT NOT NULL DEFAULT '[]', dismissed_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_listening_heard ON listening(heard_at)
+    """)
+
+
 MIGRATIONS = [_m1_book_metadata_and_chapter_scoped_keys, _m2_processing_pipeline, _m3_knowledge_links,
               _m4_mastery_dimensions, _m5_tutor_and_profile, _m6_shelf, _m7_media_sources, _m8_notes_and_uploads,
               _m9_media_categories_playlists, _m10_reader, _m11_annotations,
               _m12_record_review, _m13_media_topics, _m14_growth_system,
-              _m15_growth_resources, _m16_articles, _m17_article_sync]
+              _m15_growth_resources, _m16_articles, _m17_article_sync, _m18_listening]
 SCHEMA_VERSION = len(MIGRATIONS)
 
 

@@ -1,1 +1,0 @@
-.q-say{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}.q-say .chip[aria-pressed=false]{opacity:.75}.q-say .chip[aria-pressed=true]{background:var(--accent-soft);border-color:var(--accent)}@media(pointer:coarse){.q-say .chip{min-height:36px}}

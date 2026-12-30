@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from .. import daily, db, feedback, insights, knowledge, mastery, media, practice, profile, recall, records, relations, teacher, visuals
+from .. import daily, db, feedback, insights, knowledge, listened, mastery, media, practice, profile, recall, records, relations, teacher, visuals
 from .. import api as core
 
 router = APIRouter()
@@ -134,7 +134,7 @@ def due():
 
 @router.get("/api/review/today")
 def review_today():
-    return daily.today(core.con)
+    return {**daily.today(core.con), "listened": listened.waiting(core.con)}
 
 
 @router.get("/api/review/warmup")

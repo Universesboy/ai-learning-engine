@@ -4,7 +4,8 @@ import { api, DIMS, LEVEL_LABEL, post, pct } from '../api'
 import { useApi } from '../hooks'
 import { ErrorBox, Skeleton } from '../components/ui'
 import { Graded, Question, QuestionCard } from '../components/QuestionCard'
-import { fmtTime, sourceLink } from '../media'
+import { Listened, SourceType, fmtTime, sourceLink } from '../media'
+import { ListenedCard } from '../components/Listened'
 import { Record_, recordHref } from '../components/Records'
 import { KIND_LABEL as ANN_LABEL } from '../reader/annotations'
 import '../records.css'
@@ -15,7 +16,7 @@ interface Item {
   retrievability: number; due_dims: string[]; mastery: number; dims: Record<string, number>
 }
 interface RecordDue { id: number; kind: string; quote: string; text: string; source_title: string | null; new: boolean }
-interface Today { limit: number; done: number; remaining: number; queue: Item[]; records: RecordDue[]; records_per_day: number }
+interface Today { limit: number; done: number; remaining: number; queue: Item[]; records: RecordDue[]; records_per_day: number; listened?: { id: number; title: string; source_type: SourceType; listened: Listened }[] }
 interface RecordItem { record: Record_; reviews: number; views: { id: number; created_at: string; text: string }[]; new: boolean }
 interface Next {
   done: boolean; reason?: 'limit' | 'empty'; item?: Item; question?: Question | null; record?: RecordItem
@@ -240,6 +241,7 @@ export default function Review() {
             <div className="meter mt-3"><i style={{ width: pct(Math.min(1, data.done / data.limit)) }} /></div>
             <p className="faint mt-2">出题和判分用 Claude Haiku，每题约 $0.002；已经出过但还没做的题会先用掉。</p>
           </section>
+          {data.listened?.map(e => <ListenedCard key={e.id} id={e.id} type={e.source_type} title={e.title} initial={e.listened} />)}
           {data.records.length > 0 && (
             <section className="panel">
               <h3>回顾你的记录</h3>
