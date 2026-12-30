@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { post } from '../api'
+import { Heard, announceHeard } from '../heard'
 import type { PlayerHandle } from './MediaPlayer'
 
 interface Props {
@@ -40,6 +41,9 @@ export const EmbedPlayer = forwardRef<PlayerHandle, Props>(function EmbedPlayer(
   const frame = useRef<HTMLIFrameElement>(null)
   const time = useRef(startAt ?? 0)
   const playing = useRef(false)
+  const heard = useRef(new Heard())   // what was really played, for 听完就用上 (YouTube only: Bilibili tells nothing)
+  const rate = useRef(1)
+  const length = useRef<number | null>(null)
   const lastSaved = useRef(0)
   const [biliStart, setBiliStart] = useState(startAt ?? 0)
   const [biliAuto, setBiliAuto] = useState(!!autoPlay)
@@ -51,10 +55,11 @@ export const EmbedPlayer = forwardRef<PlayerHandle, Props>(function EmbedPlayer(
   useEffect(() => {
     if (!yt) return
     const save = (beacon = false) => {
-      const body = JSON.stringify({ position: time.current })
+      const data = { position: time.current, duration: length.current, heard: heard.current.report() }
+      const body = JSON.stringify(data)
       lastSaved.current = Date.now()
       if (beacon && navigator.sendBeacon) navigator.sendBeacon(`/api/media/${episodeId}/progress`, new Blob([body], { type: 'application/json' }))
-      else post(`/media/${episodeId}/progress`, { position: time.current }).catch(() => {})
+      else post(`/media/${episodeId}/progress`, data).then(r => announceHeard(episodeId, r)).catch(() => {})
     }
     const onMsg = (e: MessageEvent) => {
       if (e.origin !== YT || e.source !== frame.current?.contentWindow) return
@@ -62,8 +67,13 @@ export const EmbedPlayer = forwardRef<PlayerHandle, Props>(function EmbedPlayer(
       try { d = typeof e.data === 'string' ? JSON.parse(e.data) : e.data } catch { return }
       const info = d?.info
       if (d?.event === 'infoDelivery' && info) {
-        if (typeof info.currentTime === 'number') { time.current = info.currentTime; timeCb.current?.(info.currentTime) }
-        if (typeof info.duration === 'number' && info.duration > 0) durationCb.current?.(info.duration)
+        if (typeof info.currentTime === 'number') {
+          if (playing.current) heard.current.tick(info.currentTime, rate.current)
+          else heard.current.anchor(info.currentTime)
+          time.current = info.currentTime; timeCb.current?.(info.currentTime)
+        }
+        if (typeof info.playbackRate === 'number') rate.current = info.playbackRate
+        if (typeof info.duration === 'number' && info.duration > 0) { length.current = info.duration; durationCb.current?.(info.duration) }
         if (typeof info.playerState === 'number') {
           const was = playing.current
           playing.current = info.playerState === 1

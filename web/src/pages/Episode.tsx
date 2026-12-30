@@ -13,6 +13,8 @@ import { CategoryPicker, NextUp, PlaylistMenu, playlistLink, useNextUp } from '.
 import { ComposerHandle, NoteComposer, NoteContext, NoteItem } from '../components/Notes'
 import { EpisodeDetail, SourceType, SOURCE_LABEL, fmtDuration, fmtTime } from '../media'
 import { useVoiceMode } from '../voice'
+import { ListenedCard } from '../components/Listened'
+import { HEARD_EVENT } from '../heard'
 
 /** index of the cue playing at t (cues are sorted by start) */
 function cueAt(cues: EpisodeDetail['cues'], t: number) {
@@ -325,10 +327,30 @@ export default function Episode({ type }: { type: SourceType }) {
     // only a load into an empty player flips !!np.track and so runs this effect again
     if (t) { justLoaded.current = other ? null : d.episode.id; np.load(t) }
   }, [d?.episode.id, tParam, find.current, !!np.track]) // eslint-disable-line react-hooks/exhaustive-deps
+  // the player's save said this episode has now been heard: fetch what comes next
+  useEffect(() => {
+    const on = (e: Event) => { if ((e as CustomEvent<number>).detail === d?.episode.id && !d?.listened) reload() }
+    window.addEventListener(HEARD_EVENT, on)
+    return () => window.removeEventListener(HEARD_EVENT, on)
+  }, [d?.episode.id, !!d?.listened, reload])
+  // stays while it is being worked on, though the server already calls it done
+  const cardFor = useRef<number | null>(null)
+  if (d?.listened && !d.listened.done) cardFor.current = d.episode.id
+  const card = !!d?.listened && cardFor.current === d.episode.id
+  // it is over and nothing follows: bring the card up, the transcript has scrolled the page away from it
+  const over = useRef(false)
+  const showCard = () => { if (over.current) document.querySelector('.episode .listened')?.scrollIntoView({ block: 'center', behavior: 'smooth' }) }
+  useEffect(() => { if (card) showCard() }, [card])   // the last save may bring the card after the end
+  useEffect(() => { if (np.playing) over.current = false }, [np.playing])   // playing again
+  useEffect(() => { over.current = false }, [id])
   const cuesRef = useRef(d?.cues ?? [])
   cuesRef.current = d?.cues ?? []
   const endedRef = useRef<() => void>(() => {})
-  endedRef.current = onEnded
+  endedRef.current = () => {
+    onEnded()
+    over.current = !(up?.next && autoNext) && !composer
+    showCard()
+  }
   useEffect(() => {
     if (!d) return
     return np.listen(d.episode.id, { onTime: t => setCurrent(cueAt(cuesRef.current, t)), onEnded: () => endedRef.current() })
@@ -514,6 +536,7 @@ export default function Episode({ type }: { type: SourceType }) {
             </div>
           )}
       </div>
+      {d.listened && card && <ListenedCard key={ep.id} id={ep.id} type={type} initial={d.listened} onNote={reload} />}
       {up && <NextUp up={up} autoNext={autoNext} setAutoNext={setAutoNext} />}
       </div>
       <div className="ep-grid" data-tab={tab}>

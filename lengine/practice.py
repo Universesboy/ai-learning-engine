@@ -158,26 +158,34 @@ def generate_questions(con: sqlite3.Connection, llm: LLM, concept_id: int, dims:
             if not fresh:
                 raise
             break   # the good ones are paid for: keep them; the missing dimension is asked for next time
-    out = []
-    for dim, q in fresh.items():
-        qtype = q.get("qtype") if q.get("qtype") in QTYPES else "short_answer"
-        if dim == "recall" and qtype in ("single_choice", "true_false"):
-            qtype = "short_answer"  # recognising is not recalling
-        if qtype == "single_choice" and not q.get("choices"):
-            qtype = "short_answer"
-        try:
-            diff = min(3, max(1, int(q.get("difficulty") or 2)))
-        except (TypeError, ValueError):
-            diff = 2
-        level = {"recall": "recall", "apply": "apply"}.get(dim, "understand")
-        qid = con.execute(
-            "INSERT INTO questions(concept_id, qtype, level, dim, difficulty, prompt, choices, answer, rubric, pages) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (concept_id, qtype, level, dim, diff, q["prompt"], j(q.get("choices") if qtype == "single_choice" else None),
-             str(q.get("answer", "")), q.get("rubric", ""), j(q.get("pages", [])))).lastrowid
-        out.append({**q, "id": qid, "dim": dim, "qtype": qtype, "difficulty": diff})
+    out = [store_question(con, concept_id, dim, q) for dim, q in fresh.items()]
     con.commit()
     return out
+
+
+def store_question(con: sqlite3.Connection, concept_id: int, dim: str, q: dict) -> dict:
+    """Saves a question the model wrote, its type and difficulty put right; the caller commits."""
+    qtype = q.get("qtype") if q.get("qtype") in QTYPES else "short_answer"
+    if dim == "recall" and qtype in ("single_choice", "true_false"):
+        qtype = "short_answer"  # recognising is not recalling
+    if qtype == "single_choice" and not q.get("choices"):
+        qtype = "short_answer"
+    try:
+        diff = min(3, max(1, int(q.get("difficulty") or 2)))
+    except (TypeError, ValueError):
+        diff = 2
+    level = {"recall": "recall", "apply": "apply"}.get(dim, "understand")
+    qid = con.execute(
+        "INSERT INTO questions(concept_id, qtype, level, dim, difficulty, prompt, choices, answer, rubric, pages) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (concept_id, qtype, level, dim, diff, q["prompt"], j(q.get("choices") if qtype == "single_choice" else None),
+         str(q.get("answer", "")), _text(q.get("rubric")), j(q.get("pages", [])))).lastrowid
+    return {**q, "id": qid, "dim": dim, "qtype": qtype, "difficulty": diff}
+
+
+def _text(v) -> str:
+    """A rubric is asked for as text; now and then it comes as a list of points."""
+    return "；".join(map(str, v)) if isinstance(v, list) else str(v or "")
 
 
 def open_questions(con: sqlite3.Connection, concept_id: int, dims: list[str] | None = None) -> list[dict]:

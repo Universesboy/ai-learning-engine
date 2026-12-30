@@ -68,7 +68,9 @@ def validate(data: dict, page_start: int, page_end: int) -> list[dict]:
 def _has_history(con, concept_id: int) -> bool:
     return any(con.execute(sql, (concept_id,)).fetchone() for sql in (
         "SELECT 1 FROM attempts WHERE concept_id=? LIMIT 1", "SELECT 1 FROM cards WHERE concept_id=?",
-        "SELECT 1 FROM sessions WHERE concept_id=? LIMIT 1", "SELECT 1 FROM artifacts WHERE concept_id=? LIMIT 1"))
+        "SELECT 1 FROM sessions WHERE concept_id=? LIMIT 1", "SELECT 1 FROM artifacts WHERE concept_id=? LIMIT 1",
+        # asked after listening (listened.py) and maybe on screen right now
+        "SELECT 1 FROM questions q, listening l, json_each(l.question_ids) a WHERE q.concept_id=? AND a.value=q.id LIMIT 1"))
 
 
 def build_chapter_map(con: sqlite3.Connection, llm: LLM, chapter_id: int, lang: str = "Chinese") -> list[dict]:

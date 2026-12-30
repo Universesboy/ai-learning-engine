@@ -1,5 +1,6 @@
 // Podcasts and videos: shared types and helpers.
 import { Concept } from './api'
+import type { Question } from './components/QuestionCard'
 
 export type SourceType = 'podcast' | 'video'
 export const SOURCE_LABEL: Record<SourceType, string> = { podcast: '播客', video: '视频' }
@@ -113,9 +114,16 @@ export interface EpisodeDetail {
   chapters: EpisodeChapter[]
   concepts: EpisodeConcept[]
   playback: { position_sec: number; duration_sec: number | null; completed_at: string | null; updated_at: string } | null
+  listened: Listened | null
   estimate: { usd: number; chapters: number; map_usd: number; link_usd: number } | null
   job: { id: number; status: string } | null
   path: { id: number; name: string; chapter_id: number }[]
+}
+
+/** 听完就用上 (lengine/listened.py): null until 80% was really played */
+export interface Listened {
+  heard_at: string; heard_sec: number; written: boolean; can_ask: boolean; done: boolean
+  questions: (Question & { concept_id: number; answered: boolean })[]
 }
 
 export interface SearchHit { book_id: number; page: number; t_start: number; title: string; source_type: SourceType; published_at: string | null; snippet: string }

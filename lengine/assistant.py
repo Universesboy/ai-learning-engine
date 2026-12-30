@@ -41,6 +41,7 @@ def _cost(model: str | None, prompt_tokens: int, completion_tokens: int) -> floa
 log = logging.getLogger(__name__)
 
 PURPOSE = "assistant"
+PURPOSE_LISTENED = "listened"   # the questions after an episode (listened.py): same daily cap
 CAP_USD = float(os.environ.get("AI_DAILY_CAP_USD", "1"))
 OUT_TOKENS = 1800             # what a run's answer is budgeted at, for the estimate
 CONTEXT_CHARS = 1400          # the selection with its surroundings
@@ -368,8 +369,8 @@ def _day_start_utc(tz_offset_min: int | None, now: datetime | None = None) -> st
 
 def spent_today(con, tz_offset_min: int | None = None) -> float:
     total = 0.0
-    for r in con.execute("SELECT model, prompt_tokens, completion_tokens FROM llm_usage WHERE purpose=? AND created_at >= ?",
-                         (PURPOSE, _day_start_utc(tz_offset_min))):
+    for r in con.execute("SELECT model, prompt_tokens, completion_tokens FROM llm_usage WHERE purpose IN (?,?) AND created_at >= ?",
+                         (PURPOSE, PURPOSE_LISTENED, _day_start_utc(tz_offset_min))):
         total += _cost(r["model"], r["prompt_tokens"] or 0, r["completion_tokens"] or 0)
     # runs not finished yet count at their estimate, so quick clicks can't pass the cap together
     cur = dict(_current)   # one read: the run thread may clear it meanwhile
@@ -404,6 +405,14 @@ def _stale(out_id: int, created_at: str) -> str | None:
     if created_at < _ago(HARD_MIN):
         return "排队太久没有开始，已取消，请重试"
     return None
+
+
+def check_budget(con, llm: LLM, purpose: str, chars: int, out_tokens: int, tz_offset_min: int | None = None) -> None:
+    """For a single call outside start(): raises BudgetExceeded when it would pass today's cap."""
+    model = llm.model_for(purpose) if hasattr(llm, "model_for") else None
+    est, spent = _cost(model, chars, out_tokens), spent_today(con, tz_offset_min)
+    if spent + est > CAP_USD:
+        raise BudgetExceeded(spent, est, CAP_USD)
 
 
 def budget(con, tz_offset_min: int | None = None) -> dict:

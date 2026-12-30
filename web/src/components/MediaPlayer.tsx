@@ -1,6 +1,7 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { post } from '../api'
 import { fmtTime } from '../media'
+import { Heard, announceHeard } from '../heard'
 
 export interface PlayerHandle {
   seek: (t: number, play?: boolean) => void
@@ -64,27 +65,30 @@ export const MediaPlayer = forwardRef<PlayerHandle, Props>(function MediaPlayer(
   const lastPos = useRef(startAt ?? 0)
   const resumeAfterReload = useRef<{ t: number; play: boolean } | null>(null)
   const retries = useRef(0)
+  const heard = useRef(new Heard())   // what was really played, for 听完就用上
   const touched = useRef(false)   // played or moved since this page opened; otherwise leaving saves nothing
 
   const knownDuration = useRef<number | null>(durationHint)
   const save = useCallback((beacon = false, completed = false) => {
     // after leaving the page React has already detached the element: fall back to what was last seen
     const a = el.current
+    if (a && !a.seeking) heard.current.tick(a.currentTime, a.playbackRate)
     const position = a?.currentTime || lastPos.current
     const duration = a && isFinite(a.duration) ? a.duration : knownDuration.current
-    const body = { position, duration, completed }
+    const body = { position, duration, completed, heard: heard.current.report() }
     lastSaved.current = Date.now()
     const url = `/api/media/${episodeId}/progress`
     if (beacon && navigator.sendBeacon) {
       navigator.sendBeacon(url, new Blob([JSON.stringify(body)], { type: 'application/json' }))
     } else {
-      post(url.replace('/api', ''), body).catch(() => { /* next save retries */ })
+      post(url.replace('/api', ''), body).then(r => announceHeard(episodeId, r)).catch(() => { /* next save retries */ })
     }
   }, [episodeId])
 
   const seek = useCallback((t: number, play = false) => {
     const a = el.current
     if (!a) return
+    if (!a.seeking) heard.current.tick(a.currentTime, a.playbackRate)
     a.currentTime = Math.max(0, Math.min(t, isFinite(a.duration) ? a.duration - 0.5 : t))
     setTime(a.currentTime); lastPos.current = a.currentTime; touched.current = true
     if (play) a.play().catch(() => {})
@@ -170,6 +174,7 @@ export const MediaPlayer = forwardRef<PlayerHandle, Props>(function MediaPlayer(
     const a = el.current!
     if (scrub == null) setTime(a.currentTime)
     lastPos.current = a.currentTime
+    if (!a.seeking) heard.current.tick(a.currentTime, a.playbackRate)
     if (!a.paused) touched.current = true
     onTime?.(a.currentTime)
     if (!a.paused && Date.now() - lastSaved.current > SAVE_EVERY_MS) { save(); syncPositionState() }
@@ -198,10 +203,11 @@ export const MediaPlayer = forwardRef<PlayerHandle, Props>(function MediaPlayer(
   const common = {
     ref: (n: HTMLMediaElement | null) => { el.current = n },
     src, preload: 'metadata' as const,
-    onPlay: () => { setPlaying(true); playingCb.current?.(true); setSessionState('playing'); syncPositionState() },
+    onPlay: () => { heard.current.anchor(el.current?.currentTime ?? 0); setPlaying(true); playingCb.current?.(true); setSessionState('playing'); syncPositionState() },
     onPause: () => { setPlaying(false); playingCb.current?.(false); setSessionState('paused'); save(); syncPositionState() },
     onEnded: () => { setPlaying(false); playingCb.current?.(false); setSessionState('paused'); save(false, true); endedCb.current?.() },
     onTimeUpdate, onError, onRateChange: syncPositionState, onSeeked: syncPositionState,
+    onSeeking: () => heard.current.anchor(el.current?.currentTime ?? 0),
     onDurationChange: () => { const d = el.current?.duration; if (d && isFinite(d)) { setDuration(d); knownDuration.current = d; durationCb.current?.(d) } },
   }
   return (

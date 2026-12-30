@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, UploadFile
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from .. import dashboard, faststart, knowledge, media, notes, organize, pipeline, topics, transcribe, xvideo
+from .. import assistant, dashboard, faststart, knowledge, listened, media, notes, organize, pipeline, topics, transcribe, xvideo
 from .. import api as core
 
 router = APIRouter()
@@ -20,6 +20,11 @@ class Progress(BaseModel):
     position: float
     duration: float | None = None
     completed: bool = False
+    heard: list[tuple[float, float]] = []   # the stretches played since the player opened, jumps left out
+
+
+class Takeaway(BaseModel):
+    text: str
 
 
 def _episode_or_404(book_id: int) -> dict:
@@ -362,7 +367,7 @@ def media_detail(book_id: int):
         tr = {"available": _transcribe_available() and bool(ep.get("media_key") or ep.get("media_path")),
               "estimate_usd": transcribe.estimate_usd(ep["duration_sec"]), "status": status, "error": err}
     return {"episode": book, "transcribe": tr, "notes": notes.for_book(core.con, book_id), "cues": media.cues(core.con, book_id), "chapters": chapters, "concepts": d["concepts"],
-            "summary": d["summary"], "playback": dict(pb) if pb else None, "estimate": est,
+            "summary": d["summary"], "playback": dict(pb) if pb else None, "listened": listened.view(core.con, book_id), "estimate": est,
             "job": pipeline.job_view(core.con, job["id"]) if job else None,
             "path": [{"id": c["id"], "name": c["name"], "chapter_id": c["chapter_id"]} for c in knowledge.learning_path(core.con, book_id)]}
 
@@ -371,7 +376,42 @@ def media_detail(book_id: int):
 def media_progress(book_id: int, body: Progress):
     """Called every few seconds while playing and on pause/leave (sendBeacon), so another device resumes here."""
     _episode_or_404(book_id)
-    return media.save_progress(core.con, book_id, body.position, body.duration, body.completed)
+    saved = media.save_progress(core.con, book_id, body.position, body.duration, body.completed)
+    return {**saved, "heard": listened.record(core.con, book_id, body.heard, body.duration)}
+
+
+def _listened(fn, *a):
+    try:
+        return fn(core.con, *a)
+    except listened.ListenedError as e:
+        raise HTTPException(409, str(e))
+
+
+@router.post("/api/media/{book_id}/takeaway")
+def media_takeaway(book_id: int, body: Takeaway):
+    """听完就用上: the one sentence worth keeping, saved as a 想法."""
+    _episode_or_404(book_id)
+    return _listened(listened.write, book_id, body.text)
+
+
+@router.post("/api/media/{book_id}/listened/questions")
+def media_listened_questions(book_id: int):
+    """Up to three questions on the parts that were heard (one model call, once per episode)."""
+    _episode_or_404(book_id)
+    try:
+        return _listened(listened.ask, core.llm, book_id)
+    except HTTPException:
+        raise
+    except assistant.BudgetExceeded as e:
+        raise HTTPException(402, f"今天的 AI 额度（${e.cap:.2f}）用完了，你写的已经存好，明天再来出题")
+    except Exception as e:
+        raise HTTPException(502, f"出题失败，你写的已经存好，可以再试一次：{str(e)[:200]}")
+
+
+@router.post("/api/media/{book_id}/listened/dismiss")
+def media_listened_dismiss(book_id: int):
+    _episode_or_404(book_id)
+    return _listened(listened.dismiss, book_id)
 
 
 @router.post("/api/media/{book_id}/learn")

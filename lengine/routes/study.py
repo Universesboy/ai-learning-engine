@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from .. import daily, db, feedback, insights, knowledge, mastery, media, practice, profile, recall, records, relations, teacher, visuals
+from .. import daily, db, feedback, insights, knowledge, listened, mastery, media, practice, profile, recall, records, relations, teacher, visuals
 from .. import api as core
 
 router = APIRouter()
@@ -85,6 +85,8 @@ def questions(concept_id: int, dims: str | None = None):
 @router.post("/api/questions/{question_id}/answer")
 def answer(question_id: int, body: Answer):
     q = core.con.execute("SELECT qtype FROM questions WHERE id=?", (question_id,)).fetchone()
+    if not q:
+        raise HTTPException(404, "这道题已经不在了，刷新一下再继续")
     needs_llm = q["qtype"] not in ("single_choice", "true_false", "fill_in")
     return practice.grade(core.con, core.llm() if needs_llm else None, question_id, body.response, body.confidence)
 
@@ -134,7 +136,7 @@ def due():
 
 @router.get("/api/review/today")
 def review_today():
-    return daily.today(core.con)
+    return {**daily.today(core.con), "listened": listened.waiting(core.con)}
 
 
 @router.get("/api/review/warmup")
