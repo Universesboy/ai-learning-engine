@@ -133,7 +133,9 @@ WORKERS = 5
 
 def judge(con, llm: LLM, pairs: list[tuple[int, int, float]], progress=None) -> dict:
     """Asks the model about each pair (several calls in parallel); stores verified relations.
-    Database reads and writes stay on the calling thread; only the model calls run in the pool."""
+    Database reads and writes stay on the calling thread; only the model calls run in the pool.
+    An error here rolls back at once and drops the calls not started yet: SQLite has one writer, so a transaction
+    left open while the pool finishes would make every other write in the app wait 30 s and fail."""
     from concurrent.futures import ThreadPoolExecutor, as_completed
     allc = _concepts(con, {x for a, b, _ in pairs for x in (a, b)})
     model = getattr(llm, "model_for", lambda _p: None)("relations")
@@ -157,28 +159,44 @@ def judge(con, llm: LLM, pairs: list[tuple[int, int, float]], progress=None) -> 
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         futs = {pool.submit(complete_json, llm, SYSTEM, text, "relations", 2,
                             next(iter(ctx.values()))[3]["book_id"]): ctx for ctx, text in batches}
-        for f in as_completed(futs):
-            ctx = futs[f]
-            try:
-                data = f.result()
-            except Exception:
-                data = {}
-            answered = set()
-            for r in data.get("pairs") or []:
+        try:
+            for f in as_completed(futs):
+                ctx = futs[f]
                 try:
-                    n = int(r.get("id"))
-                except (TypeError, ValueError):
-                    continue
-                if n in ctx and n not in answered:
-                    answered.add(n)
+                    data = f.result()
+                except Exception:
+                    data = {}
+                answers = _answers(data, ctx)
+                for n, r in answers.items():
                     stats[_store(con, ctx[n], r, model)] += 1
-            for n in set(ctx) - answered:  # not answered: left unchecked so a later run can try again
-                stats["no_answer"] += 1
-            con.commit()
-            done += len(ctx)
-            if progress:
-                progress(done, len(pairs))
+                if len(answers) < len(ctx):  # not answered: left unchecked so a later run can try again
+                    stats["no_answer"] += len(ctx) - len(answers)
+                con.commit()
+                done += len(ctx)
+                if progress:
+                    progress(done, len(pairs))
+        except BaseException:
+            con.rollback()
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
     return dict(stats)
+
+
+def _answers(data: dict, ctx: dict) -> dict[int, dict]:
+    """The usable answers of one reply by pair number. The model sometimes breaks the format (a pair that is not an
+    object, a quote that is a list or a number); such a pair counts as not answered."""
+    out: dict[int, dict] = {}
+    pairs = data.get("pairs")
+    for r in pairs if isinstance(pairs, list) else []:
+        if not isinstance(r, dict) or not all(isinstance(r.get(k), (str, type(None))) for k in ("quote_a", "quote_b")):
+            continue
+        try:
+            n = int(r.get("id"))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if n in ctx and n not in out:
+            out[n] = r
+    return out
 
 
 def _store(con, ctx, r: dict, model: str | None) -> str:

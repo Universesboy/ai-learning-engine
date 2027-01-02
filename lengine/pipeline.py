@@ -43,6 +43,7 @@ PAIRS_PER_CONCEPT = 2.2   # judged candidate pairs per new concept (思考，快
 MAP_WORKERS = 5
 MAX_ATTEMPTS = 3
 RETRY_DELAY = 2.0  # seconds, grows with each attempt
+LOOP_RETRY = 5.0  # seconds before the job thread tries the database again after an error
 
 # Cost model measured on 思考，快与慢 (Sonnet 5.5 knowledge maps, 2026-11-27): input tokens ≈ CJK characters
 # + other characters / 4, plus ~1.2k tokens of instructions; ~2.7k output tokens per chapter.
@@ -185,7 +186,12 @@ class Runner:
     # ---- loop -------------------------------------------------------------------------------------
     def _loop(self) -> None:
         while True:
-            job = self.con.execute("SELECT * FROM jobs WHERE status='queued' ORDER BY id LIMIT 1").fetchone()
+            try:
+                job = self.con.execute("SELECT * FROM jobs WHERE status='queued' ORDER BY id LIMIT 1").fetchone()
+            except Exception:  # e.g. the database is locked: this thread must outlive it, or no job runs until a restart
+                log.exception("reading the job queue")
+                time.sleep(LOOP_RETRY)
+                continue
             if not job:
                 self._wake.wait(timeout=30)
                 self._wake.clear()
@@ -194,9 +200,26 @@ class Runner:
                 self._run(dict(job))
             except Exception as e:  # recorded on the job; never kills the loop
                 log.exception("job %s failed", job["id"])
-                self.con.execute("UPDATE jobs SET status='failed', error=?, updated_at=datetime('now') WHERE id=?",
-                                 (f"{type(e).__name__}: {e}"[:500], job["id"]))
+                self._record_failure(job["id"], f"{type(e).__name__}: {e}"[:500])
+
+    def _record_failure(self, job_id: int, error: str) -> None:
+        """A job left at 'running' would be picked up by nobody and keep the container awake, so this tries again."""
+        for _ in range(5):
+            self._release()
+            try:
+                self.con.execute("UPDATE jobs SET status='failed', error=?, updated_at=datetime('now') WHERE id=?", (error, job_id))
                 self.con.commit()
+                return
+            except Exception:
+                log.exception("recording the failure of job %s", job_id)
+                time.sleep(LOOP_RETRY)
+
+    def _release(self) -> None:
+        """Ends whatever transaction this thread still has open: half-written rows, and the write lock with them."""
+        try:
+            self.con.rollback()
+        except Exception:
+            log.exception("rollback")
 
     def _job(self, job_id: int) -> dict:
         return dict(self.con.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
@@ -264,6 +287,7 @@ class Runner:
                 self._stage(jid, stage, status="done", note=note)
                 return True
             except Exception as e:
+                self._release()
                 self._stage(jid, stage, status="failed", error=f"{type(e).__name__}: {e}"[:500])
                 log.error("stage %s of job %s: %s", stage, jid, traceback.format_exc())
                 self.con.execute("UPDATE jobs SET status='failed', error=?, updated_at=datetime('now') WHERE id=?",
@@ -530,6 +554,7 @@ class Runner:
             self.con.commit()
         except Exception as e:
             log.exception("link job %s", jid)
+            self._release()
             self.con.execute("UPDATE job_stages SET status='failed', error=? WHERE job_id=? AND status='running'",
                              (f"{type(e).__name__}: {e}"[:500], jid))
             self.con.execute("UPDATE jobs SET status='failed', error=?, updated_at=datetime('now') WHERE id=?",
@@ -613,6 +638,7 @@ class Runner:
             self.con.commit()
         except Exception as e:
             log.exception("translate job %s", jid)
+            self._release()
             self.con.execute("UPDATE job_stages SET status='failed', error=? WHERE job_id=? AND status='running'",
                              (f"{type(e).__name__}: {e}"[:500], jid))
             self.con.execute("UPDATE jobs SET status='failed', error=?, updated_at=datetime('now') WHERE id=?",
