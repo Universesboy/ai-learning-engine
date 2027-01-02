@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import sqlite3
 import threading
 import time
 import traceback
@@ -204,17 +205,26 @@ class Runner:
                 self._record_failure(job["id"], f"{type(e).__name__}: {e}"[:500])
 
     def _record_failure(self, job_id: int, error: str) -> None:
-        """Tries until it is written: a job left at 'running' would be picked up by nobody and keep the container
-        awake, and while the database takes no writes no other job could run either."""
+        """Waits for a database that takes no writes (no other job could run either): a job left at 'running' would be
+        picked up by nobody and keep the container awake. Later tries leave a job alone that was queued again meanwhile."""
+        error = error.encode("utf-8", "replace").decode("utf-8")  # a lone surrogate could never be stored
+        unchanged = ""
         while True:
             self._release()
             try:
-                self.con.execute("UPDATE jobs SET status='failed', error=?, updated_at=datetime('now') WHERE id=?", (error, job_id))
+                self.con.execute("UPDATE jobs SET status='failed', error=?, updated_at=datetime('now') WHERE id=?" + unchanged,
+                                 (error, job_id))
                 self.con.commit()
                 return
-            except Exception:
+            except sqlite3.OperationalError:
                 log.exception("recording the failure of job %s", job_id)
+                unchanged = " AND status='running'"
                 time.sleep(LOOP_RETRY)
+            except Exception:  # not something waiting can fix: the other jobs go on
+                log.exception("recording the failure of job %s", job_id)
+                self._release()
+                time.sleep(LOOP_RETRY)
+                return
 
     def _release(self) -> None:
         """Ends whatever transaction this thread still has open: half-written rows, and the write lock with them."""

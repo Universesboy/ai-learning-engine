@@ -65,7 +65,11 @@ def _quote_as_number(pairs):
     pairs[1]["quote_b"] = 12
 
 
-@pytest.mark.parametrize("spoil", [_quote_as_list, _pair_as_text, _quote_as_number])
+def _relation_as_list(pairs):
+    pairs[1].update(relation=["supports"], quote_a=[TEXT])
+
+
+@pytest.mark.parametrize("spoil", [_relation_as_list, _quote_as_list, _pair_as_text, _quote_as_number])
 def test_malformed_pair_is_skipped_and_the_rest_is_kept(tmp_path, spoil):
     con, pairs = _library(tmp_path, 60)
     stats = relations.judge(con, Model(spoil), pairs)
@@ -155,9 +159,11 @@ def test_job_thread_survives_a_locked_database(tmp_path, monkeypatch):
 
     def run(job):
         if job["id"] == ids[0]:
+            runner.con.execute("UPDATE jobs SET status='running' WHERE id=?", (job["id"],))
+            runner.con.commit()
             other.execute("BEGIN IMMEDIATE")   # somebody else holds the lock for a while
             threading.Timer(0.8, other.rollback).start()  # longer than several tries
-            raise RuntimeError("boom")
+            raise RuntimeError("boom \ud800")   # text SQLite cannot store as it is
         runner.con.execute("UPDATE jobs SET status='done' WHERE id=?", (job["id"],))
         runner.con.commit()
         second.set()
