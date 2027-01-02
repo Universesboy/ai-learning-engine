@@ -190,6 +190,7 @@ class Runner:
                 job = self.con.execute("SELECT * FROM jobs WHERE status='queued' ORDER BY id LIMIT 1").fetchone()
             except Exception:  # e.g. the database is locked: this thread must outlive it, or no job runs until a restart
                 log.exception("reading the job queue")
+                self._release()
                 time.sleep(LOOP_RETRY)
                 continue
             if not job:
@@ -203,8 +204,9 @@ class Runner:
                 self._record_failure(job["id"], f"{type(e).__name__}: {e}"[:500])
 
     def _record_failure(self, job_id: int, error: str) -> None:
-        """A job left at 'running' would be picked up by nobody and keep the container awake, so this tries again."""
-        for _ in range(5):
+        """Tries until it is written: a job left at 'running' would be picked up by nobody and keep the container
+        awake, and while the database takes no writes no other job could run either."""
+        while True:
             self._release()
             try:
                 self.con.execute("UPDATE jobs SET status='failed', error=?, updated_at=datetime('now') WHERE id=?", (error, job_id))

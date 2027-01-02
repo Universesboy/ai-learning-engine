@@ -188,7 +188,10 @@ def _answers(data: dict, ctx: dict) -> dict[int, dict]:
     out: dict[int, dict] = {}
     pairs = data.get("pairs")
     for r in pairs if isinstance(pairs, list) else []:
-        if not isinstance(r, dict) or not all(isinstance(r.get(k), (str, type(None))) for k in ("quote_a", "quote_b")):
+        if not isinstance(r, dict):
+            continue
+        claimed = str(r.get("relation", "none")).strip().lower() in TYPES  # "none" needs no quotes and is remembered
+        if claimed and not all(isinstance(r.get(k), (str, type(None))) for k in ("quote_a", "quote_b")):
             continue
         try:
             n = int(r.get("id"))

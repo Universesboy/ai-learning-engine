@@ -82,6 +82,16 @@ def test_pairs_that_are_not_a_list_count_as_no_answer(tmp_path):
     assert relations.judge(con, Odd(), pairs) == {"no_answer": 6}
 
 
+def test_none_with_odd_quotes_is_remembered(tmp_path):
+    con, pairs = _library(tmp_path, 1)
+
+    class Nothing:
+        def complete(self, *a, **k):
+            return '{"pairs": [{"id": 1, "relation": "none", "quote_a": [], "quote_b": []}]}'
+    assert relations.judge(con, Nothing(), pairs) == {"none": 1}
+    assert con.execute("SELECT result FROM relation_checks").fetchone()[0] == "none"   # not paid for again
+
+
 def test_error_while_storing_frees_the_lock_and_stops_paying(tmp_path, monkeypatch):
     con, pairs = _library(tmp_path, 120)   # 20 calls
     gate, failed, seen = threading.Event(), threading.Event(), {}
@@ -146,7 +156,7 @@ def test_job_thread_survives_a_locked_database(tmp_path, monkeypatch):
     def run(job):
         if job["id"] == ids[0]:
             other.execute("BEGIN IMMEDIATE")   # somebody else holds the lock for a while
-            threading.Timer(0.15, other.rollback).start()
+            threading.Timer(0.8, other.rollback).start()  # longer than several tries
             raise RuntimeError("boom")
         runner.con.execute("UPDATE jobs SET status='done' WHERE id=?", (job["id"],))
         runner.con.commit()
