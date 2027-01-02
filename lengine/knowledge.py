@@ -86,6 +86,17 @@ def build_chapter_map(con: sqlite3.Connection, llm: LLM, chapter_id: int, lang: 
                          f"Chapter: {ch['title']} (pages {ch['page_start']}-{ch['page_end']})\n\n{text}",
                          purpose="knowledge", book_id=ch["book_id"])
     concepts = validate(data, ch["page_start"], ch["page_end"])
+    try:
+        _store_map(con, ch, concepts)
+        con.commit()
+    except Exception:
+        con.rollback()  # the caller retries with another model call: the write lock must not stay held through it
+        raise
+    return concepts
+
+
+def _store_map(con: sqlite3.Connection, ch: dict, concepts: list[dict]) -> None:
+    chapter_id = ch["id"]
     old = rows(con.execute("SELECT id, key, name FROM concepts WHERE chapter_id=?", (chapter_id,)))
     keep = {o["id"]: o for o in old if _has_history(con, o["id"])}
     new_keys = {c["key"] for c in concepts}
@@ -117,8 +128,6 @@ def build_chapter_map(con: sqlite3.Connection, llm: LLM, chapter_id: int, lang: 
         for r in c["requires"]:
             con.execute("INSERT OR IGNORE INTO prerequisites VALUES (?,?)", (ids[c["key"]], ids[r]))
     con.execute("UPDATE chapters SET map_built_at=datetime('now') WHERE id=?", (chapter_id,))
-    con.commit()
-    return concepts
 
 
 def chapters_needing_repair(con: sqlite3.Connection, book_id: int | None = None) -> list[dict]:
