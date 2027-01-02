@@ -773,7 +773,7 @@ class ThreadLocalConnection:
         open_before = con.in_transaction
         try:
             return run(*args)
-        except sqlite3.Error:
+        except BaseException:  # also text that cannot be stored, a number too large, a failing generator
             if con.in_transaction and not open_before:
                 con.rollback()
             raise

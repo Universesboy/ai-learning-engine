@@ -56,3 +56,10 @@ def test_earlier_writes_of_the_transaction_stay_with_the_caller(con):
     assert con.in_transaction
     con.commit()
     assert con.execute("SELECT title FROM books").fetchone()[0] == "kept"
+
+
+def test_text_that_cannot_be_stored_leaves_nothing_open(con):
+    with pytest.raises(UnicodeEncodeError):
+        con.execute("INSERT INTO books(title, source_path) VALUES (?, 'x')", ("\ud83d",))   # half an emoji
+    assert not con.in_transaction
+    _add(con, "ok")
