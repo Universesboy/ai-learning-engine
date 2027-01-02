@@ -758,6 +758,26 @@ class ThreadLocalConnection:
             c = self._local.con = _open(self.path)
         return c
 
+    def execute(self, *args):
+        return self._write(self._con().execute, args)
+
+    def executemany(self, *args):
+        return self._write(self._con().executemany, args)
+
+    def _write(self, run, args):
+        """Python opens a transaction before a write and leaves it open when that write fails ("database is locked").
+        The next read on this thread then fixes the connection to an old snapshot, and every later write fails at
+        once until the app restarts. So a transaction whose first statement failed is closed here: it holds nothing.
+        One that already had writes in it is the caller's to commit or roll back."""
+        con = self._con()
+        open_before = con.in_transaction
+        try:
+            return run(*args)
+        except BaseException:  # also text that cannot be stored, a number too large, a failing generator
+            if con.in_transaction and not open_before:
+                con.rollback()
+            raise
+
     def __getattr__(self, name):
         return getattr(self._con(), name)
 
