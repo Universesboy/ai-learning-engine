@@ -190,8 +190,8 @@ def _answers(data: dict, ctx: dict) -> dict[int, dict]:
     for r in pairs if isinstance(pairs, list) else []:
         if not isinstance(r, dict):
             continue
-        # "none" needs no quotes: it is remembered whatever they look like, so the pair is not paid for again
-        texts = ("relation",) if r.get("relation") in (None, "none") else ("relation", "quote_a", "quote_b")
+        # only a claimed relation needs quotes; "none" is remembered whatever they look like, not paid for again
+        texts = ("relation", "quote_a", "quote_b") if str(r.get("relation")).strip().lower() in TYPES else ("relation",)
         if not all(isinstance(r.get(k), (str, type(None))) for k in texts):
             continue
         try:
